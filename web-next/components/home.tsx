@@ -2,12 +2,11 @@
 
 import { SharedText, usePreview } from './shared-element'
 import { ChoiceSelect } from '@/components/choice-select'
-import Image from 'next/image'
+import { SolarSystem } from './solar-system'
 import Link from '@/components/route-link'
 import { useRouter } from 'next/navigation'
 import { ArrowRight, ArrowUpRight, Globe2, Search, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import planet from '../public/brand/planet-horizon-2880x1800.jpg'
 import { api, ApiError, errorText, type RootDomain } from '@/lib/api'
 import { useJson } from '@/lib/client'
 import { useUi } from './providers'
@@ -204,15 +203,13 @@ export function Home({ initialName, initialRoot }: { initialName: string; initia
           <Link className="muted docs-link" href="/pages/documentation">{t('阅读文档', 'Read the docs')} <ArrowUpRight size={15} aria-hidden /></Link>
         </div>
         <figure className="hero-visual">
-          <Image src={planet} alt="" fill sizes="(max-width: 960px) 100vw, 520px" preload unoptimized />
+          <SolarSystem />
           <figcaption>
-            <p>{t('域名预览', 'Domain preview')}</p>
             <button type="button" disabled={busy || claiming} onClick={() => fill(examples[0])}>
               <Globe2 size={19} aria-hidden />
-              <span>{examples[0]}<em>.{root?.domain || 'feok.uk'}</em></span>
+              <span><small>{t('域名预览', 'Domain preview')}</small>{examples[0]}<em>.{root?.domain || 'feok.uk'}</em></span>
               <ArrowUpRight size={17} aria-hidden />
             </button>
-
           </figcaption>
         </figure>
       </div>

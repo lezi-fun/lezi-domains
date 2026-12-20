@@ -6,6 +6,7 @@ import RouteLoading from '@/components/route-loading'
 import { AdminBootHead, AdminBootStatus } from '@/components/admin-boot'
 import { Providers } from '@/components/providers'
 import { Footer, SiteNavigation } from '@/components/site-shell'
+import { Sky } from '@/components/solar-system'
 import { ConfirmHost } from '@/features/confirm'
 import '../features/system.css'
 import '../features/details.css'
@@ -14,6 +15,8 @@ import './navigation.css'
 import './motion.css'
 import './domain-dialog.css'
 import './choice-select.css'
+import './solar.css'
+import './glass.css'
 
 const geist = localFont({
   src: [
@@ -52,6 +55,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <AdminBootStatus />
         <Providers>
           <div className="site-layout">
+            <Sky />
             <SiteNavigation />
             <div className="site-content">
               {/* Keep the previous page visible while the next route streams. */}
