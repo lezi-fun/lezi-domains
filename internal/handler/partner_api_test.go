@@ -117,6 +117,13 @@ func TestPartnerAPIAuthAndFlow(t *testing.T) {
 	if body["available"] != true || body["enough"] != true || body["pay"] != 100.0 {
 		t.Fatalf("check hello: %s", w.Body.String())
 	}
+	// 服务账号配额 -1 无限哨兵：check 不能误报配额已满。
+	if body["unlimited"] != true || body["points"] != float64(partnerUnlimitedPoints) {
+		t.Fatalf("check hello unlimited: %s", w.Body.String())
+	}
+	if pq, _ := body["partnerQuota"].(map[string]interface{}); pq["quota"] != -1.0 || pq["remaining"] != -1.0 || pq["unlimited"] != true {
+		t.Fatalf("check hello partnerQuota: %s", w.Body.String())
+	}
 	// check 保留名
 	w = partnerRequest(r, http.MethodGet, "/api/partner/v1/check?label=admin&root=feok.uk", key, "")
 	if decodeBody(t, w)["available"] != false {

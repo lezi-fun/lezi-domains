@@ -279,7 +279,8 @@ func (h *PartnerAPIHandler) Check(c *gin.Context) {
 		c.JSON(http.StatusOK, resp)
 		return
 	}
-	if remaining <= 0 {
+	// remaining=-1 为无限哨兵，不能用 <=0 判定（会把无限误报配额已满）。
+	if remaining == 0 {
 		resp["message"] = "合作方服务账号配额已满"
 		c.JSON(http.StatusOK, resp)
 		return
