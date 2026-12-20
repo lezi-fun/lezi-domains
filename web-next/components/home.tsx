@@ -11,6 +11,7 @@ import { api, ApiError, errorText, type RootDomain } from '@/lib/api'
 import { useJson } from '@/lib/client'
 import { useUi } from './providers'
 
+const providerLabels: Record<string, string> = { zerexa: ' · Zerexa Domain', noxc: ' · Noxc' }
 const examples = ['hello-world', 'my-app', 'portfolio']
 const levels = ['normal', 'basic', 'member', 'regular', 'leader']
 
@@ -157,7 +158,7 @@ export function Home({ initialName, initialRoot }: { initialName: string; initia
                 autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={busy || claiming}
                 onChange={event => updateName(event.target.value)} />
               <ChoiceSelect aria-label={t('域名后缀', 'Domain suffix')} value={root?.id ?? ''}
-                placeholder=".feok.uk" options={rootDomains.map(item => ({ value: item.id, label: '.' + item.domain + (item.provider && item.provider !== 'local' ? ' · 合作' : '') }))}
+                placeholder=".feok.uk" options={rootDomains.map(item => ({ value: item.id, label: '.' + item.domain + (item.provider && item.provider !== 'local' ? providerLabels[item.provider] ?? ' · 合作' : '') }))}
                 disabled={!root || busy || claiming} onValueChange={value => {
                   setRootId(value)
                   setResult(undefined)
