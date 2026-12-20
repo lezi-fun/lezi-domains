@@ -2,7 +2,7 @@
 
 import { SharedText, usePreview } from './shared-element'
 import { ChoiceSelect } from '@/components/choice-select'
-import { SolarSystem } from './solar-system'
+import { HomeSkyAnchor } from './home-sky-anchor'
 import Link from '@/components/route-link'
 import { useRouter } from 'next/navigation'
 import { ArrowRight, ArrowUpRight, Globe2, Search, ShieldCheck, SlidersHorizontal } from 'lucide-react'
@@ -203,7 +203,7 @@ export function Home({ initialName, initialRoot }: { initialName: string; initia
           <Link className="muted docs-link" href="/pages/documentation">{t('阅读文档', 'Read the docs')} <ArrowUpRight size={15} aria-hidden /></Link>
         </div>
         <figure className="hero-visual">
-          <SolarSystem />
+          <HomeSkyAnchor />
           <figcaption>
             <button type="button" disabled={busy || claiming} onClick={() => fill(examples[0])}>
               <Globe2 size={19} aria-hidden />

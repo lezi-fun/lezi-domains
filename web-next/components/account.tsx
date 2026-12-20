@@ -8,7 +8,6 @@ import { ArrowRight, CircleAlert, ShieldCheck } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, errorText, localReturnPath } from '@/lib/api'
 import { useUi } from './providers'
-import { Sky } from './solar-system'
 
 const oauthReturnKey = 'feok-next-return'
 
@@ -36,7 +35,6 @@ function OAuthProgress({ opening = false, failed = false }: { opening?: boolean;
   }, [])
 
   return <section className="oauth-stage">
-    <Sky />
     <div className="oauth-panel" role={failed ? 'alert' : 'status'}>
       <div className={failed ? 'oauth-indicator failed' : 'oauth-indicator'}>
         {failed ? <CircleAlert size={28} aria-hidden /> : <ShieldCheck size={28} aria-hidden />}
