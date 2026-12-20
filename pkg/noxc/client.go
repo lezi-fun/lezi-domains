@@ -1,7 +1,11 @@
-// Package noxc 调用 Noxc 合作专用 API（A 组 /api/partner/v1/*）：
-// feok 上架 Noxc 自有后缀（meoy.top/v-1.top/noxc.uk/noxc.cc/nloc.im）。
-// 只认 Noxc 为合作方单独开的专用服务账号 key（nk_ 前缀）；普通用户
-// open key 会被上游以 partnerKeyMismatch 拒绝。
+// Package noxc 调用 Noxc API：feok 上架 Noxc 自有后缀
+// （meoy.top/v-1.top/noxc.uk/noxc.cc/nloc.im）。
+// 优先合作专用 API（A 组 /api/partner/v1/*，专用服务账号 key）；
+// 若 key 是普通用户 open key（上游回 partnerKeyMismatch），自动回退
+// 开放 API（B 组 /api/open/v1/*，域名归 key 账号、扣其积分）。
+// 2026-12-20 实测：noxc.uk/v-1.top 开放接口 cost=0、pay=0、
+// enough=true，nlOnly=true 但 message=可以注册；cost=0 时不按
+// NL 专售拦截，其余后缀仍拦截。
 package noxc
 
 import (
@@ -24,11 +28,14 @@ var ErrPending = errors.New("noxc pending review")
 // ErrRejected 上游审核驳回（不扣积分、不占名）：需人工处理退款。
 var ErrRejected = errors.New("noxc rejected")
 
-// ErrInsufficientPoints 专用服务账号积分不足（数量配额不限但积分照扣）。
+// ErrInsufficientPoints 账号积分不足（数量配额不限但积分照扣）。
 var ErrInsufficientPoints = errors.New("noxc insufficient points")
 
-// ErrNLOnly 该名称为 NL 专售，合作 API 不能注册。
+// ErrNLOnly 该名称为 NL 专售，API 不能注册。
 var ErrNLOnly = errors.New("noxc nl-only name")
+
+// errPartnerMismatch key 不是专用服务账号 key，触发开放 API 回退。
+var errPartnerMismatch = errors.New("noxc partner key mismatch")
 
 type Client struct {
 	BaseURL string
@@ -55,27 +62,34 @@ type CheckResult struct {
 	Pay       int
 	Points    int
 	Message   string
+	ViaOpen   bool // 经开放 API（普通 key）查询
+}
+
+type domainItem struct {
+	ID     int    `json:"id"`
+	FQDN   string `json:"fqdn"`
+	Status string `json:"status"`
 }
 
 type apiResp struct {
-	Success            bool   `json:"success"`
-	Message            string `json:"message"`
-	Available          *bool  `json:"available"`
-	Enough             *bool  `json:"enough"`
-	NLOnly             bool   `json:"nlOnly"`
-	Cost               int    `json:"cost"`
-	Pay                int    `json:"pay"`
-	Points             int    `json:"points"`
-	Status             string `json:"status"`
-	FQDN               string `json:"fqdn"`
-	Need               int    `json:"need"`
-	Have               int    `json:"have"`
-	PartnerKeyMismatch bool   `json:"partnerKeyMismatch"`
-	PartnerDisabled    bool   `json:"partnerDisabled"`
-	Items              []struct {
-		FQDN   string `json:"fqdn"`
-		Status string `json:"status"`
-	} `json:"items"`
+	Success            bool         `json:"success"`
+	Message            string       `json:"message"`
+	Available          *bool        `json:"available"`
+	Enough             *bool        `json:"enough"`
+	NLOnly             bool         `json:"nlOnly"`
+	Cost               int          `json:"cost"`
+	Pay                int          `json:"pay"`
+	Points             int          `json:"points"`
+	Status             string       `json:"status"`
+	FQDN               string       `json:"fqdn"`
+	ID                 int          `json:"id"`
+	Need               int          `json:"need"`
+	Have               int          `json:"have"`
+	PartnerKeyMismatch bool         `json:"partnerKeyMismatch"`
+	PartnerDisabled    bool         `json:"partnerDisabled"`
+	Nameservers        []string     `json:"nameservers"`
+	NS                 []string     `json:"ns"`
+	Items              []domainItem `json:"items"`
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any) (*apiResp, int, error) {
@@ -108,41 +122,69 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (*apiRes
 		if msg == "" {
 			msg = strings.TrimSpace(string(data))
 		}
-		return &out, resp.StatusCode, fmt.Errorf("noxc %s %s: HTTP %d %s", method, path, resp.StatusCode, msg)
+		err := fmt.Errorf("noxc %s %s: HTTP %d %s", method, path, resp.StatusCode, msg)
+		if out.PartnerKeyMismatch {
+			err = fmt.Errorf("%w: %v", errPartnerMismatch, err)
+		}
+		return &out, resp.StatusCode, err
 	}
 	return &out, resp.StatusCode, nil
 }
 
-// Check 查询可用性、价格与积分是否够。
-func (c *Client) Check(ctx context.Context, label, root string) (*CheckResult, error) {
-	q := url.Values{"label": {label}, "root": {root}}
-	out, _, err := c.do(ctx, http.MethodGet, "/api/partner/v1/check?"+q.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
+func checkResult(out *apiResp, viaOpen bool) *CheckResult {
 	r := &CheckResult{NLOnly: out.NLOnly, Cost: out.Cost, Pay: out.Pay,
-		Points: out.Points, Message: out.Message}
+		Points: out.Points, Message: out.Message, ViaOpen: viaOpen}
 	if out.Available != nil {
 		r.Available = *out.Available
 	}
 	if out.Enough != nil {
 		r.Enough = *out.Enough
 	}
-	return r, nil
+	// 开放接口 cost=0 的后缀（noxc.uk/v-1.top 实测）nlOnly=true
+	// 只是 NL 预留标记，message=可以注册且不扣积分，不拦截。
+	if viaOpen && out.Cost == 0 && out.Pay == 0 {
+		r.NLOnly = false
+	}
+	return r
 }
 
-// findDomain 在服务账号名下查 fqdn 状态（幂等核对）；不存在返回空串。
-func (c *Client) findDomain(ctx context.Context, fqdn string) (string, error) {
+// Check 查询可用性、价格与积分是否够。
+func (c *Client) Check(ctx context.Context, label, root string) (*CheckResult, error) {
+	q := url.Values{"label": {label}, "root": {root}}
+	out, _, err := c.do(ctx, http.MethodGet, "/api/partner/v1/check?"+q.Encode(), nil)
+	if err == nil {
+		return checkResult(out, false), nil
+	}
+	if !errors.Is(err, errPartnerMismatch) {
+		return nil, err
+	}
+	out, _, err = c.do(ctx, http.MethodGet, "/api/open/v1/check?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	return checkResult(out, true), nil
+}
+
+// findDomainEntry 在账号名下查 fqdn（幂等核对）；不存在 id=0/status=""。
+// viaOpen 表示经开放 API 查询（普通 key）。
+func (c *Client) findDomainEntry(ctx context.Context, fqdn string) (id int, status string, viaOpen bool, err error) {
 	out, _, err := c.do(ctx, http.MethodGet, "/api/partner/v1/domains", nil)
 	if err != nil {
-		return "", err
+		if !errors.Is(err, errPartnerMismatch) {
+			return 0, "", false, err
+		}
+		out, _, err = c.do(ctx, http.MethodGet, "/api/open/v1/domains", nil)
+		if err != nil {
+			return 0, "", true, err
+		}
+		viaOpen = true
 	}
 	for _, it := range out.Items {
 		if strings.EqualFold(it.FQDN, fqdn) {
-			return it.Status, nil
+			return it.ID, it.Status, viaOpen, nil
 		}
 	}
-	return "", nil
+	return 0, "", viaOpen, nil
 }
 
 // Register 注册并把 NS 委派到 feok 自有 NS（解析留在 feok PowerDNS）。
@@ -150,7 +192,7 @@ func (c *Client) findDomain(ctx context.Context, fqdn string) (string, error) {
 // rejected 返回 ErrRejected；积分不足返回 ErrInsufficientPoints。
 func (c *Client) Register(ctx context.Context, label, root string, nameservers []string) error {
 	fqdn := label + "." + root
-	status, err := c.findDomain(ctx, fqdn)
+	_, status, viaOpen, err := c.findDomainEntry(ctx, fqdn)
 	if err != nil {
 		return err
 	}
@@ -173,7 +215,11 @@ func (c *Client) Register(ctx context.Context, label, root string, nameservers [
 	if !chk.Enough {
 		return fmt.Errorf("%w: %s need %d have %d", ErrInsufficientPoints, fqdn, chk.Pay, chk.Points)
 	}
-	out, code, err := c.do(ctx, http.MethodPost, "/api/partner/v1/domains", map[string]any{
+	path := "/api/partner/v1/domains"
+	if viaOpen || chk.ViaOpen {
+		path = "/api/open/v1/domains"
+	}
+	out, code, err := c.do(ctx, http.MethodPost, path, map[string]any{
 		"label": label, "root": root, "note": "from lezidomains",
 	})
 	if err != nil {
@@ -182,7 +228,7 @@ func (c *Client) Register(ctx context.Context, label, root string, nameservers [
 		}
 		if code == http.StatusConflict {
 			// 并发/重复提交：再查一次状态决定幂等结果。
-			st, ferr := c.findDomain(ctx, fqdn)
+			_, st, _, ferr := c.findDomainEntry(ctx, fqdn)
 			if ferr == nil {
 				switch st {
 				case "approved":
@@ -195,7 +241,11 @@ func (c *Client) Register(ctx context.Context, label, root string, nameservers [
 		return err
 	}
 	switch out.Status {
-	case "approved":
+	case "approved", "":
+		// 开放接口成功响应可能不带 status，以 success 为准补委派。
+		if out.Status == "" && out.FQDN == "" && out.ID == 0 {
+			return fmt.Errorf("noxc register %s: unexpected empty status", fqdn)
+		}
 		return c.UpdateNameservers(ctx, fqdn, nameservers)
 	case "pending":
 		return fmt.Errorf("%w: %s", ErrPending, fqdn)
@@ -211,5 +261,61 @@ func (c *Client) UpdateNameservers(ctx context.Context, fqdn string, nameservers
 	_, _, err := c.do(ctx, http.MethodPost, "/api/partner/v1/nameservers", map[string]any{
 		"fqdn": fqdn, "nameservers": nameservers,
 	})
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, errPartnerMismatch) {
+		return err
+	}
+	// 开放 API：先按 fqdn 找 id，再 POST /{id}/delegation。
+	id, _, _, ferr := c.findDomainEntry(ctx, fqdn)
+	if ferr != nil {
+		return ferr
+	}
+	if id == 0 {
+		return fmt.Errorf("noxc delegation %s: domain id not found via open api", fqdn)
+	}
+	path := fmt.Sprintf("/api/open/v1/%d/delegation", id)
+	bodies := []map[string]any{
+		{"nameservers": nameservers},
+		{"provider": "custom", "nameservers": nameservers},
+		{"ns": nameservers},
+	}
+	var lastErr error
+	for _, body := range bodies {
+		out, _, derr := c.do(ctx, http.MethodPost, path, body)
+		if derr != nil {
+			lastErr = derr
+			continue
+		}
+		// 响应带 NS 列表时核对确实换成我们的 NS，避免字段被忽略假成功。
+		got := append(append([]string{}, out.Nameservers...), out.NS...)
+		if len(got) == 0 {
+			return nil
+		}
+		for _, ns := range got {
+			if len(nameservers) > 0 && strings.EqualFold(ns, nameservers[0]) {
+				return nil
+			}
+		}
+		lastErr = fmt.Errorf("noxc delegation %s: upstream ns %v not updated", fqdn, got)
+	}
+	return lastErr
+}
+
+// Delete 释放上游域名。合作 API 无 delete 端点；开放 API 有
+// DELETE /domains/{id}（confirm=完整域名）。专用 key 时返回错误，
+// 调用方回退停解析变通。
+func (c *Client) Delete(ctx context.Context, fqdn string) error {
+	id, _, viaOpen, err := c.findDomainEntry(ctx, fqdn)
+	if err != nil {
+		return err
+	}
+	if !viaOpen || id == 0 {
+		return fmt.Errorf("noxc delete %s: not available via partner api", fqdn)
+	}
+	_, _, err = c.do(ctx, http.MethodDelete,
+		fmt.Sprintf("/api/open/v1/domains/%d?confirm=%s", id, url.QueryEscape(fqdn)),
+		map[string]any{"confirm": fqdn})
 	return err
 }

@@ -1260,6 +1260,10 @@ func (h *DomainHandler) RenewDomain(c *gin.Context) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
+			if err := couponScopeError(&coupon, domain.RootDomain.Domain, req.Years, req.IsLifetime); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
 
 			// 应用折扣
 			if coupon.DiscountType == "percentage" && coupon.DiscountValue != nil {

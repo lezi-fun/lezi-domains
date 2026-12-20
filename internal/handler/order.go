@@ -87,6 +87,11 @@ func (h *OrderHandler) CalculatePrice(c *gin.Context) {
 
 			// 验证优惠券
 			if err := h.validateCoupon(coupon, 0); err == nil {
+				if err := couponScopeError(coupon, rootDomain.Domain, req.Years, req.IsLifetime); err != nil {
+					errMsg := err.Error()
+					couponError = &errMsg
+					couponType = &coupon.DiscountType
+				} else
 				// 只应用 percentage 和 fixed 类型的优惠券
 				if coupon.DiscountType == "percentage" && coupon.DiscountValue != nil {
 					discountAmount = basePrice * (*coupon.DiscountValue / 100.0)
@@ -235,6 +240,10 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 
 		// 验证优惠券
 		if err := h.validateCoupon(&coupon, userID); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if err := couponScopeError(&coupon, rootDomain.Domain, req.Years, req.IsLifetime); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}

@@ -167,6 +167,11 @@ func partnerDeleteUpstream(db *gorm.DB, cfg *config.Config, domain *models.Domai
 		return nil
 	}
 	if isNoxcRoot(domain.RootDomain) {
+		// 开放 API（普通 key）可真释放名字；专用 key 无 delete，
+		// 回退委派切回默认 NS + 删 child zone 停解析变通。
+		if err := noxcClient(cfg).Delete(context.Background(), domain.FullDomain); err == nil {
+			return nil
+		}
 		if err := noxcClient(cfg).UpdateNameservers(context.Background(),
 			domain.FullDomain, cfg.DNS.DefaultNameservers()); err != nil {
 			fmt.Printf("Warning: noxc delete workaround (reset NS) failed for %s: %v\n", domain.FullDomain, err)
