@@ -1,0 +1,197 @@
+/* Keep the sky outside the page snapshots and behind every interactive surface. */
+.site-layout { isolation: isolate; }
+.site-sky {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 82% 10%, rgb(40 102 200 / .18), transparent 48%),
+    radial-gradient(ellipse at 24% 98%, rgb(28 177 171 / .10), transparent 49%),
+    radial-gradient(ellipse at 94% 78%, rgb(113 78 190 / .11), transparent 44%);
+}
+.site-sky::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url(/brand/stars.svg), url(/brand/stars.svg) 151px 83px / 357px 263px;
+  opacity: .32;
+  mask-image: linear-gradient(105deg, #0006 15%, black 70%);
+}
+[data-theme="light"] .site-sky {
+  background:
+    radial-gradient(ellipse at 82% 10%, #c9e0ff, transparent 50%),
+    radial-gradient(ellipse at 24% 98%, #d5f6f3, transparent 48%),
+    radial-gradient(ellipse at 94% 78%, #e5dcff, transparent 47%);
+}
+[data-theme="light"] .site-sky::before { background: #4077ac; mask: url(/brand/stars.svg) repeat; opacity: .22; }
+
+/* In the app, keep the bright centre away from page titles. The home scene
+   is anchored to the preview instead, so it follows the grid when it wraps. */
+.site-sky .solar-system {
+  width: clamp(480px, 53vw, 780px);
+  left: 73%;
+  top: 62px;
+  opacity: .28;
+}
+.site-layout:has(.home-hero) > .site-sky .solar-system,
+.site-layout:has(.oauth-stage) > .site-sky { display: none; }
+.site-layout:has(.domain-heading, .docs-frame) .site-sky .solar-system { opacity: .13; }
+.site-layout:has(.account-shell) .solar-system,
+.oauth-stage .solar-system { top: 26%; left: 85%; opacity: .63; width: clamp(540px, 65vw, 980px); }
+@media (max-width: 1023px) {
+  .site-sky .solar-system { top: calc(120px + env(safe-area-inset-top)); }
+}
+@media (max-width: 650px) {
+  .site-sky .solar-system { width: 108vw; left: 87%; }
+  .site-layout:has(.dashboard-welcome) .site-sky .solar-system { left: 68%; top: 76%; }
+  .site-layout:has(.account-shell) .solar-system {
+    width: min(108vw, 440px); left: 76%; top: calc(81px + env(safe-area-inset-top)); opacity: .48;
+  }
+  .oauth-stage .solar-system { left: 65%; top: 21%; width: 112vw; }
+}
+
+.solar-system {
+  position: absolute;
+  container-type: inline-size;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  user-select: none;
+  --track: rgb(164 205 255 / .33);
+  --aura: rgb(80 150 255 / .14);
+  background:
+    radial-gradient(closest-side, rgb(255 161 77 / .15), transparent 38%),
+    radial-gradient(ellipse 49% 39%, var(--aura), transparent);
+}
+[data-theme="light"] .solar-system { --track: rgb(35 92 151 / .27); --aura: #f7fdff9e; }
+
+/* Project circular motion onto an inclined plane. The inverse transform
+   keeps each globe round, with the side facing the sun lit as it moves. */
+.solar-plane {
+  position: absolute;
+  inset: 0;
+  transform: rotate(-20deg) scaleY(.55);
+}
+.solar-tracks { width: 100%; stroke: var(--track); stroke-width: .85; }
+.asteroid-belt { stroke: var(--muted); stroke-width: .23; opacity: .62; }
+.solar-position {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: rotate(var(--phase)) translateX(var(--radius)) rotate(calc(-1 * var(--phase)));
+}
+.planet {
+  position: absolute;
+  width: var(--diameter);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%) scaleY(1.81818) rotate(20deg);
+  border-radius: 50%;
+  box-shadow: 0 0 2.2cqw color-mix(in srgb, var(--halo) 32%, transparent);
+}
+.planet::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(circle at 17% 50%, #fff7d780, transparent 32%, #080f2a66 55%, #01071aec 84%);
+  box-shadow: inset .17cqw 0 .23cqw #fff4d5bb, inset -.1cqw 0 .21cqw #a2cfff7a;
+  transform: rotate(calc(var(--phase) - 20deg));
+}
+.planet-mercury { --halo: #c2c7cf; background: #bcaba3; }
+.planet-venus { --halo: #ffca87; background: linear-gradient(165deg, #f6d899, #c9743c, #ffe0a9, #a65c28); }
+.planet-earth {
+  --halo: #64dbff;
+  background:
+    radial-gradient(ellipse at 64% 67%, #6fc5ad 0 13%, transparent 15%),
+    radial-gradient(ellipse at 39% 37%, #6abf92 0 21%, transparent 25%),
+    linear-gradient(25deg, #2b80db 30%, #abecff, #3275d4 54%, #65cdff);
+}
+.planet-earth::before {
+  content: "";
+  position: absolute;
+  right: -38%; top: 16%;
+  width: 19%; aspect-ratio: 1;
+  border-radius: 50%;
+  background: #c5d3ef;
+}
+.planet-mars { --halo: #ff8d67; background: linear-gradient(40deg, #ffb490, #d05232 50%, #fda677); }
+.planet-jupiter {
+  --halo: #e5b48e;
+  background:
+    radial-gradient(ellipse 14% 7% at 64% 66%, #ae5439, #f5c69e 70%, transparent 90%),
+    linear-gradient(168deg, #a57561, #ffdec5 19%, #c17d58 23%, #e8a26d 31%, #fff0d5 36%,
+      #e9dccb 43%, #ba7049 46%, #fae2bc 54%, #fae2bc 60%, #b47150 63%, #d3946c 69%,
+      #fdd8ae 72%, #eed6be 78%, #8a604c 86%, #e9b597);
+}
+.planet-saturn {
+  --halo: #f1d8ac;
+  background: linear-gradient(155deg, #af8e61, #ffe6b8 33%, #d4ac7e 57%, #f9dfb4 66%, #927256);
+}
+.planet-saturn::before {
+  content: "";
+  position: absolute;
+  inset: 9% -74%;
+  z-index: 1;
+  transform: rotate(-25deg);
+  background: radial-gradient(ellipse closest-side, transparent 54%, #b2a39275 57%, #f3d9af 70%,
+    #b0997e 78%, transparent 80% 83%, #f2d6af 85%, #cdad82a3 94%, transparent 100%);
+  clip-path: polygon(0 0, 33% 0, 33% 51%, 67% 51%, 67% 0, 100% 0, 100% 100%, 0 100%);
+}
+.planet-uranus { --halo: #57e7ee; background: linear-gradient(75deg, #4bb3c4, #adfff3, #69bede); }
+.planet-neptune { --halo: #739eff; background: linear-gradient(165deg, #4a75eb, #779fff, #3564da 57%, #83beff); }
+
+.solar-sun {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 8.4%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: url(/brand/photosphere.svg) center / cover, radial-gradient(circle at 40% 43%, #fffde3, #ffda80 60%, #ff902c 76%);
+  box-shadow: inset 0 0 .58cqw #fffadd, 0 0 .42cqw #fff9b6, 0 0 1.7cqw #ffb536,
+    0 0 4.5cqw #ff8c1baa, 0 0 10cqw 2cqw #ff712b54;
+}
+.solar-sun::before {
+  content: "";
+  position: absolute;
+  inset: -100%;
+  border-radius: 50%;
+  background: repeating-conic-gradient(#ffc46e30 0deg, transparent 2deg, #ffce7d0a 5deg, transparent 7deg);
+  mask-image: radial-gradient(closest-side, transparent 30%, black 35%, transparent 90%);
+}
+.solar-sun::after {
+  content: "";
+  position: absolute;
+  inset: 49% -200%;
+  background: linear-gradient(90deg, transparent, #ffe7b63d, #fff8bf99, #ffe7b63d, transparent);
+  transform: rotate(-7deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .site-sky::after {
+    content: "";
+    position: absolute;
+    top: 9%; left: 64%;
+    width: clamp(48px, 9vw, 140px); height: 1px;
+    background: linear-gradient(90deg, var(--positive), var(--accent) 7%, transparent);
+    animation: shooting-star 22s linear infinite -3s;
+  }
+  .solar-position { animation: orbit-planet var(--period) linear infinite; }
+  .planet::after { animation: sun-light var(--period) linear infinite; }
+  .solar-sun::before { animation: corona 42s linear infinite; }
+  @keyframes orbit-planet {
+    to { transform: rotate(calc(var(--phase) + 360deg)) translateX(var(--radius)) rotate(calc(-360deg - var(--phase))); }
+  }
+  @keyframes sun-light { to { transform: rotate(calc(var(--phase) + 340deg)); } }
+  @keyframes corona { to { transform: rotate(1turn); } }
+  @keyframes shooting-star {
+    0%, 26% { opacity: 0; transform: rotate(-29deg) translateX(14vw); }
+    28% { opacity: .46; }
+    32%, 100% { opacity: 0; transform: rotate(-29deg) translateX(-16vw); }
+  }
+}
+@media print, (forced-colors: active) {
+  .site-sky, .solar-system { display: none; }
+  .hero-visual { padding-top: 0; }
+}
