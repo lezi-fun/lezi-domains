@@ -182,19 +182,17 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 		return
 	}
 
-	// 合作方后缀：下单前查上游可用性，避免付完款才发现被占
-	if isZerexaRoot(&rootDomain) {
-		if !zerexaClient(h.cfg).Configured() {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "partner suffix not yet enabled"})
-			return
-		}
-		up, upErr := zerexaCheckAvailable(h.cfg, req.Subdomain, rootDomain.Domain)
-		if upErr != nil {
-			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream check failed"})
-			return
-		}
-		if !up {
-			c.JSON(http.StatusConflict, gin.H{"error": "Domain already registered"})
+	// 合作方后缀：下单前查上游可用性（Noxc 另查 NL 专售/积分），
+	// 避免付完款才发现被占或上游开通不了
+	if isPartnerRoot(&rootDomain) {
+		if err := partnerOrderPrecheck(h.cfg, &rootDomain, req.Subdomain); err != nil {
+			status := http.StatusBadGateway
+			if err.Error() == "Domain already registered" {
+				status = http.StatusConflict
+			} else if err.Error() == "partner suffix not yet enabled" {
+				status = http.StatusServiceUnavailable
+			}
+			c.JSON(status, gin.H{"error": err.Error()})
 			return
 		}
 	}

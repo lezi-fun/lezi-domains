@@ -38,6 +38,7 @@ type Config struct {
 	FOSSBilling FOSSBillingConfig
 	CyberPanel  CyberPanelConfig
 	Zerexa      ZerexaConfig
+	Noxc        NoxcConfig
 }
 
 type DatabaseConfig struct {
@@ -132,6 +133,13 @@ type ZerexaConfig struct {
 	BaseURL   string
 	PartnerID string
 	APIKey    string
+}
+
+// NoxcConfig feok 上架 Noxc 自有后缀（meoy.top/v-1.top/noxc.uk/noxc.cc/nloc.im），
+// 走 Noxc 合作专用 API（A 组），key 须为专用服务账号 key。
+type NoxcConfig struct {
+	BaseURL string
+	APIKey  string
 }
 
 type CyberPanelConfig struct {
@@ -252,6 +260,11 @@ func Load() (*Config, error) {
 			BaseURL:   viper.GetString("ZEREXA_API_BASE"),
 			PartnerID: viper.GetString("ZEREXA_PARTNER_ID"),
 			APIKey:    viper.GetString("ZEREXA_PARTNER_KEY"),
+		},
+
+		Noxc: NoxcConfig{
+			BaseURL: viper.GetString("NOXC_API_BASE"),
+			APIKey:  viper.GetString("NOXC_PARTNER_KEY"),
 		},
 	}
 

@@ -310,6 +310,16 @@ func (h *PaymentHandler) HandleCallback(c *gin.Context) {
 	if req.Status == "completed" {
 		// 开始事务处理
 		if err := h.processSuccessfulPayment(&payment, &order, &req, now, clientIP); err != nil {
+			// Noxc 上游待审核/已驳回：事务已回滚、订单仍 pending，
+			// 落备注供人工跟进（pending 等审核后回调重试开通；
+			// rejected 需人工退能量，NodeLoc 无自动退款接口）。
+			if pending, rejected := isNoxcPendingOrRejected(err); pending || rejected {
+				note := "noxc upstream pending review; will retry on callback"
+				if rejected {
+					note = "noxc upstream rejected; manual energy refund required"
+				}
+				h.db.Model(&models.Order{}).Where("id = ?", order.ID).Update("notes", note)
+			}
 			fmt.Printf("Failed to process payment: %v\n", err)
 			errMsg := fmt.Sprintf("Failed to process payment: %v", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": errMsg})
@@ -496,7 +506,7 @@ func (h *PaymentHandler) processSuccessfulPayment(
 			}
 
 			// 合作方后缀先在上游注册（幂等），失败回滚等回调重试
-			if err := zerexaRegisterUpstream(tx, h.cfg, order, &rd); err != nil {
+			if err := partnerRegisterUpstream(tx, h.cfg, order, &rd); err != nil {
 				return err
 			}
 
@@ -868,7 +878,7 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 	{
 		var rd models.RootDomain
 		if err := tx.First(&rd, order.RootDomainID).Error; err == nil {
-			if err := zerexaRegisterUpstream(tx, h.cfg, order, &rd); err != nil {
+			if err := partnerRegisterUpstream(tx, h.cfg, order, &rd); err != nil {
 				return err
 			}
 		}
@@ -967,7 +977,7 @@ func (h *PaymentHandler) updateDomainNSRecordsInPowerDNS(domain *models.Domain, 
 	// 默认 NS 使用独立 child zone；PowerDNS 不会自动创建父区委派。
 	if isDefault {
 		defaultNS := ensureCanonicalNS(h.cfg.DNS.DefaultNameservers())
-		if isZerexaRoot(domain.RootDomain) {
+		if isPartnerRoot(domain.RootDomain) {
 			if err := h.pdns.EnsureZone(subdomainFQDN, defaultNS); err != nil {
 				fmt.Printf("Warning: Failed to create zone for %s in PowerDNS: %v\n", subdomainFQDN, err)
 				markDomainDNSSyncFailed(h.db, domain.ID, err)

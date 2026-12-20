@@ -134,8 +134,8 @@ func (h *DomainHandler) SearchDomain(c *gin.Context) {
 	available := err == gorm.ErrRecordNotFound
 
 	// 合作方后缀：本地无记录不等于可用，再查上游
-	if available && isZerexaRoot(&rootDomain) {
-		up, upErr := zerexaCheckAvailable(h.cfg, req.Subdomain, rootDomain.Domain)
+	if available && isPartnerRoot(&rootDomain) {
+		up, upErr := partnerCheckAvailable(h.cfg, &rootDomain, req.Subdomain)
 		if upErr != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream check failed", "available": false})
 			return
@@ -1139,13 +1139,8 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 	req.Nameservers = normalized
 
 	// 合作方后缀：先改上游委派，失败不落本地
-	if isZerexaRoot(domain.RootDomain) {
-		var owner models.User
-		if err := h.db.First(&owner, userID).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load user"})
-			return
-		}
-		if err := zerexaClient(h.cfg).UpdateNameservers(c.Request.Context(), owner.Email, domain.FullDomain, req.Nameservers); err != nil {
+	if isPartnerRoot(domain.RootDomain) {
+		if err := partnerUpdateNameservers(h.db, h.cfg, &domain, req.Nameservers); err != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream nameserver update failed"})
 			return
 		}
@@ -2546,8 +2541,8 @@ func (h *DomainHandler) AdminUpdateDomainStatus(c *gin.Context) {
 		suspended := req.Status == "suspended"
 		go func() {
 			var err error
-			if isZerexaRoot(domain.RootDomain) {
-				err = zerexaSetSuspended(h.db, h.cfg, h.pdns, &domain, suspended)
+			if isPartnerRoot(domain.RootDomain) {
+				err = partnerSetSuspended(h.db, h.cfg, h.pdns, &domain, suspended)
 			} else {
 				err = h.pdns.SetDomainSuspended(domain.RootDomain.Domain, domain.FullDomain, suspended)
 			}
@@ -2586,9 +2581,9 @@ func (h *DomainHandler) deleteAllDNSRecordsForDomain(db *gorm.DB, domain *models
 	// Delegation and zone cleanup must run even when the domain has no user
 	// records. Otherwise empty/stale zones and orphaned DS records accumulate.
 	if domain.RootDomain != nil {
-		if isZerexaRoot(domain.RootDomain) {
+		if isPartnerRoot(domain.RootDomain) {
 			// 合作后缀：调上游 delete 释放名字，再删本地 child zone。
-			if err := zerexaDeleteUpstream(h.db, h.cfg, domain); err != nil {
+			if err := partnerDeleteUpstream(h.db, h.cfg, domain); err != nil {
 				return err
 			}
 			if err := h.pdns.DeleteZone(domain.FullDomain); err != nil &&
@@ -2849,7 +2844,7 @@ func (h *DomainHandler) applyDomainNameservers(domain *models.Domain, nameserver
 	if isDefault {
 		defaultNS := ensureCanonicalNS(h.cfg.DNS.DefaultNameservers())
 		// 合作方后缀父区不在我们手里：只建 child zone，委派由上游注册时写入
-		if isZerexaRoot(domain.RootDomain) {
+		if isPartnerRoot(domain.RootDomain) {
 			return h.pdns.EnsureZone(subdomainFQDN, defaultNS)
 		}
 		if err := h.pdns.EnsureDelegatedZone(subdomainFQDN, rootDomain, defaultNS); err != nil {
@@ -2859,7 +2854,7 @@ func (h *DomainHandler) applyDomainNameservers(domain *models.Domain, nameserver
 	}
 
 	// 使用自定义 NS
-	if isZerexaRoot(domain.RootDomain) {
+	if isPartnerRoot(domain.RootDomain) {
 		// 委派已由上游 update 完成；本地只删 child zone
 		if err := h.pdns.DeleteZone(subdomainFQDN); err != nil &&
 			!strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {
