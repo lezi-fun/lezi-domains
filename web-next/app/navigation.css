@@ -307,7 +307,7 @@ body:has(.oauth-stage) { overflow: hidden; }
   .hero-grid { gap: 26px; padding-top: 50px; }
   .hero-copy h1:lang(zh) { font-size: 4.05vw; }
   .hero-copy h1:lang(en) { font-size: 3.6vw; }
-  .hero-visual .solar-system { max-width: 112%; }
+  .hero-visual .home-solar-anchor { max-width: 112%; }
   .search-frame .choice-select { width: 110px; }
   .search-frame .button { padding-inline: 10px; }
   .search-frame .button svg { display: none; }
