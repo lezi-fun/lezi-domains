@@ -229,6 +229,8 @@ services:
       ZEREXA_API_BASE: ${ZEREXA_API_BASE:-https://nic.fj.kg}
       ZEREXA_PARTNER_ID: ${ZEREXA_PARTNER_ID:-lezidomains}
       ZEREXA_PARTNER_KEY: ${ZEREXA_PARTNER_KEY:-}
+      NOXC_API_BASE: ${NOXC_API_BASE:-https://nic.299282.xyz}
+      NOXC_PARTNER_KEY: ${NOXC_PARTNER_KEY:-}
 
       # 默认 NS
       DEFAULT_NS1: ${DEFAULT_NS1:-alpha.feok.uk}
