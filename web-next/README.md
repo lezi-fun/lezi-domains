@@ -59,10 +59,11 @@ node scripts/check-cache.mjs https://feok.uk
 
 星图由根布局持有，首页只负责给出镜头位置。地球在界面中约 28 秒公转一圈；
 行星间的公转、自转周期按不同幅度压缩，逆行方向保留。这是示意图，不是实时星历。
+光照和地表各自使用 72 帧贴图。浏览器在相邻帧之间连续混合，光照跟随公转，地表跟随自转。
 系统开启“减少动态效果”后，八颗行星和太阳停在静态构图。
 
 可选的本机浏览器测试：在能解析 `playwright` 的测试环境中，启动已构建前端，运行
 `FEOK_PREVIEW_ORIGIN=http://127.0.0.1:3001 node scripts/smoke-solar-motion.cjs`。
 可用 `BROWSER_BIN` 指定 Chromium。它拦截 API，只使用本地模拟数据，检查首页→登录→返回时的
-动画连续性、不同宽度和减少动态效果。行星纹理已随仓库提交；只有重画纹理时才需 Python、NumPy 和 Pillow：
+动画连续性、相邻帧混合、反向自转、循环衔接、不同宽度和减少动态效果。行星纹理已随仓库提交；只有重画纹理时才需 Python、NumPy 和 Pillow：
 `python scripts/generate-solar-textures.py`。

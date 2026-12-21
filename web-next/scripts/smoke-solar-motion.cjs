@@ -42,8 +42,42 @@ async function aligned(page) {
 async function sample(page) {
   return page.evaluate(()=>{
     const p=window.solarTest,r=p.orbit.firstChild.getBoundingClientRect()
-    return {x:r.x+r.width/2,y:r.y+r.height/2,spin:getComputedStyle(p.surface).transform,light:getComputedStyle(p.orbit.querySelector('.sunlight')).transform}
+    const frame=el=>[getComputedStyle(el,'::before').transform,getComputedStyle(el,'::after').opacity].join('/')
+    return {x:r.x+r.width/2,y:r.y+r.height/2,spin:frame(p.surface),light:frame(p.orbit.querySelector('.sunlight'))}
   })
+}
+// A moving orbit alone can hide a frozen terminator. Seek between adjacent
+// samples, including the seam and retrograde spins, without wall-clock sleeps.
+async function checkBlends(page) {
+  const failures = await page.evaluate(() => {
+    const failures = []
+    for (const layer of document.querySelectorAll('#feok-sky .planet-surface, #feok-sky .sunlight')) {
+      const animations = layer.getAnimations({subtree:true})
+      const style = getComputedStyle(layer)
+      const period = parseFloat(style.getPropertyValue('--period')) * 1000
+      const offset = parseFloat(style.getPropertyValue('--offset')) * 1000
+      const reverse = style.getPropertyValue('--direction').trim() === 'reverse'
+      const isLight = layer.classList.contains('sunlight')
+      for (const a of animations) a.pause()
+      for (const pos of [0.25, 0.5, 0.75, 1.25, 35.5, 71.75, 72.25]) {
+        for (const a of animations) a.currentTime = offset + period * (2 + pos / 72)
+        const even = getComputedStyle(layer, '::before'), odd = getComputedStyle(layer, '::after')
+        const index = s => Math.round(-72 * new DOMMatrixReadOnly(s.transform).m41 / parseFloat(s.width))
+        const phase = ((reverse ? -pos : pos) + 144) % 72
+        const i = Math.floor(phase), f = phase - i
+        const first = i % 2 ? odd : even, second = i % 2 ? even : odd
+        const weight = i % 2 ? 1 - f : f
+        if (index(first) !== i || index(second) !== (i + 1) % 72 ||
+            Math.abs(Number(odd.opacity) - weight) > .002 ||
+            (isLight && Math.abs(Number(even.opacity) + Number(odd.opacity) - 1) > .002)) {
+          failures.push([layer.closest('.solar-body, .solar-sun').className,layer.className,pos,
+            index(first),index(second),even.opacity,odd.opacity])
+        }
+      }
+    }
+    return failures
+  })
+  assert.deepEqual(failures, [])
 }
 async function run() {
   const browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_BIN,args:['--disable-dev-shm-usage']})
@@ -92,6 +126,7 @@ async function run() {
           }
           await page.locator('.hero-visual button').click(); assert.equal(await page.locator('#home-domain').inputValue(),'hello-world')
         }
+        if (!reduced) await checkBlends(page)
         assert.deepEqual(errors,[]); console.log(label+': home → login → back; Jupiter '+px.toFixed(1)+'px / 1.5s; OK')
       } finally {await context.close()}
     }

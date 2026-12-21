@@ -79,14 +79,35 @@
   /* Ensure transformed strips clip to the same circle on WebKit. */
   clip-path: circle(50%); background: #847d72;
 }
+/* Each strip has 72 square samples. Clip locally so the solar camera and
+   the moving planet need no extra masks or changes to their transforms. */
 .planet-surface, .sunlight {
-  position: absolute; inset: 0 auto 0 0; width: 7200%; height: 100%;
-  background: var(--surface-map) 0 0 / 100% 100% no-repeat;
-  transform: translateX(var(--spin-start, -25%));
+  position: absolute; inset: 0; overflow: hidden;
+  --period: var(--spin);
+  --offset: var(--spin-offset);
+  --direction: var(--spin-direction);
+  --sign: var(--spin-sign, 1);
+  --rest: var(--spin-start, -25%);
+  --frame-time: calc(var(--period) / 72);
 }
 .sunlight {
-  background-image: url(/brand/solar/daylight.webp);
-  transform: translateX(var(--light-start, 0%));
+  isolation: isolate;
+  --surface-map: url(/brand/solar/daylight.webp);
+  --period: var(--orbit);
+  --offset: var(--orbital-offset);
+  --direction: normal;
+  --sign: 1;
+  --rest: var(--light-start);
+}
+:is(.planet-surface, .sunlight)::before,
+:is(.planet-surface, .sunlight)::after {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: 7200%; height: 100%;
+  background: var(--surface-map) 0 0 / 100% 100% no-repeat;
+  transform: translateX(var(--rest));
+}
+:is(.planet-surface, .sunlight)::after {
+  content: none;
+  --first: calc(-100% / 72);
 }
 .saturn-ring {
   position: absolute; inset: 5% -71%; transform: rotate(-20deg);
@@ -113,13 +134,40 @@
 @media (prefers-reduced-motion: no-preference) {
   .solar-camera { transition: transform 660ms cubic-bezier(.23,.75,.24,1), opacity 530ms ease-out; }
   .solar-position { animation: solar-orbit var(--orbit) linear var(--orbital-offset) infinite; }
-  .planet-surface { animation: solar-frames var(--spin) steps(72,end) var(--spin-offset) infinite var(--spin-direction); }
-  .sunlight { animation: solar-frames var(--orbit) steps(72,end) var(--orbital-offset) infinite; }
+  /* Hold alternating samples on two layers. Each strip skips two frames
+     only when hidden. The visible blend follows the continuous CSS clock,
+     including the last-to-first seam and retrograde rotation. */
+  :is(.planet-surface, .sunlight)::before {
+    --even: solar-pairs var(--period) steps(36, end)
+      calc(var(--offset) - var(--sign) * var(--frame-time)) infinite var(--direction);
+    animation: var(--even);
+  }
+  :is(.planet-surface, .sunlight)::after {
+    content: "";
+    animation:
+      solar-pairs var(--period) steps(36, end) var(--offset) infinite var(--direction),
+      solar-weight var(--frame-time) linear var(--offset) infinite alternate;
+  }
+  /* Unlike opaque surfaces, the light mask has alpha. Add complementary
+     weights in an isolated group so the night side never pulses darker. */
+  .sunlight::before {
+    animation: var(--even), solar-weight var(--frame-time) linear var(--offset) infinite alternate-reverse;
+  }
+  .sunlight::after { mix-blend-mode: plus-lighter; }
+  @supports not (mix-blend-mode: plus-lighter) {
+    .sunlight { mix-blend-mode: multiply; }
+    .sunlight::before, .sunlight::after { background-color: white; }
+    .sunlight::before { animation: var(--even); }
+  }
   @keyframes solar-orbit {
     from { transform: rotate(0deg) translateX(var(--radius)) rotate(0deg); }
     to { transform: rotate(360deg) translateX(var(--radius)) rotate(-360deg); }
   }
-  @keyframes solar-frames { from { transform: translateX(0); } to { transform: translateX(-100%); } }
+  @keyframes solar-pairs {
+    from { transform: translateX(var(--first, 0%)); }
+    to { transform: translateX(calc(var(--first, 0%) - 100%)); }
+  }
+  @keyframes solar-weight { from { opacity: 0; } to { opacity: 1; } }
 }
 @media print, (forced-colors: active) {
   .site-sky, .home-solar-anchor { display: none; }

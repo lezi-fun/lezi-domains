@@ -23,6 +23,8 @@ function styleFor(p: (typeof planets)[number], index: number): CSSProperties {
     '--radius': p.radius + 'cqw', '--diameter': p.size + 'cqw', '--phase': p.phase + 'deg',
     '--orbit': orbit.toFixed(3) + 's', '--orbital-offset': (-orbit * p.phase / 360).toFixed(3) + 's',
     '--spin': spin.toFixed(3) + 's', '--spin-direction': p.dayHours < 0 ? 'reverse' : 'normal',
+    // The buffered even frames advance one sample in the direction of spin.
+    '--spin-sign': p.dayHours < 0 ? -1 : 1,
     '--spin-offset': (-spin * (index + 1) / 12).toFixed(3) + 's',
     '--light-start': (-100 * Math.floor(p.phase / 360 * frames) / frames) + '%',
     '--spin-start': (-100 * ((p.dayHours < 0 ? frames - (index + 1) * 6 : (index + 1) * 6) % frames) / frames) + '%',
