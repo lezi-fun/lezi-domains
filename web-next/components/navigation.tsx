@@ -47,7 +47,7 @@ const resources: Item[] = [
   ['/sponsor', '赞助', 'Sponsors', Heart],
 ]
 
-export const repository = 'https://github.com/lezi-fun/feok-sub'
+export const repository = 'https://github.com/lezi-fun/lezi-domains'
 
 function isCurrent(path: string, url: string) {
   if (url === '/pages/documentation') return path === '/docs' || path.startsWith('/pages/')
