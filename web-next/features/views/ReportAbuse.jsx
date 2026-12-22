@@ -7,7 +7,7 @@ import clsx from 'clsx'
 import { useBox, derived, useMount, useRoute, useI18n, Message } from '@/features/hooks'
 import { Check, CircleAlert } from 'lucide-react'
 import axios from '../utils/axios'
-import { ABUSE_EMAIL } from '../config/links'
+import { ABUSE_EMAIL, SECURITY_EMAIL } from '../config/links'
 export default observer(function ReportAbuse(props) {
   const route = useRoute()
   const { t } = useI18n()
@@ -447,6 +447,15 @@ export default observer(function ReportAbuse(props) {
                 </>
               }
             />
+            <div className="mt-2">
+              安全问题请联系{' '}
+              <a
+                href={`mailto:${SECURITY_EMAIL}`}
+                className="font-medium text-y-mint-text hover:text-y-mint-hover"
+              >
+                {SECURITY_EMAIL}
+              </a>
+            </div>
           </div>
         </aside>
       </div>

@@ -242,6 +242,8 @@ export function Footer() {
           <Link href="/acceptable-use">{t('使用规则', 'Acceptable use')}</Link>
           <Link href="/report">{t('滥用举报', 'Report abuse')}</Link>
           <a href="mailto:support@lezi.chat">support@lezi.chat</a>
+          <a href="mailto:abuse@feok.uk">abuse@feok.uk</a>
+          <a href="mailto:security@feok.uk">security@feok.uk</a>
           <a href={repository}>GitHub <ArrowUpRight size={13} aria-hidden /></a>
         </nav>
       </div>
