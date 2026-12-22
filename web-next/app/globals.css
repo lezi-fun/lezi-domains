@@ -428,10 +428,17 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
   background: radial-gradient(ellipse at 50% 42%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 64%);
 }
 .account-card { gap: 18px; border-radius: 22px; box-shadow: 0 12px 52px #02153b12; }
-.account-card img { justify-self: center; border-radius: 15px; }
+.account-card > img { justify-self: center; border-radius: 15px; }
 .account-card h1 { font-weight: 650; font-size: clamp(24px, 3vw, 29px); }
 .account-card h1 + p { margin-top: -10px; font-size: 14px; }
-.account-card .button-primary { min-height: 46px; }
+.account-card .button { min-height: 46px; }
+.account-card .login-action {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 20px;
+  width: 100%;
+  padding-inline: clamp(9px, 3vw, 18px);
+  text-align: center;
+}
 .account-card .fine-print a { color: var(--muted); }
 .dashboard-welcome { align-items: center; }
 .dashboard-welcome h1, .recent-domains h2, .domain-detail h2 { font-weight: 650; }

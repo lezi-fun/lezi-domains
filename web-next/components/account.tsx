@@ -4,7 +4,7 @@ import Link from '@/components/route-link'
 import Image from 'next/image'
 import mark from '../public/brand/lezidomain-mark.png'
 import { useRouter } from 'next/navigation'
-import { ArrowRight, CircleAlert, ShieldCheck } from 'lucide-react'
+import { CircleAlert, Github, Mail, ShieldCheck } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, errorText, localReturnPath } from '@/lib/api'
 import { useUi } from './providers'
@@ -139,7 +139,7 @@ export function Login({ next, register, oauthError }: {
     {oauthError && <p role="alert" className="feedback error">
       {t('NodeLoc 授权未完成，请重新登录。', 'NodeLoc authorization was not completed. Please try again.')}
     </p>}
-    <a className="button button-primary full-width" href="/api/auth/nodeloc"
+    <a className="button button-primary login-action" href="/api/auth/nodeloc"
       onClick={event => {
         if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0) return
         event.preventDefault()
@@ -149,17 +149,20 @@ export function Login({ next, register, oauthError }: {
         // Let the waiting screen paint before the browser starts navigation.
         requestAnimationFrame(() => requestAnimationFrame(() => window.location.assign(href)))
       }}>
-      {t('使用 NodeLoc 继续', 'Continue with NodeLoc')} <ArrowRight size={17} aria-hidden />
+      <Image src="/brand/nodeloc.svg" width={20} height={20} alt="" unoptimized />
+      <span>{t('使用 NodeLoc 继续', 'Continue with NodeLoc')}</span>
     </a>
-    {config?.oauth?.github && <a className="button button-quiet full-width" href="/api/auth/github"
+    {config?.oauth?.github && <a className="button button-quiet login-action" href="/api/auth/github"
       onClick={() => sessionStorage.setItem(oauthReturnKey, returnTo)}>
-      {t('使用 GitHub 继续', 'Continue with GitHub')}
+      <Github size={20} aria-hidden />
+      <span>{t('使用 GitHub 继续', 'Continue with GitHub')}</span>
     </a>}
     <p className="fine-print">{t('或使用邮箱', 'Or use email')}</p>
     {notice && <p role="status" className="feedback positive">{notice}</p>}
     {unverifiedToken
-      ? <button type="button" className="button button-primary full-width" disabled={busy} onClick={resendAndContinue}>
-          {busy ? t('提交中', 'Submitting') : t('重新发送验证邮件并继续', 'Resend verification email and continue')}
+      ? <button type="button" className="button button-primary login-action" disabled={busy} onClick={resendAndContinue}>
+          <Mail size={20} aria-hidden />
+          <span>{busy ? t('提交中', 'Submitting') : t('重新发送验证邮件并继续', 'Resend verification email and continue')}</span>
         </button>
       : <form onSubmit={submitEmail} className="form-stack">
           {register && <label>{t('用户名', 'Username')}<input name="username" minLength={3} maxLength={50} autoComplete="username" required /></label>}
@@ -167,8 +170,9 @@ export function Login({ next, register, oauthError }: {
           <label>{t('密码', 'Password')}<input name="password" type="password" minLength={6} autoComplete={register ? 'new-password' : 'current-password'} required /></label>
           {register && <label>{t('确认密码', 'Confirm password')}<input name="confirmation" type="password" minLength={6} autoComplete="new-password" required /></label>}
           {error && <p role="alert" className="feedback error">{error}</p>}
-          <button type="submit" className="button button-primary" disabled={busy}>
-            {busy ? t('提交中', 'Submitting') : register ? t('使用邮箱注册', 'Register with email') : t('使用邮箱登录', 'Sign in with email')}
+          <button type="submit" className="button button-primary login-action" disabled={busy}>
+            <Mail size={20} aria-hidden />
+            <span>{busy ? t('提交中', 'Submitting') : register ? t('使用邮箱注册', 'Register with email') : t('使用邮箱登录', 'Sign in with email')}</span>
           </button>
         </form>}
     {!register && <Link href="/forgot-password">{t('忘记密码？', 'Forgot password?')}</Link>}
