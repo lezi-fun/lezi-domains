@@ -7,7 +7,7 @@
 ## 架构
 
 - **后端**：Go（Gin + GORM），PostgreSQL + Redis
-- **前端**：[Next.js 16 + React 19](web-next/README.md)，独立运行，/api 反代 Go 后端
+- **前端**：[Next.js 16 + React 19](web/README.md)，独立运行，/api 反代 Go 后端
 - **DNS**：自建 PowerDNS Authoritative。每个被领取的子域名是一个独立 child zone，父 zone 写 NS 委派
 - **多节点**：三台 NS 共用同一份 PowerDNS 数据库（gmysql 经 Tailscale），各自在线签名，LUA 合成答案每台带 RRSIG；面板只写 alpha 的 API，新 zone/密钥自动对三台生效。详见 [docs/online-signing.md](docs/online-signing.md)
 
@@ -23,7 +23,7 @@
 
 | 目录 | 用途 |
 | --- | --- |
-| [web-next](web-next/README.md) | 唯一前端，包含公开页面、用户工作区和管理后台 |
+| [web](web/README.md) | 唯一前端，包含公开页面、用户工作区和管理后台 |
 | [cmd/api](cmd/api) · [internal](internal) | Go 入口、路由、业务逻辑和定时扫描 |
 | [pkg](pkg) | PowerDNS 和上游 API 客户端等公共库 |
 | [migrations](migrations) · [deploy/pdns](deploy/pdns) | 数据库迁移和 DNS 镜像 |
@@ -43,6 +43,12 @@ docker compose --profile powerdns up -d --build
 - 首个管理员：先在面板注册普通账号，再改库 `UPDATE users SET is_admin=TRUE WHERE email='你@邮箱';`
 - 管理员在后台添加根域名（如 `feok.uk`），勾选免费（IsFree）即开放免费领取，默认每人配额 5 个；根域名也可设为付费（如 feok.uk 现行 100 NL/年、1000 NL 终身，经 NodeLoc 能量支付）
 - 最后到注册商把根域名 NS 委派到你的 NS 主机名并填 glue 记录
+
+## 从双前端版本升级
+
+- Next.js 工程已从 `web-next/` 迁至 `web/`。Compose 服务名、端口和对外路径保持不变。自定义 CI、进程管理器和反向代理脚本如有工作目录设置，请同步调整。
+- 更新前先备份两处未跟踪的环境文件。在 `web/` 核对原有配置，仅迁入当前使用的 Next.js 变量，特别是 `FEOK_API_ORIGIN`。本地运行请用 `make web-install web-build` 重建，避免沿用旧依赖。容器部署请重新构建 `frontend`。
+- 仓库保留历史提交，旧前端可从迁移前的 Git 版本查看。
 
 ## 管理员分配域名
 

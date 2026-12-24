@@ -71,7 +71,6 @@ test-*.sh
 backup_*
 
 # Compose builds Next.js in its own context.
-web-next/
 web/
 assets/
 bin/

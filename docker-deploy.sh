@@ -146,7 +146,7 @@ show_status() {
     echo "  - PowerDNS API: http://localhost:${PDNS_API_PORT:-8081}"
     echo "  - PowerDNS Admin: http://localhost:${PDNS_ADMIN_PORT:-9191}"
     echo ""
-    echo "Nginx 配置见 web-next/README.md"
+    echo "Nginx 配置见 web/README.md"
     echo ""
     echo "常用命令："
     echo "  查看日志: $DOCKER_COMPOSE logs -f"

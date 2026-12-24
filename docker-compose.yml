@@ -265,7 +265,7 @@ services:
 
   frontend:
     build:
-      context: ./web-next
+      context: ./web
       args:
         FEOK_API_ORIGIN: http://app:8000
     restart: unless-stopped

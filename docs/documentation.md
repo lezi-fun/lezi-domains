@@ -23,7 +23,7 @@
 | Database | PostgreSQL 15 |
 | Cache | Redis 7 |
 | DNS Engine | PowerDNS (REST API) |
-| Frontend | [Next.js 16 · React 19](../web-next/README.md) |
+| Frontend | [Next.js 16 · React 19](../web/README.md) |
 | Authentication | Local (email + password) · GitHub OAuth · Google OAuth · NodeLoc OAuth |
 | Payment | NodeLoc Payment Gateway |
 | Web Hosting | CyberPanel API |

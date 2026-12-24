@@ -1,7 +1,7 @@
 # 开发与运维文档
 
 - [项目目录、安装与升级](../README.md)
-- [Next.js 开发、反向代理和缓存排查](../web-next/README.md)
+- [Next.js 开发、反向代理和缓存排查](../web/README.md)
 - [页面、API 与常见问题（英文）](documentation.md)
 - [合作方访问本站的 API](partner-api.md)
 - [多节点 PowerDNS 在线签名](online-signing.md)

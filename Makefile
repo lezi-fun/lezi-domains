@@ -30,17 +30,17 @@ deps: ## 下载依赖
 	@go mod download
 
 web-install: ## 安装前端锁定版本的依赖
-	@npm --prefix web-next ci
+	@npm --prefix web ci
 
 web-dev: ## 启动 Next.js 开发服务
-	@npm --prefix web-next run dev
+	@npm --prefix web run dev
 
 web-build: ## 构建前端
-	@npm --prefix web-next run build
+	@npm --prefix web run build
 
 check: ## 运行 Go 测试和前端类型检查
 	@go test ./...
-	@npm --prefix web-next run typecheck
+	@npm --prefix web run typecheck
 
 migrate-up: ## 执行数据库迁移
 	@echo "Running migrations..."
