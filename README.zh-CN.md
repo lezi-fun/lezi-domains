@@ -78,4 +78,4 @@ pdnsutil autoprimary add <primary IP> alpha.feok.uk
 
 ## 许可证
 
-MIT。原始代码 Copyright (c) 2026 nodeloc，见 [LICENSE](LICENSE)。
+MIT。Copyright (c) 2026 nodeloc、Copyright (c) 2026 lezi-fun，见 [LICENSE](LICENSE)。
