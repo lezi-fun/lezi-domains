@@ -11,6 +11,13 @@ func TestNodelocReloginKeepsBonusQuota(t *testing.T) {
 	if err := db.AutoMigrate(&models.SystemSetting{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	// Configure distinct levels explicitly. Their fallback quotas are both five.
+	if err := db.Create(&[]models.SystemSetting{
+		{SettingKey: "quota_basic", SettingValue: "3"},
+		{SettingKey: "quota_member", SettingValue: "5"},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	h := NewOAuthHandler(db, testConfig())
 
 	cases := []struct {

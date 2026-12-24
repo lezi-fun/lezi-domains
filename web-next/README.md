@@ -1,6 +1,6 @@
 # 乐子Domain
 
-全站使用 Next.js 16 App Router 和 React 19，公开页面、用户工作区、结账、支付回调、域名设置和管理后台都由 `web-next` 提供。前端仅向 Go 服务转发 `/api/*` 和 `/health`。原 `web` 目录保留历史实现，构建与运行均不依赖它。
+全站使用 Next.js 16 App Router 和 React 19，公开页面、用户工作区、结账、支付回调、域名设置和管理后台都由 `web-next` 提供。前端仅向 Go 服务转发 `/api/*` 和 `/health`。
 
 ## 本地开发
 
@@ -40,7 +40,7 @@ location / {
 }
 ```
 
-上线后检查首页、`/dashboard`、`/admin`、`/pages/documentation` 和 `/health`。登录仅支持 NodeLoc OAuth。旧的 `/domains/<id>/dns` 链接会转到同一域名的管理页。用户仍可通过 `/domains?d=<id>` 定位具体域名。
+上线后检查首页、`/dashboard`、`/admin`、`/pages/documentation` 和 `/health`。登录页支持邮箱、NodeLoc 和 GitHub。旧的 `/domains/<id>/dns` 链接会转到同一域名的管理页。用户仍可通过 `/domains?d=<id>` 定位具体域名。
 
 ### 更新后仍出现旧版仪表盘
 

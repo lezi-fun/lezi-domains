@@ -45,3 +45,43 @@ primary 侧需把 secondary IP 加入 `allow-axfr-ips` 并对每个 zone
 
 新用户 zone 最迟一个对账周期（2 分钟）同步到所有 secondary；
 删除后约 6 分钟清理。
+
+## 旧部署的 TSIG 配置示例
+
+primary 的 `.env`：
+
+```ini
+PDNS_PRIMARY=yes
+PDNS_ALLOW_AXFR_IPS=<secondary1 IP>,<secondary2 IP>
+PDNS_ALSO_NOTIFY=<secondary1 IP>,<secondary2 IP>
+POWERDNS_TSIG_KEY_NAME=feok-axfr
+```
+
+在 primary 上生成 TSIG 密钥并对已有 zone 激活（新 zone 由程序自动激活）：
+
+```bash
+pdnsutil generate-tsig-key feok-axfr hmac-sha256
+pdnsutil activate-tsig-key feok.uk feok-axfr primary
+```
+
+每台 secondary（原生安装 `pdns-server` + SQLite 后端即可）`/etc/powerdns/pdns.conf`：
+
+```ini
+launch=gsqlite3
+gsqlite3-database=/var/lib/powerdns/pdns.sqlite3
+secondary=yes
+autosecondary=yes
+allow-unsigned-autoprimary=no
+allow-unsigned-notify=no
+allow-notify-from=<primary IP>
+local-address=<本机公网IP>
+```
+
+然后导入同一把 TSIG 密钥并登记 autoprimary：
+
+```bash
+pdnsutil import-tsig-key feok-axfr hmac-sha256 '<密钥>'
+pdnsutil autoprimary add <primary IP> alpha.feok.uk
+```
+
+> 建议 primary 与 secondary 之间走内网/VPN（如 Tailscale）互通 AXFR/NOTIFY，`allow-axfr-ips` 只放行 secondary 的内网 IP。

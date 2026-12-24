@@ -147,7 +147,7 @@ func TestTemplatesEscapeUserValuesAndFollowLocale(t *testing.T) {
 	if strings.Contains(zh.HTML, "<script>") {
 		t.Fatal("username was not escaped in HTML")
 	}
-	if !strings.Contains(zh.Subject, "验证") || !strings.Contains(zh.HTML, "你的动力源") || !strings.Contains(zh.Text, link) {
+	if !strings.Contains(zh.Subject, "验证") || !strings.Contains(zh.HTML, "LeziDomain · feok.uk") || !strings.Contains(zh.Text, link) {
 		t.Fatalf("unexpected zh-CN mail: %q / %q", zh.Subject, zh.Text)
 	}
 	if !strings.Contains(zh.HTML, "#3EE6B4") || !strings.Contains(zh.HTML, "#04110C") {
@@ -158,7 +158,7 @@ func TestTemplatesEscapeUserValuesAndFollowLocale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(en.Subject, "Reset your password") || !strings.Contains(en.Text, "Your dynamo") {
+	if !strings.Contains(en.Subject, "Reset your password") || !strings.Contains(en.Text, "LeziDomain · feok.uk") {
 		t.Fatalf("unexpected en-US mail: %q / %q", en.Subject, en.Text)
 	}
 

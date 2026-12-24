@@ -2,7 +2,7 @@
 
 乐子Domain 是一个二级域名分发服务（100 能量/年、1000 能量终身，用 NodeLoc 能量支付）：注册账号后领取 `你的名字.feok.uk`，在面板里自助管理全部 DNS 记录（A / AAAA / CNAME / TXT / MX / SRV / CAA / NS 委派等），支持 DNSSEC、域名健康扫描与滥用举报。
 
-> 本项目基于 [nodeloc/yunamo](https://github.com/nodeloc/yunamo)（MIT 许可证）改造，保留原版权声明；品牌改为乐子Domain、默认后缀 feok.uk，新增三节点 PowerDNS primary/secondary 同步（TSIG + autoprimary）与保留名黑名单。
+> 本项目基于 [nodeloc/yunamo](https://github.com/nodeloc/yunamo)（MIT 许可证）改造，保留原版权声明；品牌改为乐子Domain、默认后缀 feok.uk，支持多节点 PowerDNS 在线签名与保留名黑名单。
 
 ## 架构
 
@@ -19,10 +19,22 @@
 | bravo.feok.uk | 在线签名（共享库） |
 | charlie.feok.uk | 在线签名（共享库） |
 
+## 目录与开发入口
+
+| 目录 | 用途 |
+| --- | --- |
+| [web-next](web-next/README.md) | 唯一前端，包含公开页面、用户工作区和管理后台 |
+| [cmd/api](cmd/api) · [internal](internal) | Go 入口、路由、业务逻辑和定时扫描 |
+| [pkg](pkg) | PowerDNS 和上游 API 客户端等公共库 |
+| [migrations](migrations) · [deploy/pdns](deploy/pdns) | 数据库迁移和 DNS 镜像 |
+| [docs](docs/README.md) | 接入协议、部署说明与历史记录 |
+
+运行 `make help` 查看命令。Go 1.24 和 Node.js 22/24 环境下，先运行 `make deps web-install`，再用 `make check` 运行单元测试和类型检查，或用 `make build web-build` 构建两端。
+
 ## 快速部署（单机）
 
 ```bash
-cp .env.example .env   # 改掉所有密钥：DB_PASSWORD、JWT_SECRET、POWERDNS_API_KEY 等
+cp .env.example .env   # 设置 APP_ENV=production，替换数据库密码、JWT_SECRET、PowerDNS 密钥等
 docker compose --profile powerdns up -d --build
 ```
 
@@ -37,51 +49,6 @@ docker compose --profile powerdns up -d --build
 在「管理后台 → 域名 → 新增域名」中选择用户、输入名称并选择后缀。有效期默认 1 年，可选 1 至 10 年或「永久」。永久域名无需续费，仍受已有的滥用和健康检查规则约束。付费订单的计费和期限规则保持不变。
 
 升级时先部署 Go API，再部署 Next.js，或同时更新两端。新版表单在旧 API 上会禁用「永久」，避免按默认年限创建。新版本无需迁移数据库，沿用 `expires_at` 的 9999 年约定，客户端通过 `is_lifetime` 判断永久状态。
-
-## 多节点 secondary 同步（历史方案）
-
-> 生产现行是三节点共享数据库在线签名，见
-> [docs/online-signing.md](docs/online-signing.md)。以下 AXFR
-> secondary 方案仅作参考/回滚，DNSSEC + 根域 CNAME 组合下
-> secondary 合成答案无签名，会间歇 bogus。
-
-primary 的 `.env`：
-
-```ini
-PDNS_PRIMARY=yes
-PDNS_ALLOW_AXFR_IPS=<secondary1 IP>,<secondary2 IP>
-PDNS_ALSO_NOTIFY=<secondary1 IP>,<secondary2 IP>
-POWERDNS_TSIG_KEY_NAME=feok-axfr
-```
-
-在 primary 上生成 TSIG 密钥并对已有 zone 激活（新 zone 由程序自动激活）：
-
-```bash
-pdnsutil generate-tsig-key feok-axfr hmac-sha256
-pdnsutil activate-tsig-key feok.uk feok-axfr primary
-```
-
-每台 secondary（原生安装 `pdns-server` + SQLite 后端即可）`/etc/powerdns/pdns.conf`：
-
-```ini
-launch=gsqlite3
-gsqlite3-database=/var/lib/powerdns/pdns.sqlite3
-secondary=yes
-autosecondary=yes
-allow-unsigned-autoprimary=no
-allow-unsigned-notify=no
-allow-notify-from=<primary IP>
-local-address=<本机公网IP>
-```
-
-然后导入同一把 TSIG 密钥并登记 autoprimary：
-
-```bash
-pdnsutil import-tsig-key feok-axfr hmac-sha256 '<密钥>'
-pdnsutil autoprimary add <primary IP> alpha.feok.uk
-```
-
-> 建议 primary 与 secondary 之间走内网/VPN（如 Tailscale）互通 AXFR/NOTIFY，`allow-axfr-ips` 只放行 secondary 的内网 IP。
 
 ## 保留名
 

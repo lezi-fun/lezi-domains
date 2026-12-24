@@ -52,11 +52,8 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-# 前端构建输出
-web/dist/
-web/dist-ssr/
-web/*.local
-web/.env
+# 旧工作副本中可能留有构建缓存和本地配置
+/web/
 
 # 临时文件
 tmp/

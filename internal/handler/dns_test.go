@@ -3,7 +3,7 @@ package handler
 import "testing"
 
 func TestSameNameserversIgnoresOrderCaseAndTrailingDot(t *testing.T) {
-	left := []string{"NS2.NODELOOK.COM.", "alpha.feok.uk"}
+	left := []string{"BRAVO.FEOK.UK.", "alpha.feok.uk"}
 	right := []string{"alpha.feok.uk.", "bravo.feok.uk."}
 	if !sameNameservers(left, right) {
 		t.Fatalf("sameNameservers(%v, %v) = false, want true", left, right)

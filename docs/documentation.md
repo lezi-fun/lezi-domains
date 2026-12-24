@@ -1,4 +1,4 @@
-# OpenDomain Documentation
+# LeziDomain Documentation
 
 ## Table of Contents
 
@@ -13,7 +13,7 @@
 
 ## Overview
 
-**OpenDomain** is an open-source **free subdomain distribution platform**. It allows users to register and self-manage custom subdomains (e.g., `mysite.example.com`) backed by **PowerDNS**. The platform supports paid domains via the NodeLoc payment gateway, a coupon and invitation system, domain health scanning, and CyberPanel web hosting integration.
+**LeziDomain** is an open-source **subdomain distribution platform**. It allows users to register and self-manage custom subdomains (e.g., `mysite.example.com`) backed by **PowerDNS**. The platform supports paid domains via the NodeLoc payment gateway, a coupon and invitation system, domain health scanning, and CyberPanel web hosting integration.
 
 ## Technology Stack
 
@@ -23,7 +23,7 @@
 | Database | PostgreSQL 15 |
 | Cache | Redis 7 |
 | DNS Engine | PowerDNS (REST API) |
-| Frontend | Vue 3 · Vue Router · Pinia |
+| Frontend | [Next.js 16 · React 19](../web-next/README.md) |
 | Authentication | Local (email + password) · GitHub OAuth · Google OAuth · NodeLoc OAuth |
 | Payment | NodeLoc Payment Gateway |
 | Web Hosting | CyberPanel API |
@@ -42,17 +42,17 @@
 
 ```bash
 # Clone the repository
-git clone <repository-url>
-cd opendomain
+git clone https://github.com/lezi-fun/lezi-domains.git
+cd lezi-domains
 
 # Copy and edit environment variables
 cp .env.example .env
 
 # Start all services (includes database migration)
-docker-compose up -d
+docker compose --profile powerdns up -d --build
 
-# Development mode
-docker-compose -f docker-compose.dev.yml up -d
+# For local development, use the dev services instead of the above stack
+docker compose -f docker-compose.dev.yml up -d postgres-dev redis-dev
 ```
 
 ### Environment Variables
@@ -131,7 +131,7 @@ Administrators can publish announcements (categories: general, maintenance, upda
 | `/auth/callback` | AuthCallback | No | OAuth redirect handler |
 | `/dashboard` | Dashboard | Yes | User dashboard |
 | `/domains` | Domains | Yes | My domains list |
-| `/domains/:domainId/dns` | DNSManagement | Yes | DNS record editor |
+| `/domains?d=<id>` | Domains | Yes | DNS record editor |
 | `/profile` | Profile | Yes | User profile settings |
 | `/coupons` | Coupons | Yes | Coupon redemption |
 | `/invitations` | Invitations | Yes | Referral and invitation system |
@@ -324,7 +324,7 @@ An ALIAS record is a special variant of CNAME that can be used at the zone apex 
 When a user registers using your invitation code, both parties receive a reward configured by the administrator (typically a quota increase or level upgrade).
 
 **Q: Can I log in with a third-party account?**
-Yes. The login page supports GitHub, Google, and NodeLoc OAuth. The first OAuth login automatically creates an account. You can link or unlink providers from your profile page.
+Yes. The login page offers GitHub and NodeLoc OAuth. The first OAuth login automatically creates an account. You can link or unlink providers from your profile page.
 
 **Q: Is an invitation code required to register?**
 It depends on the administrator's configuration. If the platform is running in invite-only mode, a valid invitation code is required to create an account.
@@ -366,7 +366,7 @@ When submitting a report, include the following to help with faster resolution:
 
 ### Unable to log in
 1. Confirm your email and password are correct.
-2. Try logging in via OAuth (GitHub, Google, or NodeLoc).
+2. Try signing in via GitHub or NodeLoc.
 3. Clear browser cache and cookies, then try again.
 
 ### Payment failed

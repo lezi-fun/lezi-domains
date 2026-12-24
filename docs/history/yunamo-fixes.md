@@ -1,4 +1,6 @@
-# Yunamo 安全修复清单（自托管前建议应用）
+# Yunamo 历史修复记录
+
+> 这里记录了上游改造初期的变更。当时的部署和补丁命令已过时，当前步骤见[仓库首页](../../README.md)。
 
 基线：`nodeloc/yunamo` main @ 2026-10-18（不含仓库里误提交的 `api`/`main` 两个 24MB 二进制）。
 改动共 22 个文件，`go build ./...`、`go vet ./...`、`go test ./...` 均通过。
@@ -19,44 +21,3 @@
 | 10 | 域名额度券可绕过上限：`count >= quota` 时用 +1 券，若持有数已超配额，判断永远为真 → 可无限领域名 | 配额判定移入注册事务并锁用户行；要求 `已用 + 1 <= 配额 + 券增量`；额度券每人只能用一次（忽略 IsReusable）；券用量改为条件更新，防并发超过 MaxUses | `internal/handler/domain.go`、`internal/handler/coupon.go` |
 
 新增测试：`internal/scanner/ssrf_test.go`、`internal/handler/dns_validation_test.go`、`internal/handler/domain_quota_test.go`（额度券 4 个回归用例）。
-
-## 应用补丁
-
-```bash
-git clone https://github.com/nodeloc/yunamo.git
-cd yunamo
-git checkout 8c... # 或任意基于 main 的工作副本
-git apply /path/to/yunamo-security-fixes.diff     # 或 git am yunamo-security-fixes.patch
-```
-
-## 本地跑起来（Docker）
-
-```bash
-cd yunamo
-cp .env.example .env
-# 必改：
-#   JWT_SECRET=$(openssl rand -hex 32)
-#   CYBERPANEL_ENCRYPTION_KEY=$(openssl rand -hex 32)   # 用 CyberPanel 才需要
-#   DB_PASSWORD / POWERDNS_API_KEY / PDNS_DB_PASSWORD / PDNS_ADMIN_SECRET
-#   设 APP_ENV=production（否则用 dev 模式跑，密钥只告警不拦截）
-
-./docker-deploy.sh            # 或：docker compose up -d --build
-# 内置 PowerDNS（需要 DNS 服务时）：docker compose --profile powerdns up -d
-```
-
-服务：API `http://localhost:8000/health`，PowerDNS API `:8081`，pdns-admin `:9191`。
-
-## 首个管理员（不再有默认账号）
-
-注册一个普通账号并验证邮箱后，直接改库：
-
-```sql
-UPDATE users SET is_admin = TRUE, email_verified = TRUE WHERE email = 'you@example.com';
-```
-
-## 仍未处理（本次范围外，建议后续做）
-
-- 前端 JWT 存 `localStorage`（XSS 可窃取）——可改 httpOnly cookie。
-- 无 CI、测试覆盖约 14.5%（scanner/router/middleware 为 0）。
-- `internal/handler/domain.go`（2691 行）、`web/src/views/Domains.vue`（2055 行）过大。
-- 扫描器解析自定义 NS 时会向用户提供的 NS IP 发 DNS 查询（同类内网探测面），本次只挡住了 HTTP/SSL 目标地址。
