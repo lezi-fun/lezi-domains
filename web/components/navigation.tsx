@@ -4,7 +4,7 @@ import Link from '@/components/route-link'
 import { usePathname } from 'next/navigation'
 import {
   Activity, ArrowLeft, ArrowUpRight, BadgePercent, BookOpen, ChevronRight, Clock, FileText, Flag, Gauge, Gift, Globe2, Handshake, Heart, HeartHandshake, Home, KeyRound,
-  LayoutDashboard, ListTree, Megaphone, Network, Radio, Receipt, Server, Settings, ShieldCheck,
+  LayoutDashboard, ListTree, Megaphone, Network, Puzzle, Radio, Receipt, Server, Settings, ShieldCheck,
   ShoppingCart, Ticket, User, Users, type LucideIcon,
 } from 'lucide-react'
 import { useUi } from './providers'
@@ -33,6 +33,7 @@ const admin: Item[] = [
   ['/admin/abuse-reports', '滥用举报', 'Abuse reports', Flag],
   ['/admin/sponsors', '赞助者', 'Sponsors', HeartHandshake],
   ['/admin/partner-applications', '合作申请', 'Applications', Handshake],
+  ['/admin/plugins', '域名插件', 'Domain plugins', Puzzle],
   ['/admin/partner-api', '合作方 API', 'Partner API', KeyRound],
   ['/admin/scan-status', '扫描状态', 'Scans', Activity],
   ['/admin/cyberpanel', '托管面板', 'CyberPanel', Server],

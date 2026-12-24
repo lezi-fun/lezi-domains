@@ -18,6 +18,7 @@ export interface RootDomain {
   price_per_year?: number
   lifetime_price?: number
   provider?: string
+  provider_name?: string
   description?: string
 }
 

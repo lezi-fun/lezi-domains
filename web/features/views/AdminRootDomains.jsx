@@ -3,6 +3,7 @@
 import { confirmDialog } from '@/features/confirm'
 
 import { SharedText, useRootPreview } from '@/components/shared-element'
+import { useUi } from '@/components/providers'
 import { ChoiceSelect } from '@/components/choice-select'
 import { Fragment, useRef } from 'react'
 import Link from '@/components/route-link'
@@ -33,6 +34,18 @@ import YLoader from '../components/brand/YLoader'
 export default observer(function AdminRootDomains(props) {
   const { t } = useI18n()
   const toast = useToast()
+  const { t: label } = useUi()
+  const plugins = useBox([])
+  const chooseProvider = id => {
+    formData.value.provider = id
+    formData.value.domain = ''
+    if (id !== 'local') {
+      const plugin = plugins.value.find(p => p.manifest.id === id)
+      formData.value.domain = plugin.manifest.suffixes.find(suffix => !rootDomains.value.some(rd => rd.domain === suffix)) || ''
+      formData.value.use_default_nameservers = true
+      formData.value.is_free = false
+    }
+  }
   const { formatPrice, currencySymbol } = useCurrency()
   const loading = useBox(true)
   const submitting = useBox(false)
@@ -44,6 +57,7 @@ export default observer(function AdminRootDomains(props) {
   const editingDomain = useBox(null)
   const formData = useBox({
     domain: '',
+    provider: 'local',
     description: '',
     priority: 0,
     is_active: true,
@@ -150,6 +164,17 @@ export default observer(function AdminRootDomains(props) {
   }
   useMount(async () => {
     await fetchRootDomains()
+    try {
+      const { data } = await axios.get('/api/admin/plugins')
+      plugins.value = (data.plugins || []).filter(p => p.enabled)
+      const id = new URLSearchParams(window.location.search).get('plugin')
+      if (id && plugins.value.some(p => p.manifest.id === id)) {
+        chooseProvider(id)
+        showCreateModal.value = true
+      }
+    } catch {
+      toast.error(label('插件列表加载失败，仍可管理自有后缀。', 'Plugin list unavailable. Local roots are still available.'))
+    }
   })
   const fetchRootDomains = async () => {
     loading.value = true
@@ -165,6 +190,10 @@ export default observer(function AdminRootDomains(props) {
     }
   }
   const createDomain = async () => {
+    if (!localRoot(formData.value) && !formData.value.is_free && !(formData.value.price_per_year > 0 || formData.value.lifetime_price > 0)) {
+      toast.error(label('付费后缀需填写年价或终身价格', 'Enter an annual or lifetime price for this suffix.'))
+      return
+    }
     submitting.value = true
     try {
       // Filter out empty nameservers
@@ -201,6 +230,7 @@ export default observer(function AdminRootDomains(props) {
     }
     formData.value = {
       domain: domain.domain,
+      provider: domain.provider || 'local',
       description: domain.description || '',
       priority: domain.priority,
       is_active: domain.is_active,
@@ -254,10 +284,11 @@ export default observer(function AdminRootDomains(props) {
       toast.error(error.response?.data?.error || 'Failed to delete root domain')
     }
   }
+  const localRoot = d => !d.provider || d.provider === 'local'
   const fetchDNSSECStatuses = async () => {
     await Promise.all(
       rootDomains.value
-        .filter((d) => d.use_default_nameservers !== false)
+        .filter((d) => localRoot(d) && d.use_default_nameservers !== false)
         .map(async (d) => {
           try {
             const response = await axios.get(`/api/admin/root-domains/${d.id}/dnssec`)
@@ -354,6 +385,7 @@ export default observer(function AdminRootDomains(props) {
     editingDomain.value = null
     formData.value = {
       domain: '',
+      provider: 'local',
       description: '',
       priority: 0,
       is_active: true,
@@ -367,6 +399,8 @@ export default observer(function AdminRootDomains(props) {
       nameservers: [''],
     }
   }
+  const selected = plugins.value.find(p => p.manifest.id === formData.value.provider)
+  const available = selected?.manifest.suffixes.filter(s => !rows?.some(rd => rd.domain === s)) || []
   return (
     <>
       <div className="y-page">
@@ -428,6 +462,7 @@ export default observer(function AdminRootDomains(props) {
                           <span className="y-domain shared-inline text-[15px]">
                             .<SharedText name={`root-${domain.id}`}>{domain.domain}</SharedText>
                           </span>
+                          {!localRoot(domain) && <span className="y-chip-info">{domain.provider_name || domain.provider}{domain.provider_paused ? label(' · 暂停', ' · Paused') : ''}</span>}
                           {domain.is_hot ? (
                             <span className="y-chip-warn">
                               <Flame size={12} strokeWidth={1.5} /> {t('admin.hot')}
@@ -464,7 +499,7 @@ export default observer(function AdminRootDomains(props) {
                         </Link>
                       </td>
                       <td data-label={t('uiAdmin1.rootDomains.columns.dnssec')} className="whitespace-nowrap">
-                        {domain.use_default_nameservers !== false ? (
+                        {localRoot(domain) && domain.use_default_nameservers !== false ? (
                           <button
                             type="button"
                             title={t('uiAdmin1.rootDomains.manageDnssec')}
@@ -559,31 +594,48 @@ export default observer(function AdminRootDomains(props) {
               className="mt-5 space-y-6"
             >
               <div className="space-y-4">
+                {!showEditModal.value && plugins.value.length > 0 && (
+                  <div className="y-field">
+                    <label htmlFor="root-provider" className="y-field-label">{label('注册服务', 'Registration service')}</label>
+                    <ChoiceSelect id="root-provider" value={formData.value.provider} onValueChange={chooseProvider}
+                      className="select select-bordered w-full" options={[
+                        { value: 'local', label: label('自有后缀', 'Local root') },
+                        ...plugins.value.map(p => ({ value: p.manifest.id, label: p.manifest.name + ' · ' + p.manifest.id })),
+                      ]} />
+                  </div>
+                )}
                 <div className="y-field">
                   <label htmlFor="root-domain-name" className="y-field-label">
                     {t('uiAdmin1.rootDomains.form.domain')}
                   </label>
-                  <div className="relative">
-                    <span
-                      className={
-                        'pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-y-faint'
-                      }
-                    >
-                      .
-                    </span>
-                    <input
-                      id="root-domain-name"
-                      type="text"
-                      placeholder="example.com"
-                      disabled={showEditModal.value}
-                      required={true}
-                      value={formData.value.domain ?? ''}
-                      onChange={($event) => {
-                        formData.value.domain = $event.currentTarget.value
-                      }}
-                      className="input input-bordered w-full pl-6 font-mono"
-                    />
-                  </div>
+                  {selected && !showEditModal.value ? (
+                    <ChoiceSelect id="root-domain-name" value={formData.value.domain}
+                      placeholder={label('没有可接入的后缀', 'No unused suffixes')} disabled={!available.length}
+                      className="select select-bordered w-full" options={available.map(s => ({ value: s, label: '.' + s }))}
+                      onValueChange={value => { formData.value.domain = value }} />
+                  ) : (
+                    <div className="relative">
+                      <span
+                        className={
+                          'pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-y-faint'
+                        }
+                      >
+                        .
+                      </span>
+                      <input
+                        id="root-domain-name"
+                        type="text"
+                        placeholder="example.com"
+                        disabled={showEditModal.value}
+                        required={true}
+                        value={formData.value.domain ?? ''}
+                        onChange={($event) => {
+                          formData.value.domain = $event.currentTarget.value
+                        }}
+                        className="input input-bordered w-full pl-6 font-mono"
+                      />
+                    </div>
+                  )}
                 </div>
                 <div className="y-field">
                   <label htmlFor="root-domain-description" className="y-field-label">
@@ -695,6 +747,7 @@ export default observer(function AdminRootDomains(props) {
                   <label className="flex cursor-pointer items-center gap-3">
                     <input
                       type="checkbox"
+                      disabled={!localRoot(formData.value)}
                       checked={Boolean(formData.value.use_default_nameservers)}
                       onChange={($event) => {
                         formData.value.use_default_nameservers = $event.currentTarget.checked
@@ -848,7 +901,7 @@ export default observer(function AdminRootDomains(props) {
                 >
                   {t('common.cancel')}
                 </button>
-                <button type="submit" disabled={submitting.value} className="btn btn-primary">
+                <button type="submit" disabled={submitting.value || !formData.value.domain} className="btn btn-primary">
                   {submitting.value ? (
                     <span className="loading loading-spinner loading-sm" />
                   ) : (

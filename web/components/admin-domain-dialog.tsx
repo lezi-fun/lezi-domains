@@ -8,7 +8,7 @@ import { useJson } from '@/lib/client'
 import { useUi } from './providers'
 
 type Owner = { id: number; username: string; email: string }
-type Root = { id: number; domain: string; is_active: boolean }
+type Root = { id: number; domain: string; is_active: boolean; provider_paused?: boolean }
 type Props = { onCancel: () => void; onCreated: (domain: Domain, requestedLifetime: boolean) => void }
 
 function OwnerLabel({ owner }: { owner: Owner }) {
@@ -35,7 +35,7 @@ export function AdminDomainDialog({ onCancel, onCreated }: Props) {
   const [error, setError] = useState('')
   const roots = useJson<{ root_domains: Root[]; supports_lifetime_grants?: boolean }>('/admin/root-domains', true)
   const supportsLifetime = roots.data?.supports_lifetime_grants === true
-  const options = roots.data?.root_domains?.filter(item => item.is_active) ?? []
+  const options = roots.data?.root_domains?.filter(item => item.is_active && !item.provider_paused) ?? []
   const root = options.find(item => item.id === rootId) ?? (options.length === 1 ? options[0] : undefined)
   const label = name.trim().toLowerCase()
   const valid = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(label)

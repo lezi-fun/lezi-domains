@@ -25,6 +25,7 @@
 | --- | --- |
 | [web](web/README.md) | 唯一前端，包含公开页面、用户工作区和管理后台 |
 | [cmd/api](cmd/api) · [internal](internal) | Go 入口、路由、业务逻辑和定时扫描 |
+| [plugins](plugins) | 域名服务插件、协议驱动和[开发指南](docs/plugins.md) |
 | [pkg](pkg) | PowerDNS 和上游 API 客户端等公共库 |
 | [migrations](migrations) · [deploy/pdns](deploy/pdns) | 数据库迁移和 DNS 镜像 |
 | [docs](docs/README.md) | 接入协议、部署说明与历史记录 |
@@ -47,14 +48,20 @@ docker compose --profile powerdns up -d --build
 ## 从双前端版本升级
 
 - Next.js 工程已从 `web-next/` 迁至 `web/`。Compose 服务名、端口和对外路径保持不变。自定义 CI、进程管理器和反向代理脚本如有工作目录设置，请同步调整。
-- 更新前先备份两处未跟踪的环境文件。在 `web/` 核对原有配置，仅迁入当前使用的 Next.js 变量，特别是 `FEOK_API_ORIGIN`。本地运行请用 `make web-install web-build` 重建，避免沿用旧依赖。容器部署请重新构建 `frontend`。
+- 更新前先备份两处未跟踪的环境文件。在 `web/` 核对原有配置，仅迁入当前使用的 Next.js 变量，特别是 `FEOK_API_ORIGIN`。本地运行请用 `make web-install web-build` 重建，避免沿用旧依赖。容器部署步骤见下文。
 - 仓库保留历史提交，旧前端可从迁移前的 Git 版本查看。
+
+## 域名插件
+
+在「管理后台 → 域名插件」中下载 Zerexa Domain 和 Noxc 示例、上传 JSON 清单、配置凭据和启停新注册。支持的协议、接入流程与管理接口见[插件开发指南](docs/plugins.md)。其他服务调用本站仍用[合作方 API](docs/partner-api.md)。
+
+升级时先备份数据库，执行迁移 `000041`。已有 Compose 部署可运行 `docker compose up -d --build app frontend`，API 启动前会自动执行迁移。原有 `ZEREXA_*`、`NOXC_*` 环境配置继续生效。要从后台保存密钥，请在根目录 `.env` 设置并妥善备份 `PLUGIN_ENCRYPTION_KEY`，可用 `openssl rand -hex 32` 生成。所有 API 实例使用同一值。
 
 ## 管理员分配域名
 
 在「管理后台 → 域名 → 新增域名」中选择用户、输入名称并选择后缀。有效期默认 1 年，可选 1 至 10 年或「永久」。永久域名无需续费，仍受已有的滥用和健康检查规则约束。付费订单的计费和期限规则保持不变。
 
-升级时先部署 Go API，再部署 Next.js，或同时更新两端。新版表单在旧 API 上会禁用「永久」，避免按默认年限创建。新版本无需迁移数据库，沿用 `expires_at` 的 9999 年约定，客户端通过 `is_lifetime` 判断永久状态。
+升级时先部署 Go API，再部署 Next.js，或同时更新两端。新版表单在旧 API 上会禁用「永久」，避免按默认年限创建。永久域名沿用 `expires_at` 的 9999 年约定，客户端通过 `is_lifetime` 判断永久状态。
 
 ## 保留名
 

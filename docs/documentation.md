@@ -62,6 +62,7 @@ docker compose -f docker-compose.dev.yml up -d postgres-dev redis-dev
 | Application | `APP_ENV`, `PORT`, `FRONTEND_URL`, `SITE_NAME`, `SITE_DESCRIPTION` |
 | Database | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSL_MODE` |
 | Redis | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB` |
+| Domain plugins | `PLUGIN_ENCRYPTION_KEY`, `ZEREXA_PARTNER_KEY`, `NOXC_PARTNER_KEY` |
 | JWT | `JWT_SECRET`, `JWT_EXPIRES_IN` |
 | PowerDNS | `POWERDNS_API_URL`, `POWERDNS_API_KEY` |
 | Default Nameservers | `DEFAULT_NS1`, `DEFAULT_NS2` |
@@ -152,6 +153,8 @@ Administrators can publish announcements (categories: general, maintenance, upda
 | `/admin/announcements` | AdminAnnouncements | Admin | Announcement management |
 | `/admin/pages` | AdminPages | Admin | Custom page management |
 | `/admin/orders` | AdminOrders | Admin | All orders |
+| `/admin/plugins` | AdminPlugins | Admin | [Install and configure domain plugins](plugins.md) |
+| `/admin/partner-api` | AdminPartnerApi | Admin | [Manage inbound credentials](partner-api.md) |
 | `/admin/settings` | AdminSettings | Admin | Site and system settings |
 | `/admin/scan-status` | AdminScanStatus | Admin | Domain scan monitoring |
 | `/admin/cyberpanel` | AdminCyberPanel | Admin | CyberPanel server and account management |

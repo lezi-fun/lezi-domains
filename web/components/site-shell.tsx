@@ -78,7 +78,7 @@ function useMenuScroll(key: string | null) {
       if (!current) return
       const item = current.getBoundingClientRect()
       const viewport = menu.getBoundingClientRect()
-      if (item.bottom <= viewport.top || item.top >= viewport.bottom) {
+      if (item.top < viewport.top || item.bottom > viewport.bottom) {
         menu.scrollTop += item.top - viewport.top - (menu.clientHeight - item.height) / 2
       }
     }

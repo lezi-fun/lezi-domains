@@ -5,7 +5,7 @@ const origin = new URL(process.argv[2] || 'http://127.0.0.1:3001').origin
 const paths = [
   '/login', '/auth/callback', '/dashboard', '/domains', '/pending-domains',
   '/orders', '/checkout', '/payment/success', '/payment/failure', '/profile',
-  '/coupons', '/invitations', '/admin', '/admin/domains', '/admin/partner-api',
+  '/coupons', '/invitations', '/admin', '/admin/domains', '/admin/partner-api', '/admin/plugins',
 ]
 
 const assets = new Set()

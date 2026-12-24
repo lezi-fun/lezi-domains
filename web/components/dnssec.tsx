@@ -8,6 +8,7 @@ import { useUi } from './providers'
 
 interface DnssecStatus {
   enabled: boolean
+  external_parent?: boolean
   parent_signed: boolean
   ds_published: boolean
   chain_valid: boolean
@@ -50,6 +51,7 @@ export function Dnssec({ domainId }: { domainId: number }) {
       {data.enabled && <div className="stack">
         <p className={data.chain_valid ? 'positive' : 'muted'}>{data.chain_valid
           ? t('DNSSEC 信任链有效。', 'The DNSSEC chain of trust is valid.')
+          : data.external_parent ? t('父区由注册服务商管理，请联系服务商发布 DS 记录。', 'Contact the registration provider to publish DS records in the parent zone.')
           : data.ds_published ? t('DS 已发布，父域尚未签名。', 'DS is published and the parent zone is unsigned.')
             : t('当前签名尚未在父域发布匹配的 DS 记录。', 'The parent has no matching DS record for the current signature.')}</p>
         {data.keys.flatMap(key => (key.ds ?? []).map(value => ({ value, id: key.id }))).map(({ id, value }) =>
@@ -64,7 +66,7 @@ export function Dnssec({ domainId }: { domainId: number }) {
       </div>}
       {!confirm && <div className="row">
         {data.enabled
-          ? <><button type="button" className="button button-quiet" disabled={busy} onClick={() => void apply('publish-ds')}>{t('发布 DS', 'Publish DS')}</button>
+          ? <>{!data.external_parent && <button type="button" className="button button-quiet" disabled={busy} onClick={() => void apply('publish-ds')}>{t('发布 DS', 'Publish DS')}</button>}
             <button type="button" className="button button-danger" disabled={busy} onClick={() => setConfirm(true)}>{t('停用 DNSSEC', 'Disable DNSSEC')}</button></>
           : <button type="button" className="button button-primary" disabled={busy} onClick={() => void apply('enable')}>{t('启用 DNSSEC', 'Enable DNSSEC')}</button>}
       </div>}

@@ -44,7 +44,11 @@
 `nsInvalid`（400，NS 参数非法且旧委派不变）、`nsUpstreamFailed`（502）。
 同名重复注册返回 `409`，不会重复占用配额；超时后先 `GET /domains` 对账再重试。
 
-## 方向 A：本站上架 Zerexa 后缀
+## 本站接入外部域名服务
+
+Zerexa 和 Noxc 由[域名插件](plugins.md)管理。本站的合作方 API 只开放自有后缀，避免把外部后缀转交给下游或绕过注册流程。暂停外部插件不影响合作方访问本站自有后缀。
+
+### Zerexa 示例
 
 本站面板同时上架合作方后缀 `fj.kg` / `awa.bz` / `ccp.tw`
 （`root_domains.provider='zerexa'`，迁移 000040），定价与 feok.uk 一致
@@ -52,10 +56,10 @@
 
 - 可用性：搜索与下单前调对方公开 `GET /api/check-subdomain`。
 - 注册：支付成功后调 `POST /api/lezidomains/register`
-  （Bearer `ZEREXA_PARTNER_KEY`，仅存服务器 `.env`），
+  （Bearer 密钥取自后台加密配置或 `ZEREXA_PARTNER_KEY`），
   `email` 为用户本站邮箱，`nameservers` 传本站四 NS——
   解析与 DNS 记录管理留在本站 PowerDNS（只建 child zone，委派在上游）。
   同邮箱重复提交幂等；上游失败则支付事务回滚、回调重试恢复。
 - 改 NS：调对方 `POST /api/lezidomains/update` 后同步本地 zone。
 - 配置：`ZEREXA_API_BASE`（默认 https://nic.fj.kg）、
-  `ZEREXA_PARTNER_ID`（默认 lezidomains）、`ZEREXA_PARTNER_KEY`（必填，未配时注册报错）。
+  `ZEREXA_PARTNER_ID`（默认 lezidomains）、`ZEREXA_PARTNER_KEY`（未配且无后台密钥时暂停新注册）。
