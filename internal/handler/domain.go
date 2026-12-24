@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"opendomain/internal/models"
 	"opendomain/pkg/powerdns"
 	"opendomain/pkg/timeutil"
+	"opendomain/plugins"
 )
 
 type DomainHandler struct {
@@ -66,7 +68,37 @@ func (h *DomainHandler) ListRootDomains(c *gin.Context) {
 		return
 	}
 
+	if err := h.annotateProviders(rootDomains); err != nil {
+		pluginResult(c, err)
+		return
+	}
+	rootDomains = slices.DeleteFunc(rootDomains, func(rd models.RootDomain) bool { return rd.ProviderPaused })
 	c.JSON(http.StatusOK, gin.H{"root_domains": rootDomains})
+}
+
+// Load all providers in one query. Administrators can still manage paused
+// suffixes, but they are never offered for a new registration.
+func (h *DomainHandler) annotateProviders(roots []models.RootDomain) error {
+	if !slices.ContainsFunc(roots, func(rd models.RootDomain) bool { return plugins.External(&rd) }) {
+		return nil
+	}
+	list, err := plugins.All(h.db, h.cfg)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]plugins.Plugin, len(list))
+	for _, p := range list {
+		byID[p.Manifest.ID] = p
+	}
+	for i := range roots {
+		rd := &roots[i]
+		if plugins.External(rd) {
+			plugin := byID[rd.Provider]
+			rd.ProviderName = plugin.Manifest.Name
+			rd.ProviderPaused = !plugin.Enabled
+		}
+	}
+	return nil
 }
 
 // SearchDomain 搜索域名可用性
@@ -134,8 +166,12 @@ func (h *DomainHandler) SearchDomain(c *gin.Context) {
 	available := err == gorm.ErrRecordNotFound
 
 	// 合作方后缀：本地无记录不等于可用，再查上游
-	if available && isPartnerRoot(&rootDomain) {
-		up, upErr := partnerCheckAvailable(h.cfg, &rootDomain, req.Subdomain)
+	if available && plugins.External(&rootDomain) {
+		up, upErr := plugins.Check(c.Request.Context(), h.db, h.cfg, &rootDomain, req.Subdomain, false)
+		if errors.Is(upErr, plugins.ErrDisabled) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": plugins.ErrDisabled.Error(), "available": false})
+			return
+		}
 		if upErr != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream check failed", "available": false})
 			return
@@ -419,6 +455,10 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 		usedCoupon = &coupon
 	}
 
+	if !precheckPlugin(c, h.db, h.cfg, &rootDomain, req.Subdomain) {
+		return
+	}
+
 	// 开始事务注册域名
 	err := h.db.Transaction(func(tx *gorm.DB) error {
 		now := timeutil.Now()
@@ -536,6 +576,9 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 			return err
 		}
 
+		if err := plugins.Register(tx, h.cfg, &rootDomain, user.ID, req.Subdomain, true); err != nil {
+			return err
+		}
 		// 重新加载域名关联数据
 		return tx.Preload("RootDomain").First(domain, domain.ID).Error
 	})
@@ -783,13 +826,14 @@ func (h *DomainHandler) domainDNSSECStatus(domain *models.Domain) gin.H {
 		"ds_published":  false,
 		"chain_valid":   false,
 	}
-	if domain.RootDomain != nil {
+	if domain.RootDomain != nil && !plugins.External(domain.RootDomain) {
 		status["parent_zone"] = domain.RootDomain.Domain
 		if parent, err := h.pdns.GetZoneInfo(domain.RootDomain.Domain); err == nil {
 			status["parent_signed"] = parent.DNSsec
 		}
 	}
 
+	status["external_parent"] = plugins.External(domain.RootDomain)
 	zone, err := h.pdns.GetZoneInfo(domain.FullDomain)
 	if err != nil || !zone.DNSsec {
 		return status
@@ -802,7 +846,7 @@ func (h *DomainHandler) domainDNSSECStatus(domain *models.Domain) gin.H {
 	}
 	status["keys"] = dnssecKeyView(cryptoKeys)
 
-	if domain.RootDomain == nil {
+	if domain.RootDomain == nil || plugins.External(domain.RootDomain) {
 		return status
 	}
 	expected := map[string]bool{}
@@ -895,7 +939,7 @@ func (h *DomainHandler) EnableDomainDNSSEC(c *gin.Context) {
 	// A child zone is not reachable (and cannot form a DNSSEC chain) until its
 	// NS RRset is also published at the signed parent delegation point.
 	nameservers := ensureCanonicalNS(h.cfg.DNS.DefaultNameservers())
-	if err := h.pdns.EnsureDelegatedZone(domain.FullDomain, domain.RootDomain.Domain, nameservers); err != nil {
+	if err := ensureDomainZone(h.pdns, domain, nameservers); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to prepare delegated DNS zone: " + err.Error()})
 		return
 	}
@@ -905,6 +949,10 @@ func (h *DomainHandler) EnableDomainDNSSEC(c *gin.Context) {
 		return
 	}
 
+	if plugins.External(domain.RootDomain) {
+		c.JSON(http.StatusOK, h.domainDNSSECStatus(domain))
+		return
+	}
 	// The parent zone is hosted here too, so the DS can be published right away.
 	// Without it the child stays "insecure" from a validator's point of view.
 	if err := h.pdns.PublishDSToParentZone(domain.FullDomain, domain.RootDomain.Domain); err != nil {
@@ -935,7 +983,7 @@ func (h *DomainHandler) DisableDomainDNSSEC(c *gin.Context) {
 	}
 
 	// Break the chain at the parent before removing the child's signing key.
-	if domain.RootDomain != nil {
+	if domain.RootDomain != nil && !plugins.External(domain.RootDomain) {
 		if err := h.pdns.UnpublishDSFromParentZone(domain.FullDomain, domain.RootDomain.Domain); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to remove parent DS records: " + err.Error()})
 			return
@@ -981,6 +1029,10 @@ func (h *DomainHandler) PublishDomainDSRecords(c *gin.Context) {
 		return
 	}
 
+	if plugins.External(domain.RootDomain) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Publish DS through the registration provider"})
+		return
+	}
 	defaultNS := ensureCanonicalNS(h.cfg.DNS.DefaultNameservers())
 	if err := h.pdns.EnsureDelegatedZone(domain.FullDomain, domain.RootDomain.Domain, defaultNS); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to prepare delegated DNS zone: " + err.Error()})
@@ -1139,8 +1191,8 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 	req.Nameservers = normalized
 
 	// 合作方后缀：先改上游委派，失败不落本地
-	if isPartnerRoot(domain.RootDomain) {
-		if err := partnerUpdateNameservers(h.db, h.cfg, &domain, req.Nameservers); err != nil {
+	if plugins.External(domain.RootDomain) {
+		if err := plugins.UpdateNameservers(h.db.WithContext(c.Request.Context()), h.cfg, &domain, req.Nameservers); err != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream nameserver update failed"})
 			return
 		}
@@ -1740,6 +1792,11 @@ func (h *DomainHandler) ListAllRootDomains(c *gin.Context) {
 		return
 	}
 
+	if err := h.annotateProviders(rootDomains); err != nil {
+		pluginResult(c, err)
+		return
+	}
+
 	// Older API versions silently default an unknown lifetime grant to one year.
 	c.JSON(http.StatusOK, gin.H{"root_domains": rootDomains, "supports_lifetime_grants": true})
 }
@@ -1748,6 +1805,7 @@ func (h *DomainHandler) ListAllRootDomains(c *gin.Context) {
 func (h *DomainHandler) CreateRootDomain(c *gin.Context) {
 	var req struct {
 		Domain                string   `json:"domain" binding:"required"`
+		Provider              string   `json:"provider"`
 		Description           *string  `json:"description"`
 		Priority              int      `json:"priority"`
 		IsActive              bool     `json:"is_active"`
@@ -1810,6 +1868,7 @@ func (h *DomainHandler) CreateRootDomain(c *gin.Context) {
 
 	rootDomain := &models.RootDomain{
 		Domain:                req.Domain,
+		Provider:              req.Provider,
 		Description:           req.Description,
 		Priority:              req.Priority,
 		IsActive:              req.IsActive,
@@ -1823,14 +1882,40 @@ func (h *DomainHandler) CreateRootDomain(c *gin.Context) {
 		Nameservers:           nameserversJSON,
 	}
 
-	if err := h.db.Create(rootDomain).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create root domain"})
+	if plugins.External(rootDomain) && !req.IsFree && (req.PricePerYear == nil || *req.PricePerYear <= 0) && (req.LifetimePrice == nil || *req.LifetimePrice <= 0) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "付费后缀需填写年价或终身价格"})
+		return
+	}
+	// Only bind new roots. Changing a live provider would redirect owner data
+	// and existing orders to a different upstream.
+	err := h.db.Transaction(func(tx *gorm.DB) error {
+		if plugins.External(rootDomain) {
+			p, err := plugins.Get(tx.Clauses(clause.Locking{Strength: "UPDATE"}), h.cfg, req.Provider)
+			if err != nil {
+				return err
+			}
+			if !p.Enabled || !slices.Contains(p.Manifest.Suffixes, req.Domain) || !req.UseDefaultNameservers {
+				return plugins.ErrSuffix
+			}
+		}
+		if err := tx.Create(rootDomain).Error; err != nil {
+			return err
+		}
+		// GORM applies default:true to zero bool fields on Create.
+		if !req.IsFree || !req.IsActive {
+			rootDomain.IsFree, rootDomain.IsActive = req.IsFree, req.IsActive
+			return tx.Model(rootDomain).Updates(map[string]any{"is_free": req.IsFree, "is_active": req.IsActive}).Error
+		}
+		return nil
+	})
+	if err != nil {
+		pluginResult(c, err)
 		return
 	}
 
 	// 在 PowerDNS 中创建 Zone
 	var nameservers []string
-	if err := json.Unmarshal([]byte(nameserversJSON), &nameservers); err == nil {
+	if err := json.Unmarshal([]byte(nameserversJSON), &nameservers); err == nil && !plugins.External(rootDomain) {
 		if err := h.pdns.CreateZone(req.Domain, ensureCanonicalNS(nameservers)); err != nil {
 			fmt.Printf("Warning: Failed to create PowerDNS zone for %s: %v\n", req.Domain, err)
 		}
@@ -1871,6 +1956,10 @@ func (h *DomainHandler) UpdateRootDomain(c *gin.Context) {
 		return
 	}
 
+	if plugins.External(&rootDomain) && req.UseDefaultNameservers != nil && !*req.UseDefaultNameservers {
+		c.JSON(400, gin.H{"error": "插件后缀必须使用本站默认 NS"})
+		return
+	}
 	// 更新字段
 	updates := make(map[string]interface{})
 	selectFields := []string{}
@@ -1985,8 +2074,10 @@ func (h *DomainHandler) DeleteRootDomain(c *gin.Context) {
 	}
 
 	// 从 PowerDNS 删除 Zone
-	if err := h.pdns.DeleteZone(rootDomain.Domain); err != nil {
-		fmt.Printf("Warning: Failed to delete PowerDNS zone for %s: %v\n", rootDomain.Domain, err)
+	if !plugins.External(&rootDomain) {
+		if err := h.pdns.DeleteZone(rootDomain.Domain); err != nil {
+			fmt.Printf("Warning: Failed to delete PowerDNS zone for %s: %v\n", rootDomain.Domain, err)
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Root domain deleted successfully"})
@@ -2027,11 +2118,25 @@ func (h *DomainHandler) rootDomainDNSSECStatus(rootDomain *models.RootDomain) gi
 	return status
 }
 
+// Plugin drivers own the delegation. Local parent-zone maintenance must
+// never create, repair or remove another provider's DNS records.
+func (h *DomainHandler) localParent(c *gin.Context) (models.RootDomain, bool) {
+	var rd models.RootDomain
+	if err := h.db.First(&rd, c.Param("id")).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Root domain not found"})
+		return rd, false
+	}
+	if plugins.External(&rd) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Parent zone is managed by the registration provider"})
+		return rd, false
+	}
+	return rd, true
+}
+
 // GetRootDomainDNSSEC 管理员：获取根域名 DNSSEC 状态与 DS 记录
 func (h *DomainHandler) GetRootDomainDNSSEC(c *gin.Context) {
-	var rootDomain models.RootDomain
-	if err := h.db.First(&rootDomain, c.Param("id")).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Root domain not found"})
+	rootDomain, ok := h.localParent(c)
+	if !ok {
 		return
 	}
 	status := h.rootDomainDNSSECStatus(&rootDomain)
@@ -2053,9 +2158,8 @@ func (h *DomainHandler) GetRootDomainDNSSEC(c *gin.Context) {
 // EnableRootDomainDNSSEC 管理员：为根域名 zone 启用 DNSSEC。
 // 子域名的 DS 只有在根域名自身已签名、且根域名的 DS 已在注册商处配置时才能形成完整信任链。
 func (h *DomainHandler) EnableRootDomainDNSSEC(c *gin.Context) {
-	var rootDomain models.RootDomain
-	if err := h.db.First(&rootDomain, c.Param("id")).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Root domain not found"})
+	rootDomain, ok := h.localParent(c)
+	if !ok {
 		return
 	}
 	if !rootDomain.UseDefaultNameservers {
@@ -2088,9 +2192,8 @@ func (h *DomainHandler) EnableRootDomainDNSSEC(c *gin.Context) {
 // DisableRootDomainDNSSEC 管理员：为根域名 zone 禁用 DNSSEC。
 // 调用前必须先在注册商处删除 DS 记录，否则整个根域名及其所有子域名都会解析失败。
 func (h *DomainHandler) DisableRootDomainDNSSEC(c *gin.Context) {
-	var rootDomain models.RootDomain
-	if err := h.db.First(&rootDomain, c.Param("id")).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Root domain not found"})
+	rootDomain, ok := h.localParent(c)
+	if !ok {
 		return
 	}
 
@@ -2182,9 +2285,8 @@ func (h *DomainHandler) findOrphanZones(rootDomain *models.RootDomain) ([]string
 
 // ListOrphanZones 管理员：列出根域名下的孤儿 zone（预览，不做修改）
 func (h *DomainHandler) ListOrphanZones(c *gin.Context) {
-	var rootDomain models.RootDomain
-	if err := h.db.First(&rootDomain, c.Param("id")).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Root domain not found"})
+	rootDomain, ok := h.localParent(c)
+	if !ok {
 		return
 	}
 	orphans, err := h.findOrphanZones(&rootDomain)
@@ -2202,9 +2304,8 @@ func (h *DomainHandler) ListOrphanZones(c *gin.Context) {
 // 孤儿 zone 仍会被 PowerDNS 应答（已签名的还会因缺少 DS 而 SERVFAIL），
 // 但数据库中已没有对应域名，属于历史遗留，应清理为 NXDOMAIN。
 func (h *DomainHandler) CleanupOrphanZones(c *gin.Context) {
-	var rootDomain models.RootDomain
-	if err := h.db.First(&rootDomain, c.Param("id")).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Root domain not found"})
+	rootDomain, ok := h.localParent(c)
+	if !ok {
 		return
 	}
 	orphans, err := h.findOrphanZones(&rootDomain)
@@ -2272,9 +2373,8 @@ var (
 // 此接口一次性补齐：默认 NS 的子 zone 发布 NS（已签名者附带 DS），
 // 自定义 NS 的域名发布其 NS。任务异步执行，进度通过 GET /dnssec 查询。
 func (h *DomainHandler) RepairRootDomainDelegations(c *gin.Context) {
-	var rootDomain models.RootDomain
-	if err := h.db.First(&rootDomain, c.Param("id")).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Root domain not found"})
+	rootDomain, ok := h.localParent(c)
+	if !ok {
 		return
 	}
 	if !rootDomain.UseDefaultNameservers {
@@ -2545,8 +2645,8 @@ func (h *DomainHandler) AdminUpdateDomainStatus(c *gin.Context) {
 		suspended := req.Status == "suspended"
 		go func() {
 			var err error
-			if isPartnerRoot(domain.RootDomain) {
-				err = partnerSetSuspended(h.db, h.cfg, h.pdns, &domain, suspended)
+			if plugins.External(domain.RootDomain) {
+				err = plugins.SetSuspended(h.db, h.cfg, h.pdns, &domain, suspended)
 			} else {
 				err = h.pdns.SetDomainSuspended(domain.RootDomain.Domain, domain.FullDomain, suspended)
 			}
@@ -2585,9 +2685,9 @@ func (h *DomainHandler) deleteAllDNSRecordsForDomain(db *gorm.DB, domain *models
 	// Delegation and zone cleanup must run even when the domain has no user
 	// records. Otherwise empty/stale zones and orphaned DS records accumulate.
 	if domain.RootDomain != nil {
-		if isPartnerRoot(domain.RootDomain) {
+		if plugins.External(domain.RootDomain) {
 			// 合作后缀：调上游 delete 释放名字，再删本地 child zone。
-			if err := partnerDeleteUpstream(h.db, h.cfg, domain); err != nil {
+			if err := plugins.Delete(db, h.cfg, domain, false); err != nil {
 				return err
 			}
 			if err := h.pdns.DeleteZone(domain.FullDomain); err != nil &&
@@ -2680,6 +2780,10 @@ func (h *DomainHandler) AdminCreateDomainForUser(c *gin.Context) {
 		return
 	}
 
+	if !precheckPlugin(c, h.db, h.cfg, &rootDomain, req.Subdomain) {
+		return
+	}
+
 	// 检查是否存在软删除记录（唯一约束仍生效，需要先恢复再更新）
 	var deletedDomain models.Domain
 	hasSoftDeleted := h.db.Unscoped().Where("full_domain = ? AND deleted_at IS NOT NULL", fullDomain).First(&deletedDomain).Error == nil
@@ -2743,6 +2847,9 @@ func (h *DomainHandler) AdminCreateDomainForUser(c *gin.Context) {
 			return err
 		}
 
+		if err := plugins.Register(tx, h.cfg, &rootDomain, user.ID, req.Subdomain, true); err != nil {
+			return err
+		}
 		return tx.Preload("RootDomain").First(&domain, domain.ID).Error
 	})
 
@@ -2848,7 +2955,7 @@ func (h *DomainHandler) applyDomainNameservers(domain *models.Domain, nameserver
 	if isDefault {
 		defaultNS := ensureCanonicalNS(h.cfg.DNS.DefaultNameservers())
 		// 合作方后缀父区不在我们手里：只建 child zone，委派由上游注册时写入
-		if isPartnerRoot(domain.RootDomain) {
+		if plugins.External(domain.RootDomain) {
 			return h.pdns.EnsureZone(subdomainFQDN, defaultNS)
 		}
 		if err := h.pdns.EnsureDelegatedZone(subdomainFQDN, rootDomain, defaultNS); err != nil {
@@ -2858,7 +2965,7 @@ func (h *DomainHandler) applyDomainNameservers(domain *models.Domain, nameserver
 	}
 
 	// 使用自定义 NS
-	if isPartnerRoot(domain.RootDomain) {
+	if plugins.External(domain.RootDomain) {
 		// 委派已由上游 update 完成；本地只删 child zone
 		if err := h.pdns.DeleteZone(subdomainFQDN); err != nil &&
 			!strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {

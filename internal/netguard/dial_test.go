@@ -1,4 +1,4 @@
-package scanner
+package netguard
 
 import (
 	"net"
@@ -35,11 +35,11 @@ func TestBlockedIP(t *testing.T) {
 		if ip == nil {
 			t.Fatalf("test setup: %q is not a valid IP", c.ip)
 		}
-		if got := blockedIP(ip); got != c.blocked {
-			t.Errorf("blockedIP(%s) = %v, want %v", c.ip, got, c.blocked)
+		if got := BlockedIP(ip); got != c.blocked {
+			t.Errorf("BlockedIP(%s) = %v, want %v", c.ip, got, c.blocked)
 		}
 	}
-	if !blockedIP(nil) {
-		t.Error("blockedIP(nil) should be true")
+	if !BlockedIP(nil) {
+		t.Error("BlockedIP(nil) should be true")
 	}
 }

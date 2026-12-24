@@ -17,11 +17,12 @@ import (
 
 	"opendomain/internal/config"
 	"opendomain/internal/models"
+	"opendomain/internal/netguard"
 	"opendomain/internal/services"
-	"opendomain/pkg/noxc"
+	"opendomain/plugins"
+
 	"opendomain/pkg/powerdns"
 	"opendomain/pkg/timeutil"
-	"opendomain/pkg/zerexa"
 )
 
 type Scanner struct {
@@ -225,11 +226,11 @@ func (s *Scanner) deleteAbuseRecordsForDomain(domain *models.Domain, final bool)
 		domain.RootDomain = &rd
 	}
 
-	if isPartnerProvider(domain.RootDomain.Provider) && !final {
+	if plugins.External(domain.RootDomain) && !final {
 		if err := s.db.Where("domain_id = ?", domain.ID).Delete(&models.DNSRecord{}).Error; err != nil {
 			return fmt.Errorf("failed to delete DNS records from database: %w", err)
 		}
-		return s.setPartnerResolutionSuspended(domain, true)
+		return plugins.SetSuspended(s.db, s.cfg, s.pdns, domain, true)
 	}
 
 	subdomainFQDN := domain.FullDomain
@@ -251,8 +252,8 @@ func (s *Scanner) deleteAbuseRecordsForDomain(domain *models.Domain, final bool)
 	// Always remove DS and NS from the signed parent. A child zone is not a
 	// replacement for an explicit parent delegation.
 	// 合作方后缀：调上游 delete 释放名字（父区不在我们手里）。
-	if isPartnerProvider(domain.RootDomain.Provider) {
-		if err := s.deletePartnerUpstream(domain); err != nil {
+	if plugins.External(domain.RootDomain) {
+		if err := plugins.Delete(s.db, s.cfg, domain, true); err != nil {
 			return err
 		}
 	} else {
@@ -262,7 +263,7 @@ func (s *Scanner) deleteAbuseRecordsForDomain(domain *models.Domain, final bool)
 	}
 
 	// 清理 PowerDNS 中的 child zone（合作域名 suspend 时可能建过 zone，一并删）
-	if domain.UseDefaultNameservers || isPartnerProvider(domain.RootDomain.Provider) {
+	if domain.UseDefaultNameservers || plugins.External(domain.RootDomain) {
 		if err := s.pdns.DeleteZone(subdomainFQDN); err != nil {
 			if !strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {
 				fmt.Printf("[WARNING] Failed to delete zone for abused domain %s: %v\n", subdomainFQDN, err)
@@ -567,7 +568,7 @@ func dialAnyGuarded(targets []dialTarget) bool {
 			ips = resolved
 		}
 		for _, ip := range ips {
-			if blockedIP(ip) {
+			if netguard.BlockedIP(ip) {
 				continue
 			}
 			for _, port := range t.ports {
@@ -787,7 +788,7 @@ func (s *Scanner) checkHTTP(domain string) *models.DomainScan {
 }
 
 // checkHTTPAt 检查 HTTP 状态；dialIP 非空时直接连接该 IP（用于挂起中的域名）
-// 连接统一走 guardedDialContext，避免被用户控制的记录指向内网/回环地址造成 SSRF。
+// 连接统一走 netguard.DialContext，避免被用户控制的记录指向内网/回环地址造成 SSRF。
 func (s *Scanner) checkHTTPAt(domain, dialIP string) *models.DomainScan {
 	scan := &models.DomainScan{
 		ScanType: "http",
@@ -798,7 +799,7 @@ func (s *Scanner) checkHTTPAt(domain, dialIP string) *models.DomainScan {
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-		Transport: &http.Transport{DialContext: guardedDialContext(dialIP, 10*time.Second)},
+		Transport: &http.Transport{DialContext: netguard.DialContext(dialIP, 10*time.Second)},
 	}
 
 	start := timeutil.Now()
@@ -1530,99 +1531,14 @@ func (s *Scanner) handleAutoActions(domainID uint, safeBrowsingStatus, virusTota
 	}
 }
 
-// isPartnerProvider 合作方后缀（zerexa/noxc）：父区不在我们手里。
-func isPartnerProvider(provider string) bool {
-	return provider == "zerexa" || provider == "noxc"
-}
-
-func (s *Scanner) partnerClient() *zerexa.Client {
-	return zerexa.New(s.cfg.Zerexa.BaseURL, s.cfg.Zerexa.PartnerID, s.cfg.Zerexa.APIKey)
-}
-
-func (s *Scanner) noxcClient() *noxc.Client {
-	return noxc.New(s.cfg.Noxc.BaseURL, s.cfg.Noxc.APIKey)
-}
-
-// partnerUpdateNameservers 改上游委派（按 provider 分发）。
-func (s *Scanner) partnerUpdateNameservers(domain *models.Domain, nameservers []string) error {
-	if domain.RootDomain != nil && domain.RootDomain.Provider == "noxc" {
-		return s.noxcClient().UpdateNameservers(context.Background(), domain.FullDomain, nameservers)
-	}
-	email, err := s.partnerOwnerEmail(domain)
-	if err != nil {
-		return err
-	}
-	return s.partnerClient().UpdateNameservers(context.Background(), email, domain.FullDomain, nameservers)
-}
-
-func (s *Scanner) partnerOwnerEmail(domain *models.Domain) (string, error) {
-	var owner models.User
-	if err := s.db.First(&owner, domain.UserID).Error; err != nil {
-		return "", err
-	}
-	return owner.Email, nil
-}
-
-// deletePartnerUpstream 删除上游域名：Zerexa 调 delete 释放名字；
-// Noxc 无 delete，变通委派切回 feok 默认 NS（child zone 随后删除即
-// 停解析），名字仍占服务账号名下，失败只告警不阻塞。
-func (s *Scanner) deletePartnerUpstream(domain *models.Domain) error {
-	if domain.RootDomain != nil && domain.RootDomain.Provider == "noxc" {
-		if err := s.noxcClient().UpdateNameservers(context.Background(),
-			domain.FullDomain, s.cfg.DNS.DefaultNameservers()); err != nil {
-			fmt.Printf("[WARNING] noxc delete workaround (reset NS) failed for %s: %v\n", domain.FullDomain, err)
-		}
-		return nil
-	}
-	email, err := s.partnerOwnerEmail(domain)
-	if err != nil {
-		return fmt.Errorf("zerexa delete %s: load owner: %w", domain.FullDomain, err)
-	}
-	if err := s.partnerClient().Delete(context.Background(), email, domain.FullDomain); err != nil {
-		return fmt.Errorf("zerexa delete %s: %w", domain.FullDomain, err)
-	}
-	fmt.Printf("[INFO] Deleted partner domain %s upstream\n", domain.FullDomain)
-	return nil
-}
-
-// setPartnerResolutionSuspended 合作域名真停解析/恢复（与 handler 同逻辑）：
-// 默认 NS 停 child zone 记录；自定义 NS suspend 时上游委派切回 feok
-// 默认 NS 并停 zone，恢复时切回本地保存的自定义列表。
-func (s *Scanner) setPartnerResolutionSuspended(domain *models.Domain, suspended bool) error {
-	defaultNS := s.cfg.DNS.DefaultNameservers()
-	if domain.UseDefaultNameservers {
-		if err := s.pdns.EnsureZone(domain.FullDomain, defaultNS); err != nil {
-			return err
-		}
-		return s.pdns.SetChildZoneSuspended(domain.FullDomain, suspended)
-	}
-	if suspended {
-		if err := s.pdns.EnsureZone(domain.FullDomain, defaultNS); err != nil {
-			return err
-		}
-		if err := s.pdns.SetChildZoneSuspended(domain.FullDomain, true); err != nil {
-			return err
-		}
-		return s.partnerUpdateNameservers(domain, defaultNS)
-	}
-	var custom []string
-	if err := json.Unmarshal([]byte(domain.Nameservers), &custom); err != nil || len(custom) == 0 {
-		custom = defaultNS
-	}
-	if err := s.partnerUpdateNameservers(domain, custom); err != nil {
-		return err
-	}
-	return s.pdns.SetChildZoneSuspended(domain.FullDomain, false)
-}
-
 // setResolutionSuspended 在 PowerDNS 中停止/恢复域名解析
 func (s *Scanner) setResolutionSuspended(domain *models.Domain, suspended bool) {
 	if domain.RootDomain == nil {
 		fmt.Printf("[WARNING] Cannot update resolution for %s: root domain not loaded\n", domain.FullDomain)
 		return
 	}
-	if isPartnerProvider(domain.RootDomain.Provider) {
-		if err := s.setPartnerResolutionSuspended(domain, suspended); err != nil {
+	if plugins.External(domain.RootDomain) {
+		if err := plugins.SetSuspended(s.db, s.cfg, s.pdns, domain, suspended); err != nil {
 			fmt.Printf("[ERROR] Failed to %s partner resolution for %s: %v\n",
 				map[bool]string{true: "suspend", false: "restore"}[suspended], domain.FullDomain, err)
 			return

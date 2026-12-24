@@ -47,6 +47,10 @@ func (h *OrderHandler) CalculatePrice(c *gin.Context) {
 		return
 	}
 
+	if !allowNewOrder(c, h.db, h.cfg, &rootDomain) {
+		return
+	}
+
 	// 检查是否为免费域名
 	if rootDomain.IsFree {
 		c.JSON(http.StatusOK, models.PriceCalculationResponse{
@@ -187,19 +191,12 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 		return
 	}
 
-	// 合作方后缀：下单前查上游可用性（Noxc 另查 NL 专售/积分），
-	// 避免付完款才发现被占或上游开通不了
-	if isPartnerRoot(&rootDomain) {
-		if err := partnerOrderPrecheck(h.cfg, &rootDomain, req.Subdomain); err != nil {
-			status := http.StatusBadGateway
-			if err.Error() == "Domain already registered" {
-				status = http.StatusConflict
-			} else if err.Error() == "partner suffix not yet enabled" {
-				status = http.StatusServiceUnavailable
-			}
-			c.JSON(status, gin.H{"error": err.Error()})
-			return
-		}
+	if !rootDomain.IsActive {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Root domain is not active"})
+		return
+	}
+	if !precheckPlugin(c, h.db, h.cfg, &rootDomain, req.Subdomain) {
+		return
 	}
 
 	// 检查子域名格式及黑名单

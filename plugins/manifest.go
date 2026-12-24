@@ -1,0 +1,117 @@
+// Package plugins binds declarative domain plugins to reviewed API drivers.
+// Uploaded files never supply code, network destinations or credentials.
+package plugins
+
+import (
+	"bytes"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const MaxManifestSize = 16 << 10
+const (
+	ZerexaV1 = "zerexa-v1"
+	NoxcV2   = "noxc-v2"
+)
+
+type Manifest struct {
+	SchemaVersion int      `json:"schema_version"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Version       string   `json:"version"`
+	Driver        string   `json:"driver"`
+	Description   string   `json:"description"`
+	Suffixes      []string `json:"suffixes"`
+}
+
+//go:embed zerexa.json noxc.json
+var manifests embed.FS
+var builtins = map[string]Manifest{}
+var (
+	identifier = regexp.MustCompile("^[a-z][a-z0-9-]{0,19}$")
+	version    = regexp.MustCompile(`^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$`)
+	label      = regexp.MustCompile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+)
+
+func init() {
+	for _, id := range []string{"zerexa", "noxc"} {
+		raw, err := manifests.ReadFile(id + ".json")
+		if err != nil {
+			panic(err)
+		}
+		m, err := Parse(raw)
+		if err != nil || m.ID != id {
+			panic(fmt.Sprintf("invalid bundled plugin %s: %v", id, err))
+		}
+		builtins[id] = m
+	}
+}
+
+func validHost(s string) bool {
+	if len(s) > 253 || !strings.Contains(s, ".") {
+		return false
+	}
+	for _, part := range strings.Split(s, ".") {
+		if !label.MatchString(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func validText(s string, limit int) bool {
+	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= limit && !strings.ContainsAny(s, "<>") && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func Parse(data []byte) (Manifest, error) {
+	var m Manifest
+	if len(data) > MaxManifestSize || !utf8.Valid(data) {
+		return m, errors.New("插件需要是 16 KiB 以内的 UTF-8 JSON 文件")
+	}
+	// Decode each field once. The default struct decoder silently accepts
+	// duplicate keys, case variants and unknown fields.
+	dec := json.NewDecoder(bytes.NewReader(data))
+	fields := map[string]any{"id": &m.ID, "name": &m.Name, "description": &m.Description, "schema_version": &m.SchemaVersion, "version": &m.Version, "driver": &m.Driver, "suffixes": &m.Suffixes}
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return m, errors.New("插件文件必须是 JSON 对象")
+	}
+	for dec.More() {
+		token, err := dec.Token()
+		key, _ := token.(string)
+		dest, ok := fields[key]
+		if err != nil || !ok || dec.Decode(dest) != nil {
+			return m, errors.New("存在未知、重复或类型不匹配的字段")
+		}
+		delete(fields, key)
+	}
+	if _, err := dec.Token(); err != nil || dec.Decode(new(any)) != io.EOF || len(fields) != 0 {
+		return m, errors.New("请检查必填字段和文件结尾")
+	}
+	if m.SchemaVersion != 1 || (m.Driver != ZerexaV1 && m.Driver != NoxcV2) {
+		return m, errors.New("不支持该插件版本或接口协议")
+	}
+	if !identifier.MatchString(m.ID) || m.ID == "local" || !version.MatchString(m.Version) {
+		return m, errors.New("请检查插件 ID 和版本号")
+	}
+	if !validText(m.Name, 48) || !validText(m.Description, 200) {
+		return m, errors.New("请检查插件名称和简介")
+	}
+	if len(m.Suffixes) == 0 || len(m.Suffixes) > 64 {
+		return m, errors.New("请声明 1 至 64 个可用后缀")
+	}
+	seen := map[string]bool{}
+	for _, suffix := range m.Suffixes {
+		if !validHost(suffix) || len(suffix) > 100 || seen[suffix] {
+			return m, errors.New("后缀必须是唯一的小写域名，不能带前导点")
+		}
+		seen[suffix] = true
+	}
+	return m, nil
+}

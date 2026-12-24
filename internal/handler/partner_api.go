@@ -123,10 +123,16 @@ func (h *PartnerAPIHandler) audit(c *gin.Context, action, detail string) {
 	log.Printf("partner-api %s key=%s %s %s", key.PartnerID, key.KeyPrefix, action, detail)
 }
 
+// Inbound partners may register names only on zones we own. Forwarding a
+// partner registration to an outbound registrar would bypass checkout.
+func (h *PartnerAPIHandler) localRoots() *gorm.DB {
+	return h.db.Where("provider = ? OR provider = ? OR provider IS NULL", "local", "")
+}
+
 // activeRoots 返回启用的根域名（priority 降序）。
 func (h *PartnerAPIHandler) activeRoots() ([]models.RootDomain, error) {
 	var roots []models.RootDomain
-	err := h.db.Where("is_active = ?", true).Order("priority DESC, id ASC").Find(&roots).Error
+	err := h.localRoots().Where("is_active = ?", true).Order("priority DESC, id ASC").Find(&roots).Error
 	return roots, err
 }
 
@@ -135,13 +141,13 @@ func (h *PartnerAPIHandler) resolveRoot(root string) (*models.RootDomain, error)
 	root = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(root, ".")))
 	var rd models.RootDomain
 	if root == "" {
-		err := h.db.Where("is_active = ?", true).Order("priority DESC, id ASC").First(&rd).Error
+		err := h.localRoots().Where("is_active = ?", true).Order("priority DESC, id ASC").First(&rd).Error
 		if err != nil {
 			return nil, err
 		}
 		return &rd, nil
 	}
-	if err := h.db.Where("domain = ?", root).First(&rd).Error; err != nil {
+	if err := h.localRoots().Where("domain = ?", root).First(&rd).Error; err != nil {
 		return nil, err
 	}
 	return &rd, nil

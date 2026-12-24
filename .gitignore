@@ -1,7 +1,7 @@
 # 环境变量文件
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # 编译输出
 opendomain
@@ -46,6 +46,8 @@ nohup.out
 
 # Node.js
 node_modules/
+.next/
+*.tsbuildinfo
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

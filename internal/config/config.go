@@ -23,7 +23,8 @@ type Config struct {
 	SiteName        string
 	SiteDescription string
 	// SupportEmail receives partner applications.
-	SupportEmail string
+	SupportEmail        string
+	PluginEncryptionKey string
 
 	Database    DatabaseConfig
 	Redis       RedisConfig
@@ -168,13 +169,14 @@ func Load() (*Config, error) {
 	setDefaults()
 
 	cfg := &Config{
-		Env:             viper.GetString("APP_ENV"),
-		Port:            viper.GetString("PORT"),
-		LogLevel:        viper.GetString("LOG_LEVEL"),
-		FrontendURL:     viper.GetString("FRONTEND_URL"),
-		SiteName:        viper.GetString("SITE_NAME"),
-		SiteDescription: viper.GetString("SITE_DESCRIPTION"),
-		SupportEmail:    viper.GetString("SUPPORT_EMAIL"),
+		Env:                 viper.GetString("APP_ENV"),
+		PluginEncryptionKey: viper.GetString("PLUGIN_ENCRYPTION_KEY"),
+		Port:                viper.GetString("PORT"),
+		LogLevel:            viper.GetString("LOG_LEVEL"),
+		FrontendURL:         viper.GetString("FRONTEND_URL"),
+		SiteName:            viper.GetString("SITE_NAME"),
+		SiteDescription:     viper.GetString("SITE_DESCRIPTION"),
+		SupportEmail:        viper.GetString("SUPPORT_EMAIL"),
 
 		Database: DatabaseConfig{
 			Host:     viper.GetString("DB_HOST"),

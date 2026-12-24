@@ -230,6 +230,8 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 		admin.Use(middleware.AuthMiddleware(db, cfg))
 		admin.Use(middleware.AdminMiddleware())
 		{
+			handler.RegisterPluginRoutes(admin, db, cfg)
+
 			// 系统设置
 			admin.GET("/settings", settingHandler.GetSettings)
 			admin.PUT("/settings/:key", settingHandler.UpdateSetting)

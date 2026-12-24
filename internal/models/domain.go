@@ -24,7 +24,9 @@ type RootDomain struct {
 	LifetimePrice         *float64  `gorm:"type:decimal(10,2)" json:"lifetime_price,omitempty"`
 	IsFree                bool      `gorm:"default:true" json:"is_free"`
 	MinUserLevel          string    `gorm:"size:20;default:normal" json:"min_user_level"` // normal/basic/member/regular/leader
-	Provider              string    `gorm:"size:20;default:local" json:"provider"`        // local=自有后缀 / zerexa,noxc=合作方后缀
+	Provider              string    `gorm:"size:20;default:local" json:"provider"`        // local 或插件 ID
+	ProviderName          string    `gorm:"-" json:"provider_name,omitempty"`
+	ProviderPaused        bool      `gorm:"-" json:"provider_paused,omitempty"`
 	CreatedAt             time.Time `json:"created_at"`
 	UpdatedAt             time.Time `json:"updated_at"`
 }

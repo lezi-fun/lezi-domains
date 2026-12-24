@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "zerexa",
+  "name": "Zerexa Domain",
+  "version": "1.0.0",
+  "driver": "zerexa-v1",
+  "description": "按邮箱注册，支持修改 NS 和释放域名。",
+  "suffixes": ["fj.kg", "awa.bz", "ccp.tw"]
+}

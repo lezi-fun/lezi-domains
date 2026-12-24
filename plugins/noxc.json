@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "noxc",
+  "name": "Noxc",
+  "version": "1.0.0",
+  "driver": "noxc-v2",
+  "description": "预检积分和专售限制，支持开放 API 回退。",
+  "suffixes": ["meoy.top", "v-1.top", "noxc.uk", "noxc.cc", "nloc.im"]
+}

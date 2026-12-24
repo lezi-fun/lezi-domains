@@ -21,6 +21,7 @@ import (
 	"opendomain/internal/models"
 	"opendomain/pkg/powerdns"
 	"opendomain/pkg/timeutil"
+	"opendomain/plugins"
 )
 
 // PaymentHandler 支付处理器
@@ -59,8 +60,12 @@ func (h *PaymentHandler) InitiatePayment(c *gin.Context) {
 
 	// 获取订单
 	var order models.Order
-	if err := h.db.Where("id = ? AND user_id = ?", orderID, userID).First(&order).Error; err != nil {
+	if err := h.db.Preload("RootDomain").Where("id = ? AND user_id = ?", orderID, userID).First(&order).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Order not found"})
+		return
+	}
+
+	if order.DomainID == nil && !allowNewOrder(c, h.db, h.cfg, order.RootDomain) {
 		return
 	}
 
@@ -181,6 +186,10 @@ func (h *PaymentHandler) CompleteFreeOrder(c *gin.Context) {
 	var order models.Order
 	if err := h.db.Preload("RootDomain").Where("id = ? AND user_id = ?", orderID, userID).First(&order).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Order not found"})
+		return
+	}
+
+	if order.DomainID == nil && !allowNewOrder(c, h.db, h.cfg, order.RootDomain) {
 		return
 	}
 
@@ -313,7 +322,7 @@ func (h *PaymentHandler) HandleCallback(c *gin.Context) {
 			// Noxc 上游待审核/已驳回：事务已回滚、订单仍 pending，
 			// 落备注供人工跟进（pending 等审核后回调重试开通；
 			// rejected 需人工退能量，NodeLoc 无自动退款接口）。
-			if pending, rejected := isNoxcPendingOrRejected(err); pending || rejected {
+			if pending, rejected := plugins.ReviewStatus(err); pending || rejected {
 				note := "noxc upstream pending review; will retry on callback"
 				if rejected {
 					note = "noxc upstream rejected; manual energy refund required"
@@ -506,7 +515,7 @@ func (h *PaymentHandler) processSuccessfulPayment(
 			}
 
 			// 合作方后缀先在上游注册（幂等），失败回滚等回调重试
-			if err := partnerRegisterUpstream(tx, h.cfg, order, &rd); err != nil {
+			if err := plugins.Register(tx, h.cfg, &rd, order.UserID, order.Subdomain, false); err != nil {
 				return err
 			}
 
@@ -845,19 +854,11 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 		expiresAt = now.AddDate(order.Years, 0, 0)
 	}
 
-	// 获取根域名的 NS 设置
-	var rootDomainNS string
-	var rootDomainUseDefault bool
-	if order.RootDomain != nil {
-		rootDomainNS = order.RootDomain.Nameservers
-		rootDomainUseDefault = order.RootDomain.UseDefaultNameservers
-	} else {
-		var rd models.RootDomain
-		if err := tx.First(&rd, order.RootDomainID).Error; err == nil {
-			rootDomainNS = rd.Nameservers
-			rootDomainUseDefault = rd.UseDefaultNameservers
-		}
+	var rd models.RootDomain
+	if err := tx.First(&rd, order.RootDomainID).Error; err != nil {
+		return err
 	}
+	rootDomainNS, rootDomainUseDefault := rd.Nameservers, rd.UseDefaultNameservers
 
 	// 创建域名
 	domain := &models.Domain{
@@ -874,14 +875,8 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 		DNSSynced:             false,
 	}
 
-	// 合作方后缀先在上游注册（幂等）
-	{
-		var rd models.RootDomain
-		if err := tx.First(&rd, order.RootDomainID).Error; err == nil {
-			if err := partnerRegisterUpstream(tx, h.cfg, order, &rd); err != nil {
-				return err
-			}
-		}
+	if err := plugins.Register(tx, h.cfg, &rd, order.UserID, order.Subdomain, true); err != nil {
+		return err
 	}
 
 	// 先检查是否存在软删除记录，存在则直接恢复（partial index 已保证软删除记录不占唯一约束）
@@ -977,7 +972,7 @@ func (h *PaymentHandler) updateDomainNSRecordsInPowerDNS(domain *models.Domain, 
 	// 默认 NS 使用独立 child zone；PowerDNS 不会自动创建父区委派。
 	if isDefault {
 		defaultNS := ensureCanonicalNS(h.cfg.DNS.DefaultNameservers())
-		if isPartnerRoot(domain.RootDomain) {
+		if plugins.External(domain.RootDomain) {
 			if err := h.pdns.EnsureZone(subdomainFQDN, defaultNS); err != nil {
 				fmt.Printf("Warning: Failed to create zone for %s in PowerDNS: %v\n", subdomainFQDN, err)
 				markDomainDNSSyncFailed(h.db, domain.ID, err)
