@@ -72,23 +72,23 @@ type domainItem struct {
 }
 
 type apiResp struct {
-	Success            bool         `json:"success"`
-	Message            string       `json:"message"`
-	Available          *bool        `json:"available"`
-	Enough             *bool        `json:"enough"`
-	NLOnly             bool         `json:"nlOnly"`
-	Cost               int          `json:"cost"`
-	Pay                int          `json:"pay"`
-	Points             int          `json:"points"`
-	Status             string       `json:"status"`
-	FQDN               string       `json:"fqdn"`
-	ID                 int          `json:"id"`
-	Need               int          `json:"need"`
-	Have               int          `json:"have"`
-	PartnerKeyMismatch bool         `json:"partnerKeyMismatch"`
-	PartnerDisabled    bool         `json:"partnerDisabled"`
-	Nameservers        []string     `json:"nameservers"`
-	NS                 []string     `json:"ns"`
+	Success            bool     `json:"success"`
+	Message            string   `json:"message"`
+	Available          *bool    `json:"available"`
+	Enough             *bool    `json:"enough"`
+	NLOnly             bool     `json:"nlOnly"`
+	Cost               int      `json:"cost"`
+	Pay                int      `json:"pay"`
+	Points             int      `json:"points"`
+	Status             string   `json:"status"`
+	FQDN               string   `json:"fqdn"`
+	ID                 int      `json:"id"`
+	Need               int      `json:"need"`
+	Have               int      `json:"have"`
+	PartnerKeyMismatch bool     `json:"partnerKeyMismatch"`
+	PartnerDisabled    bool     `json:"partnerDisabled"`
+	Nameservers        []string `json:"nameservers"`
+	NS                 []string `json:"ns"`
 	Delegation         *struct {
 		NS []string `json:"ns"`
 	} `json:"delegation"`
