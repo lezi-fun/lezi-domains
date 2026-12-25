@@ -1,4 +1,13 @@
+/* The rim and the reflection ease independently of pointer position. */
+@property --glass-light {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
 :root {
+  --glass-rim: 217 247 255;
+  --glass-hotspot: .13;
+  --glass-color: 22%;
   --glass-tint: rgb(15 26 48 / .57);
   --glass-strong: rgb(12 21 39 / .86);
   --glass-shine: rgb(194 227 255 / .085);
@@ -7,6 +16,9 @@
   --glass-shadow: 0 8px 28px rgb(0 3 18 / .16);
 }
 :root[data-theme="light"] {
+  --glass-rim: 75 149 213;
+  --glass-hotspot: .32;
+  --glass-color: 31%;
   --glass-tint: rgb(255 255 255 / .55);
   --glass-strong: rgb(255 255 255 / .82);
   --glass-shine: rgb(255 255 255 / .53);
@@ -24,53 +36,128 @@
 }
 :is(.panel, .y-panel, .y-tile, .y-link-tile, .metric-card,
   .workspace-start-card, .oauth-panel, .hero-visual button, .search-frame) {
-  background-color: var(--surface);
-  background-image:
+  --glass-fill: var(--surface);
+  --glass-filter: none;
+  --glass-finish:
     linear-gradient(133deg, var(--glass-shine), transparent 36% 72%, var(--glass-shine)),
     radial-gradient(ellipse at 100% 100%, color-mix(in srgb, var(--reflection, var(--accent)) 7%, transparent), transparent 60%);
-  border-color: var(--glass-edge);
-  box-shadow: var(--glass-shadow), inset 0 1px 5px var(--glass-shine), inset 0 -1px 1px var(--glass-edge);
+  --glass-depth: var(--glass-shadow), inset 0 1px 5px var(--glass-shine), inset 0 -1px 1px var(--glass-edge);
 
+  /* A filter would trap fixed dialogs inside their panel. */
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    --glass-fill: var(--glass-strong);
+    &:where(.feature, .stat, .metric-card, .account-card, .recent-domains,
+        .workspace-start-card, .oauth-panel, .hero-visual button, .search-frame) {
+      --glass-fill: var(--glass-tint);
+      --glass-filter: saturate(140%) blur(14px);
+    }
+    &:where(.admin-grid .y-link-tile) { --glass-fill: color-mix(in srgb, var(--surface) 76%, transparent); }
+  }
+
+  background: var(--glass-finish), var(--glass-fill);
+  border-color: var(--glass-border, var(--glass-edge));
+  box-shadow: var(--glass-depth);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+
+  &::before, &::after {
+    position: absolute;
+    pointer-events: none;
+    inset: -1px;
+    border-radius: inherit;
+  }
   @supports (mask-composite: exclude) {
     &::before {
       content: "";
-      position: absolute;
-      pointer-events: none;
-      inset: -1px;
-      border-radius: inherit;
       padding: 1px;
-      background: linear-gradient(133deg, var(--glass-glint), transparent 23% 50%, var(--glass-edge) 63%, var(--glass-glint)) 0% 50% / 120% 100%;
+      background:
+        radial-gradient(220px 173px at var(--glass-spot, center), rgb(var(--glass-rim) / var(--glass-light, 0)), transparent),
+        linear-gradient(133deg, var(--glass-glint), transparent 23% 50%, var(--glass-edge) 63%, var(--glass-glint));
       mask: linear-gradient(white 0 0) content-box, linear-gradient(white 0 0);
       mask-composite: exclude;
     }
   }
 
-  /* A filter would trap fixed dialogs inside their panel. Give long tables
-     and forms a denser tint and reserve live blur for smaller cards. */
-  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-    background-color: var(--glass-strong);
-    &:where(.feature, .stat, .metric-card, .account-card, .recent-domains,
-        .workspace-start-card, .oauth-panel, .hero-visual button, .search-frame) {
-      background-color: var(--glass-tint);
-      -webkit-backdrop-filter: saturate(140%) blur(14px);
-      backdrop-filter: saturate(140%) blur(14px);
+  @media screen and (prefers-reduced-motion: no-preference) {
+    &::before, &::after {
+      --glass-spot: calc(var(--glass-x, .5) * 100%) calc(var(--glass-y, .5) * 100%);
+      --glass-light: 0;
+      transition: --glass-light .26s var(--ease-out), transform .38s cubic-bezier(.2, 1.4, .34, 1), border-color .18s, visibility .26s;
     }
-    &:where(.admin-grid .y-link-tile) { background-color: color-mix(in srgb, var(--surface) 76%, transparent); }
-  }
+    &::after {
+      content: "";
+      --tint: var(--reflection, var(--accent));
+      --focus: calc(30px + var(--glass-light) * 88px);
+      --power: calc(var(--glass-light) * .54);
+      visibility: hidden;
+      --reflection-map:
+        radial-gradient(var(--focus) at var(--glass-spot), rgb(244 253 255 / calc(var(--glass-hotspot) * var(--power))), transparent),
+        radial-gradient(210px 164px at var(--glass-spot),
+          color-mix(in srgb, var(--tint) calc(var(--glass-color) * var(--power)), transparent), transparent),
+        radial-gradient(190px 112px at calc(100% - var(--glass-x, .5) * 100%) calc(100% - var(--glass-y, .5) * 100%),
+          color-mix(in srgb, var(--tint) calc(14% * var(--power)), transparent), transparent);
+      background: var(--reflection-map);
+    }
+    &[data-glass]::after { visibility: visible; }
+    &[data-glass]::before, &[data-glass]::after {
+      --glass-light: .64;
+      transition-duration: .16s, .24s, .18s, 0s;
+    }
+    &:is([data-glass="press"], [data-glass="touch"]) {
+      &::before, &::after { --glass-light: 1; }
+      &::after { animation: glass-breathe 1.9s .16s ease-in-out infinite; }
+    }
 
+    /* Tilt the glass and its rim, keeping type sharp and hit targets stationary.
+       Forms and tables only receive the reflection, without a new stacking context. */
+    &:where(.feature, .stat, .metric-card, .y-link-tile, .y-tile, .hero-visual button,
+        .plugin-card, .workspace-start-card, .oauth-panel) {
+      isolation: isolate;
+      background: transparent;
+      border-color: transparent;
+      box-shadow: none;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      &::before { z-index: -1; }
+      &::after {
+        --power: var(--glass-light);
+        visibility: visible;
+        z-index: -2;
+        border: 1px solid var(--glass-border, var(--glass-edge));
+        background: var(--reflection-map), var(--glass-finish), var(--glass-fill);
+        box-shadow: var(--glass-depth);
+        -webkit-backdrop-filter: var(--glass-filter);
+        backdrop-filter: var(--glass-filter);
+      }
+      &:is([data-glass="hover"], [data-glass="press"]) {
+        --glass-tilt: 11deg;
+        --glass-lift: -3px;
+        --glass-size: 1.01;
+        &::before, &::after {
+          transform: perspective(var(--glass-distance, 760px)) translateY(var(--glass-lift))
+            rotateX(calc((var(--glass-y, .5) - .5) * var(--glass-tilt)))
+            rotateY(calc((.5 - var(--glass-x, .5)) * var(--glass-tilt))) scale(var(--glass-size));
+        }
+      }
+      &[data-glass="press"] {
+        --glass-tilt: -7deg;
+        --glass-lift: 2px;
+        --glass-size: .977;
+        &::before, &::after { transition: --glass-light .16s, transform .13s var(--ease-press), border-color .18s; }
+      }
+      &:is([data-glass="press"], [data-glass="touch"])::after { animation-name: glass-pulse; }
+    }
+    /* Wide announcements and plugin cards have much longer edges. */
+    &:where(.plugin-card, .y-link-tile:not(.admin-grid *)) { --glass-distance: 2500px; }
+  }
   @media (prefers-reduced-transparency: reduce), (forced-colors: active), print {
     background: var(--surface);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     box-shadow: none;
     border-color: var(--line);
-    &::before { display: none; }
+    &::before, &::after { display: none; }
   }
 }
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  :is(.feature, .y-link-tile, .hero-visual button, .search-frame)::before {
-    transition: background-position .42s var(--ease-out);
-  }
-  :is(.feature, .y-link-tile, .hero-visual button):hover::before,
-  .search-frame:focus-within::before { background-position: 100% 50%; }
-}
+@keyframes glass-breathe { 50% { opacity: .7; } }
+@keyframes glass-pulse { 50% { --glass-light: .67; } }

@@ -137,7 +137,7 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
 .hero-visual button span { min-width: 0; overflow-wrap: anywhere; }
 .hero-visual button small { display: block; margin-bottom: 3px; color: var(--muted); font: 500 12px/1.4 var(--geist), system-ui, sans-serif; }
 .hero-visual button svg { flex: none; }
-.hero-visual button:hover:not(:disabled) { border-color: var(--positive); }
+.hero-visual button:hover:not(:disabled) { --glass-border: var(--positive); }
 .hero-visual em, .hero-visual button svg:first-child { color: var(--positive); font-style: normal; }
 .capabilities { border-block: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 67%, transparent); }
 .capabilities ul { display: flex; flex-wrap: wrap; gap: 10px 27px; list-style: none; padding-block: 21px; color: var(--muted); }
@@ -309,7 +309,7 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
 .admin-content .view-heading .y-eyebrow { display: none; }
 .admin-grid, .admin-metrics { display: grid; gap: 14px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .admin-grid .y-link-tile { min-width: 0; display: flex; align-items: center; }
-.admin-grid .y-link-tile:hover { border-color: var(--accent); }
+.admin-grid .y-link-tile:hover { --glass-border: var(--accent); }
 .admin-grid .y-icon-tile { border-radius: 12px; background: var(--raised); color: var(--accent); }
 .metric-card {
   padding: clamp(15px, 2.1vw, 25px);
@@ -331,8 +331,6 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
 .docs-fold { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .view-loader svg { animation: oauth-spin .95s linear infinite; }
-  .admin-grid .y-link-tile { transition: background .2s, border-color .2s, transform .2s; }
-  .admin-grid .y-link-tile:hover { transform: translateY(-2px); }
   .portal .modal-box { transition: opacity .18s, transform .22s; }
 }
 @container site (max-width: 930px) {

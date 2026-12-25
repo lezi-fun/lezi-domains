@@ -3,6 +3,7 @@
 import { PreviewProvider } from './shared-element'
 import { usePathname } from 'next/navigation'
 import { useLayoutEffect, useRef, ViewTransition, type ReactNode } from 'react'
+import { attachGlassMotion } from '@/lib/glass-motion'
 
 function historyIndex() {
   // Older browsers can still infer a return to a parent from the two paths.
@@ -34,6 +35,12 @@ export function RouteViewport({ children }: { children: ReactNode }) {
   const previous = useRef<{ path: string; index?: number } | null>(null)
   const main = useRef<HTMLElement>(null)
   const page = useRef<HTMLDivElement>(null)
+
+  // Bind before the transition reveals the incoming page. Passive effects
+  // can run after its first hover and clear an already active reflection.
+  useLayoutEffect(() => {
+    if (main.current) return attachGlassMotion(main.current)
+  }, [path])
 
   useLayoutEffect(() => {
     const from = previous.current

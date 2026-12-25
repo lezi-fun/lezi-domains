@@ -67,3 +67,9 @@ node scripts/check-cache.mjs https://feok.uk
 可用 `BROWSER_BIN` 指定 Chromium。它拦截 API，只使用本地模拟数据，检查首页→登录→返回时的
 动画连续性、相邻帧混合、反向自转、循环衔接、不同宽度和减少动态效果。行星纹理已随仓库提交；只有重画纹理时才需 Python、NumPy 和 Pillow：
 `python scripts/generate-solar-textures.py`。
+
+## 玻璃卡片交互验收
+
+鼠标移动时，高光沿卡片表面和边缘移动。按住会压低玻璃层，松开后回弹。文字和点击区域保持原位，表单和长列表只改变光影。触屏按住时有柔光，滑动仍可滚动页面。开启减少动态效果后保留静态卡片。
+
+使用上面的本地 Playwright 环境运行 `node scripts/smoke-glass.cjs`，可检查按压和拖动、路由切换、表单输入、触屏滚动以及减少动态效果。

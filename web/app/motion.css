@@ -27,7 +27,7 @@
 }
 @media (hover: hover) {
   .feature:hover, .admin-grid a:hover, .portal a.y-link-tile:hover {
-    border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+    --glass-border: color-mix(in srgb, var(--accent) 42%, var(--line));
   }
   .recent-domain:hover .domain-symbol { background: color-mix(in srgb, var(--accent) 16%, var(--raised)); }
   .portal .y-table tbody tr:hover { background-color: color-mix(in srgb, var(--accent) 4%, transparent); }
@@ -185,8 +185,7 @@
     transition: translate .2s var(--ease-out), rotate .25s, background-color .18s, color .18s;
   }
   .button, .btn, .menu-trigger, .icon-button, .sidebar-identity,
-  .examples button, .sheet-link, .domain-filters button, .domain-terms button, .hero-visual button,
-  .portal .tab, .portal .y-link-tile, .feature {
+  .examples button, .sheet-link, .domain-filters button, .domain-terms button, .portal .tab {
     transition: scale .16s var(--ease-press), translate .22s var(--ease-out),
       background-color .18s, border-color .18s, box-shadow .18s, color .18s;
   }
@@ -194,11 +193,11 @@
     transition: border-color .16s, box-shadow .16s, outline-color .16s, background-color .16s;
   }
   :is(.button,.btn,.icon-button,.menu-trigger,.examples button,.sheet-link,
-    .domain-filters button,.domain-terms button,.hero-visual button):not(:disabled):active {
+    .domain-filters button,.domain-terms button):not(:disabled):active {
     scale: .965; transition-duration: 80ms;
   }
   @media (hover: hover) {
-    .button-primary:not(:disabled):hover, .examples button:hover, .portal a.y-link-tile:hover, .feature:hover { translate: 0 -2px; }
+    .button-primary:not(:disabled):hover, .examples button:hover { translate: 0 -2px; }
     .button-primary:not(:disabled):hover { box-shadow: 0 5px 16px color-mix(in srgb, var(--accent) 20%, transparent); }
     .theme-button:hover svg { rotate: 22deg; }
     .recent-domain:hover > svg:last-child, .section-heading a:hover svg { translate: 3px 0; }
