@@ -226,6 +226,7 @@ func (h *PaymentHandler) CompleteFreeOrder(c *gin.Context) {
 	// 创建域名
 	if err := h.createDomainFromOrder(tx, &order); err != nil {
 		tx.Rollback()
+		fmt.Printf("Failed to create domain for free order %d (%s): %v\n", order.ID, order.FullDomain, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create domain"})
 		return
 	}

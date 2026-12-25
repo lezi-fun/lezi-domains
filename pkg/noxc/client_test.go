@@ -101,7 +101,21 @@ func TestOpenFallbackCostZero(t *testing.T) {
 			registered = true
 			_, _ = w.Write([]byte(`{"success":true,"id":42,"fqdn":"hello.noxc.uk","status":"approved","pay":0,"points":100}`))
 		case r.URL.Path == "/api/open/v1/42/delegation":
-			_, _ = w.Write([]byte(`{"success":true,"nameservers":["alpha.feok.uk","bravo.feok.uk"]}`))
+			var body struct {
+				Provider    string   `json:"provider"`
+				CustomNS    []string `json:"customNs"`
+				Nameservers []string `json:"nameservers"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			// 上游实测：缺 provider 回 400「未知的服务商」，
+			// NS 必须放在 customNs，响应 NS 在 delegation.ns。
+			if body.Provider != "custom" || len(body.CustomNS) != 2 || body.CustomNS[0] != "alpha.feok.uk" {
+				t.Errorf("delegation body=%+v", body)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"success":false,"message":"未知的服务商"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"success":true,"delegation":{"provider":"custom","ns":["alpha.feok.uk","bravo.feok.uk"]}}`))
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		}

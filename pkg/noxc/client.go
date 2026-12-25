@@ -89,7 +89,10 @@ type apiResp struct {
 	PartnerDisabled    bool         `json:"partnerDisabled"`
 	Nameservers        []string     `json:"nameservers"`
 	NS                 []string     `json:"ns"`
-	Items              []domainItem `json:"items"`
+	Delegation         *struct {
+		NS []string `json:"ns"`
+	} `json:"delegation"`
+	Items []domainItem `json:"items"`
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any) (*apiResp, int, error) {
@@ -276,10 +279,12 @@ func (c *Client) UpdateNameservers(ctx context.Context, fqdn string, nameservers
 		return fmt.Errorf("noxc delegation %s: domain id not found via open api", fqdn)
 	}
 	path := fmt.Sprintf("/api/open/v1/%d/delegation", id)
+	// 开放 API 委派须带 provider（服务商 key，见 /api/open/v1/providers）
+	// 与 customNs；只传 nameservers 会回 400「未知的服务商」。
+	// 2026-12-25 实测：{"provider":"custom","customNs":[...]} 成功，
+	// 响应为 {"delegation":{"ns":[...]}}。
 	bodies := []map[string]any{
-		{"nameservers": nameservers},
-		{"provider": "custom", "nameservers": nameservers},
-		{"ns": nameservers},
+		{"provider": "custom", "customNs": nameservers},
 	}
 	var lastErr error
 	for _, body := range bodies {
@@ -290,6 +295,9 @@ func (c *Client) UpdateNameservers(ctx context.Context, fqdn string, nameservers
 		}
 		// 响应带 NS 列表时核对确实换成我们的 NS，避免字段被忽略假成功。
 		got := append(append([]string{}, out.Nameservers...), out.NS...)
+		if out.Delegation != nil {
+			got = append(got, out.Delegation.NS...)
+		}
 		if len(got) == 0 {
 			return nil
 		}
