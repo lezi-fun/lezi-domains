@@ -670,6 +670,13 @@ export default observer(function Domains(props) {
   }
   const applyRenewCoupon = async () => {
     if (!renewCouponCode.value || !selectedDomain.value) return
+    // MEETLEZIDOMAIN 仅限新注册，续费不可叠加（后端同样拦截）
+    if (renewCouponCode.value.trim().toUpperCase() === 'MEETLEZIDOMAIN') {
+      renewCouponApplied.value = false
+      renewPriceData.value = null
+      renewCouponError.value = '优惠码 MEETLEZIDOMAIN 仅限新注册使用，不能用于域名续费叠加'
+      return
+    }
     renewCouponApplying.value = true
     renewCouponError.value = ''
     renewCouponApplied.value = false

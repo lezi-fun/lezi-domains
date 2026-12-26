@@ -69,6 +69,14 @@ func (h *PaymentHandler) InitiatePayment(c *gin.Context) {
 		return
 	}
 
+	// 部署前已创建的续费订单也不能再用新注册优惠码叠加（尚未扣款时拦截）
+	if order.DomainID != nil {
+		if err := couponCodeRenewalError(order.CouponCode); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	}
+
 	// 检查订单状态
 	if order.Status != "pending" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Order is not pending"})
@@ -191,6 +199,14 @@ func (h *PaymentHandler) CompleteFreeOrder(c *gin.Context) {
 
 	if order.DomainID == nil && !allowNewOrder(c, h.db, h.cfg, order.RootDomain) {
 		return
+	}
+
+	// 部署前已创建的免费续费订单也不能再用新注册优惠码叠加
+	if order.DomainID != nil {
+		if err := couponCodeRenewalError(order.CouponCode); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 	}
 
 	// 验证订单价格为0

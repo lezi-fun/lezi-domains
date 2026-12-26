@@ -1307,6 +1307,12 @@ func (h *DomainHandler) RenewDomain(c *gin.Context) {
 				return
 			}
 
+			// 新注册优惠码不能续费叠加（MEETLEZIDOMAIN 仅限新注册）
+			if err := couponRenewalError(&coupon); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+
 			// 验证优惠券
 			if err := h.validateCouponForOrder(&coupon, userID); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
