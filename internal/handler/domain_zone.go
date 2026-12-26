@@ -11,7 +11,7 @@ func ensureDomainZone(h interface {
 	EnsureZone(string, []string) error
 	EnsureDelegatedZone(string, string, []string) error
 }, domain *models.Domain, ns []string) error {
-	if plugins.External(domain.RootDomain) {
+	if plugins.RemoteParent(domain.RootDomain) {
 		return h.EnsureZone(domain.FullDomain, ns)
 	}
 	return h.EnsureDelegatedZone(domain.FullDomain, domain.RootDomain.Domain, ns)

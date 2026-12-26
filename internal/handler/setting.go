@@ -14,6 +14,7 @@ import (
 	"opendomain/internal/config"
 	"opendomain/internal/models"
 	"opendomain/pkg/timeutil"
+	"opendomain/plugins"
 )
 
 var startTime = timeutil.Now()
@@ -212,10 +213,32 @@ func (h *SettingHandler) GetPublicSiteConfig(c *gin.Context) {
 	// 获取货币符号设置
 	currencySymbol := models.GetSettingValue(h.db, "currency_symbol", "NL")
 
+	logins, presets := []gin.H{}, []gin.H{}
+	// Whitelist public fields. Never return an admin DTO or a token endpoint.
+	list, err := plugins.All(h.db.WithContext(c.Request.Context()).Where("enabled = ? AND options <> ?", true, ""), h.cfg)
+	if err == nil {
+		for _, p := range list {
+			if !p.Enabled {
+				continue
+			}
+			info := gin.H{"id": p.Manifest.ID, "name": p.Manifest.Name}
+			switch p.Kind {
+			case plugins.Login:
+				logins = append(logins, info)
+			case plugins.Nameservers:
+				info["nameservers"] = p.Nameservers
+				presets = append(presets, info)
+			}
+		}
+	}
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"site_name":               h.cfg.SiteName,
 		"site_description":        h.cfg.SiteDescription,
 		"allow_password_register": allowRegister,
+		"login_plugins":           logins,
+		"nameserver_plugins":      presets,
+		"default_nameservers":     h.cfg.DNS.DefaultNameservers(),
 		"currency_symbol":         currencySymbol,
 		"payment_configured":      h.cfg.Payment.NodelocPaymentID != "" && h.cfg.Payment.NodelocSecretKey != "",
 		"oauth": gin.H{

@@ -278,7 +278,10 @@ func (h *OAuthHandler) findOrCreateOAuthUser(provider, oauthID, email, username,
 		return &user, nil
 	}
 
-	// 3. 创建新用户
+	return h.createOAuthUser(provider, oauthID, email, username, avatar, clientIP, userLevel, quota)
+}
+
+func (h *OAuthHandler) createOAuthUser(provider, oauthID, email, username, avatar, clientIP, userLevel string, quota int) (*models.User, error) {
 	inviteCode, err := generateInviteCode()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate invite code: %w", err)

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>NodeLoc · 乐子Domain</title>
+  <title>{{.Name}} · 乐子Domain</title>
   <style>
     :root { color-scheme:dark; --bg:#080b14; --surface:#0e1423; --line:#22304a; --ink:#e8eefb; --muted:#a5b2c9; --accent:#83b5ff; --raised:#141d30 }
     :root.light { color-scheme:light; --bg:#f7f9fd; --surface:white; --line:#d9e2f0; --ink:#131e32; --muted:#445778; --accent:#205dad; --raised:#eef3fb }
@@ -35,9 +35,9 @@
         <path d="M12 2Q8 5 4 5v7q0 7 8 10 8-3 8-10V5q-4 0-8-3Z"/><path d="m9 12 2 2 4-4"/>
       </svg>
     </div>
-    <h1><span lang="zh">正在完成 NodeLoc 授权</span><span lang="en">Authorizing with NodeLoc</span></h1>
+    <h1><span lang="zh">正在完成 {{.Name}} 授权</span><span lang="en">Authorizing with {{.Name}}</span></h1>
     <p><span lang="zh">正在核对账户信息，完成后会自动跳转。</span><span lang="en">Checking your account. You’ll be redirected automatically.</span></p>
-    <a href="{{.}}" id="retry"><span lang="zh">返回登录</span><span lang="en">Back to sign-in</span></a>
+    <a href="{{.Retry}}" id="retry"><span lang="zh">返回登录</span><span lang="en">Back to sign-in</span></a>
     <script>
       const retry = document.getElementById('retry')
       retry.hidden = true

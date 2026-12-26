@@ -95,7 +95,7 @@ func (h *DomainHandler) annotateProviders(roots []models.RootDomain) error {
 		if plugins.External(rd) {
 			plugin := byID[rd.Provider]
 			rd.ProviderName = plugin.Manifest.Name
-			rd.ProviderPaused = !plugin.Enabled
+			rd.ProviderPaused = plugin.Kind != plugins.Registrar || !plugin.Enabled
 		}
 	}
 	return nil
@@ -826,27 +826,32 @@ func (h *DomainHandler) domainDNSSECStatus(domain *models.Domain) gin.H {
 		"ds_published":  false,
 		"chain_valid":   false,
 	}
-	if domain.RootDomain != nil && !plugins.External(domain.RootDomain) {
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
+	if resolveErr != nil {
+		status["error"] = resolveErr.Error()
+		return status
+	}
+	if domain.RootDomain != nil && !plugins.RemoteParent(domain.RootDomain) {
 		status["parent_zone"] = domain.RootDomain.Domain
-		if parent, err := h.pdns.GetZoneInfo(domain.RootDomain.Domain); err == nil {
+		if parent, err := pdns.GetZoneInfo(domain.RootDomain.Domain); err == nil {
 			status["parent_signed"] = parent.DNSsec
 		}
 	}
 
-	status["external_parent"] = plugins.External(domain.RootDomain)
-	zone, err := h.pdns.GetZoneInfo(domain.FullDomain)
+	status["external_parent"] = plugins.RemoteParent(domain.RootDomain)
+	zone, err := pdns.GetZoneInfo(domain.FullDomain)
 	if err != nil || !zone.DNSsec {
 		return status
 	}
 	status["enabled"] = true
 
-	cryptoKeys, err := h.pdns.GetCryptoKeys(domain.FullDomain)
+	cryptoKeys, err := pdns.GetCryptoKeys(domain.FullDomain)
 	if err != nil {
 		return status
 	}
 	status["keys"] = dnssecKeyView(cryptoKeys)
 
-	if domain.RootDomain == nil || plugins.External(domain.RootDomain) {
+	if domain.RootDomain == nil || plugins.RemoteParent(domain.RootDomain) {
 		return status
 	}
 	expected := map[string]bool{}
@@ -857,7 +862,7 @@ func (h *DomainHandler) domainDNSSECStatus(domain *models.Domain) gin.H {
 			}
 		}
 	}
-	published, err := h.pdns.GetRRset(domain.RootDomain.Domain, domain.FullDomain, "DS")
+	published, err := pdns.GetRRset(domain.RootDomain.Domain, domain.FullDomain, "DS")
 	if err != nil || len(published) == 0 || len(expected) == 0 {
 		return status
 	}
@@ -938,24 +943,29 @@ func (h *DomainHandler) EnableDomainDNSSEC(c *gin.Context) {
 
 	// A child zone is not reachable (and cannot form a DNSSEC chain) until its
 	// NS RRset is also published at the signed parent delegation point.
-	nameservers := ensureCanonicalNS(h.cfg.DNS.DefaultNameservers())
-	if err := ensureDomainZone(h.pdns, domain, nameservers); err != nil {
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
+	if resolveErr != nil {
+		pluginResult(c, resolveErr)
+		return
+	}
+	nameservers := ensureCanonicalNS(plugins.DefaultNS(h.cfg, domain.RootDomain))
+	if err := ensureDomainZone(pdns, domain, nameservers); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to prepare delegated DNS zone: " + err.Error()})
 		return
 	}
 
-	if err := h.pdns.EnableDNSSEC(domain.FullDomain); err != nil {
+	if err := pdns.EnableDNSSEC(domain.FullDomain); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to enable DNSSEC: " + err.Error()})
 		return
 	}
 
-	if plugins.External(domain.RootDomain) {
+	if plugins.RemoteParent(domain.RootDomain) {
 		c.JSON(http.StatusOK, h.domainDNSSECStatus(domain))
 		return
 	}
 	// The parent zone is hosted here too, so the DS can be published right away.
 	// Without it the child stays "insecure" from a validator's point of view.
-	if err := h.pdns.PublishDSToParentZone(domain.FullDomain, domain.RootDomain.Domain); err != nil {
+	if err := pdns.PublishDSToParentZone(domain.FullDomain, domain.RootDomain.Domain); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "DNSSEC keys were created but publishing DS records to the parent zone failed: " + err.Error()})
 		return
 	}
@@ -982,9 +992,14 @@ func (h *DomainHandler) DisableDomainDNSSEC(c *gin.Context) {
 		return
 	}
 
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
+	if resolveErr != nil {
+		pluginResult(c, resolveErr)
+		return
+	}
 	// Break the chain at the parent before removing the child's signing key.
-	if domain.RootDomain != nil && !plugins.External(domain.RootDomain) {
-		if err := h.pdns.UnpublishDSFromParentZone(domain.FullDomain, domain.RootDomain.Domain); err != nil {
+	if domain.RootDomain != nil && !plugins.RemoteParent(domain.RootDomain) {
+		if err := pdns.UnpublishDSFromParentZone(domain.FullDomain, domain.RootDomain.Domain); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to remove parent DS records: " + err.Error()})
 			return
 		}
@@ -992,7 +1007,7 @@ func (h *DomainHandler) DisableDomainDNSSEC(c *gin.Context) {
 
 	// A missing child zone (e.g. domain moved to custom nameservers) means
 	// there is nothing left to unsign.
-	if err := h.pdns.DisableDNSSEC(domain.FullDomain); err != nil && !powerdns.IsNotFound(err) {
+	if err := pdns.DisableDNSSEC(domain.FullDomain); err != nil && !powerdns.IsNotFound(err) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to disable DNSSEC: " + err.Error()})
 		return
 	}
@@ -1029,17 +1044,22 @@ func (h *DomainHandler) PublishDomainDSRecords(c *gin.Context) {
 		return
 	}
 
-	if plugins.External(domain.RootDomain) {
+	if plugins.RemoteParent(domain.RootDomain) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Publish DS through the registration provider"})
 		return
 	}
-	defaultNS := ensureCanonicalNS(h.cfg.DNS.DefaultNameservers())
-	if err := h.pdns.EnsureDelegatedZone(domain.FullDomain, domain.RootDomain.Domain, defaultNS); err != nil {
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
+	if resolveErr != nil {
+		pluginResult(c, resolveErr)
+		return
+	}
+	defaultNS := ensureCanonicalNS(plugins.DefaultNS(h.cfg, domain.RootDomain))
+	if err := pdns.EnsureDelegatedZone(domain.FullDomain, domain.RootDomain.Domain, defaultNS); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to prepare delegated DNS zone: " + err.Error()})
 		return
 	}
 
-	if err := h.pdns.PublishDSToParentZone(domain.FullDomain, domain.RootDomain.Domain); err != nil {
+	if err := pdns.PublishDSToParentZone(domain.FullDomain, domain.RootDomain.Domain); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to publish DS records: " + err.Error()})
 		return
 	}
@@ -1111,7 +1131,10 @@ func (h *DomainHandler) deleteDomainExclusive(domainID interface{}, authorize fu
 
 		if err := h.deleteAllDNSRecordsForDomain(tx, &domain); err != nil {
 			fmt.Printf("Warning: Failed to delete DNS records for domain %s: %v\n", domain.FullDomain, err)
-			// 继续删除域名，即使 DNS 清理失败
+			if plugins.CloudParent(domain.RootDomain) || (domain.RootDomain != nil && domain.RootDomain.DNSPluginID != "") {
+				return err
+			}
+			// Legacy local zones retain best-effort cleanup.
 		}
 
 		result := tx.Delete(&domain)
@@ -1157,7 +1180,7 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 	domainID := c.Param("id")
 
 	var domain models.Domain
-	if err := h.db.Preload("RootDomain").First(&domain, domainID).Error; err != nil {
+	if err := h.db.Preload("RootDomain").Where("id = ?", domainID).First(&domain).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Domain not found"})
 		return
 	}
@@ -1168,13 +1191,16 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 		return
 	}
 
-	if domain.Status == "abuse" {
-		c.JSON(http.StatusForbidden, gin.H{"error": "This domain has been flagged for abuse. All operations are disabled."})
+	if domain.Status != "active" || domain.RootDomain == nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only active domains can change nameservers"})
 		return
 	}
 
 	var req struct {
-		Nameservers []string `json:"nameservers" binding:"required,min=1"`
+		Nameservers []string `json:"nameservers"`
+		UseDefault  bool     `json:"use_default_nameservers"`
+		Preset      string   `json:"plugin_id"`
+		Personal    string   `json:"user_plugin_id"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1182,6 +1208,43 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 		return
 	}
 
+	defaultNS := plugins.DefaultNS(h.cfg, domain.RootDomain)
+	if (req.UseDefault && (req.Personal != "" || req.Preset != "" || len(req.Nameservers) > 0)) || (req.Personal != "" && req.Preset != "") {
+		pluginResult(c, plugins.ErrSettings)
+		return
+	}
+	synchronous := req.Personal != "" || req.Preset != "" ||
+		plugins.CloudParent(domain.RootDomain) || domain.RootDomain.DNSPluginID != ""
+	if synchronous {
+		defer providerDeadline(c)()
+	}
+	if req.UseDefault {
+		req.Nameservers = defaultNS
+	}
+	if req.Preset != "" || req.Personal != "" {
+		var selected []string
+		tx := h.db.WithContext(c.Request.Context())
+		if req.Personal != "" {
+			ns, err := plugins.PersonalNS(tx, h.cfg, userID, req.Personal, domain.FullDomain)
+			if err != nil {
+				pluginResult(c, err)
+				return
+			}
+			selected = ns
+		} else {
+			p, err := plugins.Get(tx, h.cfg, req.Preset)
+			if err != nil || p.Kind != plugins.Nameservers || !p.Enabled {
+				pluginResult(c, plugins.ErrMissing)
+				return
+			}
+			selected = p.Nameservers
+		}
+		if !sameNameservers(req.Nameservers, selected) {
+			c.JSON(409, gin.H{"error": "NS 列表已更新，请重新确认"})
+			return
+		}
+		req.Nameservers = selected
+	}
 	// 验证并规范化 nameservers（去空白、小写、去重、校验主机名）
 	normalized, err := normalizeNameservers(req.Nameservers)
 	if err != nil {
@@ -1190,36 +1253,53 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 	}
 	req.Nameservers = normalized
 
-	// 合作方后缀：先改上游委派，失败不落本地
-	if plugins.External(domain.RootDomain) {
-		if err := plugins.UpdateNameservers(h.db.WithContext(c.Request.Context()), h.cfg, &domain, req.Nameservers); err != nil {
-			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream nameserver update failed"})
-			return
+	isDefault := sameNameservers(normalized, defaultNS)
+	encoded, _ := json.Marshal(normalized)
+	changes := map[string]any{"nameservers": string(encoded), "use_default_nameservers": isDefault}
+	// A provider preview may take several seconds. Lock and re-check ownership
+	// before writing to any upstream. Never persist a failed plugin switch.
+	err = h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		var current models.Domain
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND user_id = ? AND status = ?", domain.ID, userID, "active").
+			Take(&current).Error; err != nil {
+			return err
 		}
+		if current.FullDomain != domain.FullDomain || current.RootDomainID != domain.RootDomainID ||
+			!current.RegisteredAt.Equal(domain.RegisteredAt) {
+			return gorm.ErrRecordNotFound
+		}
+		if plugins.External(domain.RootDomain) {
+			if err := plugins.UpdateNameservers(tx, h.cfg, &domain, normalized); err != nil {
+				return plugins.ErrDNSUnavailable
+			}
+		}
+		if synchronous {
+			worker := *h
+			worker.db = tx
+			if err := worker.applyDomainNameservers(&domain, normalized, isDefault); err != nil {
+				return plugins.ErrDNSUnavailable
+			}
+		}
+		return tx.Model(&current).Updates(changes).Error
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(409, gin.H{"error": "域名状态已变化，请刷新后重试"})
+		return
 	}
-
-	// 更新域名的 nameservers（存储为 JSON）
-	nameserversJSON, err := json.Marshal(req.Nameservers)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to encode nameservers"})
+		if errors.Is(err, plugins.ErrDNSUnavailable) {
+			markDomainDNSSyncFailed(h.db, domain.ID, err)
+			c.JSON(http.StatusBadGateway, gin.H{"error": "委派同步失败，请核对 DNS 权限和现有记录后重试"})
+		} else {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update nameservers"})
+		}
 		return
 	}
-
-	// 判断是否为默认 NS
-	defaultNS := h.cfg.DNS.DefaultNameservers()
-	isDefault := sameNameservers(req.Nameservers, defaultNS)
-
-	if err := h.db.Model(&domain).Updates(map[string]interface{}{
-		"nameservers":             string(nameserversJSON),
-		"use_default_nameservers": isDefault,
-	}).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update nameservers"})
-		return
-	}
-
-	// 在 PowerDNS 中更新 NS 记录
-	if domain.RootDomain != nil {
-		go h.updateDomainNSRecordsInPowerDNS(&domain, req.Nameservers, isDefault)
+	if synchronous {
+		refreshDomainDNSSyncStatus(h.db, domain.ID)
+	} else {
+		go h.updateDomainNSRecordsInPowerDNS(&domain, normalized, isDefault)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -1812,6 +1892,8 @@ func (h *DomainHandler) CreateRootDomain(c *gin.Context) {
 	var req struct {
 		Domain                string   `json:"domain" binding:"required"`
 		Provider              string   `json:"provider"`
+		DNSPluginID           string   `json:"dns_plugin_id"`
+		ParentPluginID        string   `json:"parent_plugin_id"`
 		Description           *string  `json:"description"`
 		Priority              int      `json:"priority"`
 		IsActive              bool     `json:"is_active"`
@@ -1875,6 +1957,8 @@ func (h *DomainHandler) CreateRootDomain(c *gin.Context) {
 	rootDomain := &models.RootDomain{
 		Domain:                req.Domain,
 		Provider:              req.Provider,
+		DNSPluginID:           req.DNSPluginID,
+		ParentPluginID:        req.ParentPluginID,
 		Description:           req.Description,
 		Priority:              req.Priority,
 		IsActive:              req.IsActive,
@@ -1894,18 +1978,62 @@ func (h *DomainHandler) CreateRootDomain(c *gin.Context) {
 	}
 	// Only bind new roots. Changing a live provider would redirect owner data
 	// and existing orders to a different upstream.
-	err := h.db.Transaction(func(tx *gorm.DB) error {
+	if (req.ParentPluginID != "" || req.DNSPluginID != "") && (!req.UseDefaultNameservers || !plugins.ValidZone(req.Domain) || (req.ParentPluginID != "" && plugins.External(rootDomain))) {
+		pluginResult(c, plugins.ErrSettings)
+		return
+	}
+	if req.ParentPluginID != "" || req.DNSPluginID != "" {
+		defer providerDeadline(c)()
+	}
+	err := h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		lock := func(id string) (plugins.Plugin, error) {
+			return plugins.Get(tx.Clauses(clause.Locking{Strength: "UPDATE"}), h.cfg, id)
+		}
+		if req.ParentPluginID != "" {
+			parent, err := lock(req.ParentPluginID)
+			if err != nil {
+				return err
+			}
+			if !parent.Enabled || parent.Kind != plugins.Delegation {
+				return plugins.ErrSettings
+			}
+			if _, err := parent.ZoneNS(c.Request.Context(), req.Domain); err != nil {
+				return err
+			}
+		}
+		var server plugins.Plugin
+		if req.DNSPluginID != "" {
+			p, err := lock(req.DNSPluginID)
+			if err != nil {
+				return err
+			}
+			if !p.Enabled || p.Kind != plugins.DNS {
+				return plugins.ErrSettings
+			}
+			server = p
+			data, _ := json.Marshal(p.Nameservers)
+			rootDomain.Nameservers = string(data)
+		}
 		if plugins.External(rootDomain) {
 			p, err := plugins.Get(tx.Clauses(clause.Locking{Strength: "UPDATE"}), h.cfg, req.Provider)
 			if err != nil {
 				return err
 			}
-			if !p.Enabled || !slices.Contains(p.Manifest.Suffixes, req.Domain) || !req.UseDefaultNameservers {
+			if p.Kind != plugins.Registrar || !p.Enabled || !slices.Contains(p.Manifest.Suffixes, req.Domain) || !req.UseDefaultNameservers {
 				return plugins.ErrSuffix
 			}
 		}
 		if err := tx.Create(rootDomain).Error; err != nil {
 			return err
+		}
+		if req.DNSPluginID != "" && !plugins.RemoteParent(rootDomain) {
+			client, err := server.DNSClient()
+			if err != nil {
+				return err
+			}
+			if err = client.CreateZone(req.Domain, ensureCanonicalNS(server.Nameservers)); err != nil {
+				return plugins.ErrDNSUnavailable
+			}
 		}
 		// GORM applies default:true to zero bool fields on Create.
 		if !req.IsFree || !req.IsActive {
@@ -1921,7 +2049,7 @@ func (h *DomainHandler) CreateRootDomain(c *gin.Context) {
 
 	// 在 PowerDNS 中创建 Zone
 	var nameservers []string
-	if err := json.Unmarshal([]byte(nameserversJSON), &nameservers); err == nil && !plugins.External(rootDomain) {
+	if err := json.Unmarshal([]byte(nameserversJSON), &nameservers); err == nil && !plugins.RemoteParent(rootDomain) && req.DNSPluginID == "" {
 		if err := h.pdns.CreateZone(req.Domain, ensureCanonicalNS(nameservers)); err != nil {
 			fmt.Printf("Warning: Failed to create PowerDNS zone for %s: %v\n", req.Domain, err)
 		}
@@ -1944,6 +2072,8 @@ func (h *DomainHandler) UpdateRootDomain(c *gin.Context) {
 	}
 
 	var req struct {
+		DNSPluginID           *string  `json:"dns_plugin_id"`
+		ParentPluginID        *string  `json:"parent_plugin_id"`
 		Description           *string  `json:"description"`
 		Priority              *int     `json:"priority"`
 		IsActive              *bool    `json:"is_active"`
@@ -1962,7 +2092,11 @@ func (h *DomainHandler) UpdateRootDomain(c *gin.Context) {
 		return
 	}
 
-	if plugins.External(&rootDomain) && req.UseDefaultNameservers != nil && !*req.UseDefaultNameservers {
+	if (req.DNSPluginID != nil && *req.DNSPluginID != rootDomain.DNSPluginID) || (req.ParentPluginID != nil && *req.ParentPluginID != rootDomain.ParentPluginID) {
+		pluginResult(c, plugins.ErrPinned)
+		return
+	}
+	if (plugins.RemoteParent(&rootDomain) || rootDomain.DNSPluginID != "") && req.UseDefaultNameservers != nil && !*req.UseDefaultNameservers {
 		c.JSON(400, gin.H{"error": "插件后缀必须使用本站默认 NS"})
 		return
 	}
@@ -2012,7 +2146,7 @@ func (h *DomainHandler) UpdateRootDomain(c *gin.Context) {
 
 		// 如果切换到使用默认 NS，更新 nameservers
 		if *req.UseDefaultNameservers {
-			defaultNS := h.cfg.DNS.DefaultNameservers()
+			defaultNS := plugins.DefaultNS(h.cfg, &rootDomain)
 			nsBytes, err := json.Marshal(defaultNS)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to encode default nameservers"})
@@ -2074,14 +2208,19 @@ func (h *DomainHandler) DeleteRootDomain(c *gin.Context) {
 		return
 	}
 
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, &rootDomain, h.pdns)
+	if resolveErr != nil {
+		pluginResult(c, resolveErr)
+		return
+	}
 	if err := h.db.Delete(&rootDomain).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete root domain"})
 		return
 	}
 
 	// 从 PowerDNS 删除 Zone
-	if !plugins.External(&rootDomain) {
-		if err := h.pdns.DeleteZone(rootDomain.Domain); err != nil {
+	if !plugins.RemoteParent(&rootDomain) {
+		if err := pdns.DeleteZone(rootDomain.Domain); err != nil {
 			fmt.Printf("Warning: Failed to delete PowerDNS zone for %s: %v\n", rootDomain.Domain, err)
 		}
 	}
@@ -2099,7 +2238,12 @@ func (h *DomainHandler) rootDomainDNSSECStatus(rootDomain *models.RootDomain) gi
 		"keys":        []interface{}{},
 		"ds_records":  []string{},
 	}
-	zone, err := h.pdns.GetZoneInfo(rootDomain.Domain)
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, rootDomain, h.pdns)
+	if resolveErr != nil {
+		status["error"] = resolveErr.Error()
+		return status
+	}
+	zone, err := pdns.GetZoneInfo(rootDomain.Domain)
 	if err != nil {
 		return status
 	}
@@ -2109,7 +2253,7 @@ func (h *DomainHandler) rootDomainDNSSECStatus(rootDomain *models.RootDomain) gi
 	}
 	status["enabled"] = true
 
-	cryptoKeys, err := h.pdns.GetCryptoKeys(rootDomain.Domain)
+	cryptoKeys, err := pdns.GetCryptoKeys(rootDomain.Domain)
 	if err != nil {
 		return status
 	}
@@ -2132,7 +2276,7 @@ func (h *DomainHandler) localParent(c *gin.Context) (models.RootDomain, bool) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Root domain not found"})
 		return rd, false
 	}
-	if plugins.External(&rd) {
+	if plugins.RemoteParent(&rd) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Parent zone is managed by the registration provider"})
 		return rd, false
 	}
@@ -2173,19 +2317,24 @@ func (h *DomainHandler) EnableRootDomainDNSSEC(c *gin.Context) {
 		return
 	}
 
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, &rootDomain, h.pdns)
+	if resolveErr != nil {
+		pluginResult(c, resolveErr)
+		return
+	}
 	var nameservers []string
 	if rootDomain.Nameservers != "" {
 		_ = json.Unmarshal([]byte(rootDomain.Nameservers), &nameservers)
 	}
 	if len(nameservers) == 0 {
-		nameservers = h.cfg.DNS.DefaultNameservers()
+		nameservers = plugins.DefaultNS(h.cfg, &rootDomain)
 	}
-	if err := h.pdns.EnsureZone(rootDomain.Domain, ensureCanonicalNS(nameservers)); err != nil {
+	if err := pdns.EnsureZone(rootDomain.Domain, ensureCanonicalNS(nameservers)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to prepare DNS zone: " + err.Error()})
 		return
 	}
 
-	if err := h.pdns.EnableDNSSEC(rootDomain.Domain); err != nil {
+	if err := pdns.EnableDNSSEC(rootDomain.Domain); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to enable DNSSEC: " + err.Error()})
 		return
 	}
@@ -2203,7 +2352,12 @@ func (h *DomainHandler) DisableRootDomainDNSSEC(c *gin.Context) {
 		return
 	}
 
-	if err := h.pdns.DisableDNSSEC(rootDomain.Domain); err != nil && !powerdns.IsNotFound(err) {
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, &rootDomain, h.pdns)
+	if resolveErr != nil {
+		pluginResult(c, resolveErr)
+		return
+	}
+	if err := pdns.DisableDNSSEC(rootDomain.Domain); err != nil && !powerdns.IsNotFound(err) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to disable DNSSEC: " + err.Error()})
 		return
 	}
@@ -2245,7 +2399,11 @@ var orphanCleanupStatus = map[uint]*OrphanCleanupStatus{}
 
 // findOrphanZones 返回 PowerDNS 中位于根域名之下、但数据库里已无对应有效域名的 zone 及根域中的 NS 委派。
 func (h *DomainHandler) findOrphanZones(rootDomain *models.RootDomain) ([]string, error) {
-	zones, err := h.pdns.ListZones()
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, rootDomain, h.pdns)
+	if resolveErr != nil {
+		return nil, resolveErr
+	}
+	zones, err := pdns.ListZones()
 	if err != nil {
 		return nil, fmt.Errorf("failed to list PowerDNS zones: %w", err)
 	}
@@ -2276,7 +2434,7 @@ func (h *DomainHandler) findOrphanZones(rootDomain *models.RootDomain) ([]string
 	// Delegations of domains using external nameservers have no child zone,
 	// so they only show up as NS RRsets in the root zone. Left behind, they
 	// keep resolving to whoever now controls those nameservers.
-	root, err := h.pdns.GetZone(rootDomain.Domain)
+	root, err := pdns.GetZone(rootDomain.Domain)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load root zone %s: %w", rootDomain.Domain, err)
 	}
@@ -2320,6 +2478,11 @@ func (h *DomainHandler) CleanupOrphanZones(c *gin.Context) {
 		return
 	}
 
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, &rootDomain, h.pdns)
+	if resolveErr != nil {
+		pluginResult(c, resolveErr)
+		return
+	}
 	delegationRepairMu.Lock()
 	if st := orphanCleanupStatus[rootDomain.ID]; st != nil && st.Running {
 		delegationRepairMu.Unlock()
@@ -2342,11 +2505,11 @@ func (h *DomainHandler) CleanupOrphanZones(c *gin.Context) {
 		}
 		// Parent first: once NS/DS are gone the names fall back to NXDOMAIN
 		// even if a zone deletion below fails.
-		if err := h.pdns.RemoveDelegations(rootDomain.Domain, orphans); err != nil {
+		if err := pdns.RemoveDelegations(rootDomain.Domain, orphans); err != nil {
 			addError("failed to remove delegations: %v", err)
 		}
 		for _, zone := range orphans {
-			if err := h.pdns.DeleteZone(zone); err != nil && !powerdns.IsNotFound(err) {
+			if err := pdns.DeleteZone(zone); err != nil && !powerdns.IsNotFound(err) {
 				addError("%s: %v", zone, err)
 				continue
 			}
@@ -2429,7 +2592,13 @@ func (h *DomainHandler) runDelegationRepair(rootDomain models.RootDomain, domain
 		delegationRepairMu.Unlock()
 	}
 
-	zones, err := h.pdns.ListZones()
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, &rootDomain, h.pdns)
+	if resolveErr != nil {
+		addError("%v", resolveErr)
+		finish()
+		return
+	}
+	zones, err := pdns.ListZones()
 	if err != nil {
 		addError("failed to list PowerDNS zones: %v", err)
 		finish()
@@ -2440,7 +2609,7 @@ func (h *DomainHandler) runDelegationRepair(rootDomain models.RootDomain, domain
 		signed[strings.ToLower(strings.TrimSuffix(z.Name, "."))] = z.DNSsec
 	}
 
-	defaultNS := ensureCanonicalNS(h.cfg.DNS.DefaultNameservers())
+	defaultNS := ensureCanonicalNS(plugins.DefaultNS(h.cfg, &rootDomain))
 	var delegations []powerdns.Delegation
 	for _, d := range domains {
 		name := strings.ToLower(d.FullDomain)
@@ -2469,13 +2638,13 @@ func (h *DomainHandler) runDelegationRepair(rootDomain models.RootDomain, domain
 		}
 		del := powerdns.Delegation{Child: d.FullDomain, Nameservers: defaultNS}
 		if isSigned {
-			ds, err := h.pdns.ActiveDSRecords(d.FullDomain)
+			ds, err := pdns.ActiveDSRecords(d.FullDomain)
 			if err != nil {
 				addError("%s: failed to read DS: %v", d.FullDomain, err)
 			} else {
 				del.DS = ds
 			}
-			if err := h.pdns.EnableAPIRectify(d.FullDomain); err != nil {
+			if err := pdns.EnableAPIRectify(d.FullDomain); err != nil {
 				addError("%s: failed to enable api-rectify: %v", d.FullDomain, err)
 			}
 		}
@@ -2483,7 +2652,7 @@ func (h *DomainHandler) runDelegationRepair(rootDomain models.RootDomain, domain
 	}
 
 	failed := 0
-	if err := h.pdns.SetDelegations(rootDomain.Domain, delegations); err != nil {
+	if err := pdns.SetDelegations(rootDomain.Domain, delegations); err != nil {
 		var partial *powerdns.DelegationErrors
 		if errors.As(err, &partial) {
 			// The rest of the batch was published; only report the bad ones.
@@ -2513,7 +2682,7 @@ func (h *DomainHandler) runDelegationRepair(rootDomain models.RootDomain, domain
 		if domains[i].Status != "suspended" {
 			continue
 		}
-		if err := h.pdns.SetDomainSuspended(rootDomain.Domain, domains[i].FullDomain, true); err != nil {
+		if err := pdns.SetDomainSuspended(rootDomain.Domain, domains[i].FullDomain, true); err != nil {
 			addError("%s: failed to re-apply suspension: %v", domains[i].FullDomain, err)
 			continue
 		}
@@ -2650,11 +2819,16 @@ func (h *DomainHandler) AdminUpdateDomainStatus(c *gin.Context) {
 	if domain.RootDomain != nil {
 		suspended := req.Status == "suspended"
 		go func() {
+			pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
+			if resolveErr != nil {
+				markDomainDNSSyncFailed(h.db, domain.ID, resolveErr)
+				return
+			}
 			var err error
-			if plugins.External(domain.RootDomain) {
-				err = plugins.SetSuspended(h.db, h.cfg, h.pdns, &domain, suspended)
+			if plugins.RemoteParent(domain.RootDomain) {
+				err = plugins.SetSuspended(h.db, h.cfg, pdns, &domain, suspended)
 			} else {
-				err = h.pdns.SetDomainSuspended(domain.RootDomain.Domain, domain.FullDomain, suspended)
+				err = pdns.SetDomainSuspended(domain.RootDomain.Domain, domain.FullDomain, suspended)
 			}
 			if err != nil {
 				fmt.Printf("Warning: Failed to %s resolution in PowerDNS for %s: %v\n",
@@ -2691,21 +2865,34 @@ func (h *DomainHandler) deleteAllDNSRecordsForDomain(db *gorm.DB, domain *models
 	// Delegation and zone cleanup must run even when the domain has no user
 	// records. Otherwise empty/stale zones and orphaned DS records accumulate.
 	if domain.RootDomain != nil {
-		if plugins.External(domain.RootDomain) {
+		pdns, resolveErr := plugins.DNSForRoot(db, h.cfg, domain.RootDomain, h.pdns)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if plugins.CloudParent(domain.RootDomain) {
+			if err := plugins.SetCloudNS(db, h.cfg, domain, nil); err != nil {
+				return err
+			}
+			if domain.UseDefaultNameservers {
+				if err := pdns.DeleteZone(domain.FullDomain); err != nil && !powerdns.IsNotFound(err) {
+					return err
+				}
+			}
+		} else if plugins.External(domain.RootDomain) {
 			// 合作后缀：调上游 delete 释放名字，再删本地 child zone。
 			if err := plugins.Delete(db, h.cfg, domain, false); err != nil {
 				return err
 			}
-			if err := h.pdns.DeleteZone(domain.FullDomain); err != nil &&
+			if err := pdns.DeleteZone(domain.FullDomain); err != nil &&
 				!strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {
 				return fmt.Errorf("failed to delete child DNS zone: %w", err)
 			}
 		} else {
-			if err := h.pdns.RemoveDelegation(domain.RootDomain.Domain, domain.FullDomain); err != nil {
+			if err := pdns.RemoveDelegation(domain.RootDomain.Domain, domain.FullDomain); err != nil {
 				return fmt.Errorf("failed to remove DNS delegation: %w", err)
 			}
 			if domain.UseDefaultNameservers {
-				if err := h.pdns.DeleteZone(domain.FullDomain); err != nil &&
+				if err := pdns.DeleteZone(domain.FullDomain); err != nil &&
 					!strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {
 					return fmt.Errorf("failed to delete child DNS zone: %w", err)
 				}
@@ -2954,43 +3141,57 @@ func (h *DomainHandler) applyDomainNameservers(domain *models.Domain, nameserver
 	if domain.RootDomain == nil {
 		return fmt.Errorf("root domain not loaded for %s", domain.FullDomain)
 	}
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
+	if resolveErr != nil {
+		return resolveErr
+	}
 	rootDomain := domain.RootDomain.Domain
 	subdomainFQDN := domain.FullDomain
 
 	// 默认 NS：先确保 child zone 可提供权威应答，再发布父区委派。
 	if isDefault {
-		defaultNS := ensureCanonicalNS(h.cfg.DNS.DefaultNameservers())
+		defaultNS := ensureCanonicalNS(plugins.DefaultNS(h.cfg, domain.RootDomain))
 		// 合作方后缀父区不在我们手里：只建 child zone，委派由上游注册时写入
-		if plugins.External(domain.RootDomain) {
-			return h.pdns.EnsureZone(subdomainFQDN, defaultNS)
+		if plugins.RemoteParent(domain.RootDomain) {
+			if err := pdns.EnsureZone(subdomainFQDN, defaultNS); err != nil {
+				return err
+			}
+			if plugins.CloudParent(domain.RootDomain) {
+				return plugins.SetCloudNS(h.db, h.cfg, domain, defaultNS)
+			}
+			return nil
 		}
-		if err := h.pdns.EnsureDelegatedZone(subdomainFQDN, rootDomain, defaultNS); err != nil {
+		if err := pdns.EnsureDelegatedZone(subdomainFQDN, rootDomain, defaultNS); err != nil {
 			return fmt.Errorf("create delegated zone for %s: %w", subdomainFQDN, err)
 		}
 		return nil
 	}
 
 	// 使用自定义 NS
-	if plugins.External(domain.RootDomain) {
+	if plugins.RemoteParent(domain.RootDomain) {
+		if plugins.CloudParent(domain.RootDomain) {
+			if err := plugins.SetCloudNS(h.db, h.cfg, domain, nameservers); err != nil {
+				return err
+			}
+		}
 		// 委派已由上游 update 完成；本地只删 child zone
-		if err := h.pdns.DeleteZone(subdomainFQDN); err != nil &&
-			!strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {
+		if err := pdns.DeleteZone(subdomainFQDN); err != nil && !powerdns.IsNotFound(err) {
 			return fmt.Errorf("delete local zone for %s: %w", subdomainFQDN, err)
 		}
 		return nil
 	}
 	// 1. 先移除本地 child zone 的旧 DS，避免自定义服务被旧信任链标记为 BOGUS。
-	if err := h.pdns.UnpublishDSFromParentZone(subdomainFQDN, rootDomain); err != nil {
+	if err := pdns.UnpublishDSFromParentZone(subdomainFQDN, rootDomain); err != nil {
 		return fmt.Errorf("remove old DS records for %s: %w", subdomainFQDN, err)
 	}
 
 	// 2. 整体替换父区委派（新 NS 一次写入，失败时旧委派原样保留）。
-	if err := h.pdns.SetDelegation(rootDomain, subdomainFQDN, ensureCanonicalNS(nameservers)); err != nil {
+	if err := pdns.SetDelegation(rootDomain, subdomainFQDN, ensureCanonicalNS(nameservers)); err != nil {
 		return fmt.Errorf("set NS records for %s: %w", subdomainFQDN, err)
 	}
 
 	// 3. 委派已生效后删除子域名的独立 zone（如果存在；不存在不是错误）。
-	if err := h.pdns.DeleteZone(subdomainFQDN); err != nil {
+	if err := pdns.DeleteZone(subdomainFQDN); err != nil {
 		if !strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {
 			fmt.Printf("Warning: Failed to delete zone for %s in PowerDNS: %v\n", subdomainFQDN, err)
 		}

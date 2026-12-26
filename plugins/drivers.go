@@ -208,7 +208,7 @@ func Register(db *gorm.DB, cfg *config.Config, rd *models.RootDomain, userID uin
 	if err != nil {
 		return err
 	}
-	return upstreamError(d.register(db.Statement.Context, userID, label, rd.Domain, cfg.DNS.DefaultNameservers()))
+	return upstreamError(d.register(db.Statement.Context, userID, label, rd.Domain, DefaultNS(cfg, rd)))
 }
 
 func UpdateNameservers(db *gorm.DB, cfg *config.Config, domain *models.Domain, ns []string) error {
@@ -224,5 +224,5 @@ func Delete(db *gorm.DB, cfg *config.Config, domain *models.Domain, scanner bool
 	if err != nil {
 		return err
 	}
-	return upstreamError(d.remove(db.Statement.Context, domain, cfg.DNS.DefaultNameservers(), scanner))
+	return upstreamError(d.remove(db.Statement.Context, domain, DefaultNS(cfg, domain.RootDomain), scanner))
 }

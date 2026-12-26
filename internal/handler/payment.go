@@ -978,52 +978,7 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 // updateDomainNSRecordsInPowerDNS 更新域名在 PowerDNS root zone 中的 NS 记录
 // 默认和自定义 nameservers 都必须同步到 root domain 的 NS 委派。
 func (h *PaymentHandler) updateDomainNSRecordsInPowerDNS(domain *models.Domain, nameservers []string, isDefault bool) {
-	if domain.RootDomain == nil {
-		fmt.Printf("Warning: Cannot update NS records for domain %s: root domain not loaded\n", domain.FullDomain)
-		return
-	}
-
-	rootDomain := domain.RootDomain.Domain
-	subdomainFQDN := domain.FullDomain
-
-	// 默认 NS 使用独立 child zone；PowerDNS 不会自动创建父区委派。
-	if isDefault {
-		defaultNS := ensureCanonicalNS(h.cfg.DNS.DefaultNameservers())
-		if plugins.External(domain.RootDomain) {
-			if err := h.pdns.EnsureZone(subdomainFQDN, defaultNS); err != nil {
-				fmt.Printf("Warning: Failed to create zone for %s in PowerDNS: %v\n", subdomainFQDN, err)
-				markDomainDNSSyncFailed(h.db, domain.ID, err)
-				return
-			}
-			refreshDomainDNSSyncStatus(h.db, domain.ID)
-			return
-		}
-		if err := h.pdns.EnsureDelegatedZone(subdomainFQDN, rootDomain, defaultNS); err != nil {
-			fmt.Printf("Warning: Failed to create delegated zone for %s in PowerDNS: %v\n", subdomainFQDN, err)
-			markDomainDNSSyncFailed(h.db, domain.ID, err)
-			return
-		}
-		fmt.Printf("Ensured delegated zone for %s with default nameservers: %v\n", subdomainFQDN, defaultNS)
-		refreshDomainDNSSyncStatus(h.db, domain.ID)
-		return
-	}
-
-	// 自定义 NS 不应继续保留本地 child zone 的 DS 或区域数据。
-	if err := h.pdns.UnpublishDSFromParentZone(subdomainFQDN, rootDomain); err != nil {
-		fmt.Printf("Warning: Failed to remove old DS records for %s: %v\n", subdomainFQDN, err)
-		return
-	}
-	if err := h.pdns.DeleteZone(subdomainFQDN); err != nil &&
-		!strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {
-		fmt.Printf("Warning: Failed to delete local zone for %s: %v\n", subdomainFQDN, err)
-		return
-	}
-
-	if err := h.pdns.SetDelegation(rootDomain, subdomainFQDN, ensureCanonicalNS(nameservers)); err != nil {
-		fmt.Printf("Warning: Failed to set NS records for %s in PowerDNS: %v\n", subdomainFQDN, err)
-		markDomainDNSSyncFailed(h.db, domain.ID, err)
-	} else {
-		fmt.Printf("Updated NS records for %s with custom nameservers: %v\n", subdomainFQDN, nameservers)
-		refreshDomainDNSSyncStatus(h.db, domain.ID)
-	}
+	// Orders and free registrations must use exactly the same provider routing.
+	dh := DomainHandler{db: h.db, cfg: h.cfg, pdns: h.pdns}
+	dh.updateDomainNSRecordsInPowerDNS(domain, nameservers, isDefault)
 }

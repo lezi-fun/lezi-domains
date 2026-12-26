@@ -18,6 +18,7 @@ const workspace: Item[] = [
   ['/orders', '订单', 'Orders', Receipt],
   ['/coupons', '优惠券', 'Coupons', Ticket],
   ['/invitations', '邀请', 'Invitations', Gift],
+  ['/plugins', '我的插件', 'My plugins', Puzzle],
   ['/profile', '个人资料', 'Profile', User],
 ]
 const admin: Item[] = [
@@ -33,7 +34,7 @@ const admin: Item[] = [
   ['/admin/abuse-reports', '滥用举报', 'Abuse reports', Flag],
   ['/admin/sponsors', '赞助者', 'Sponsors', HeartHandshake],
   ['/admin/partner-applications', '合作申请', 'Applications', Handshake],
-  ['/admin/plugins', '域名插件', 'Domain plugins', Puzzle],
+  ['/admin/plugins', '插件中心', 'Plugins', Puzzle],
   ['/admin/partner-api', '合作方 API', 'Partner API', KeyRound],
   ['/admin/scan-status', '扫描状态', 'Scans', Activity],
   ['/admin/cyberpanel', '托管面板', 'CyberPanel', Server],

@@ -1,10 +1,64 @@
-# 域名插件开发指南
+# 插件开发与接入指南
 
-乐子Domain 用插件对接外部域名注册服务。管理员可以在 **管理后台 → 域名插件**（`/admin/plugins`）安装、配置和暂停插件。每个插件有独立的 ID、接口地址、密钥和后缀范围。上游处理注册和 NS 委派，本站在 PowerDNS 托管使用默认 NS 的子区。
+管理员在 **管理后台 → 插件中心**（`/admin/plugins`）下载示例、安装 JSON 清单、填写服务参数，并独立控制「站点接入」和「允许用户自行配置」。普通用户在 **工作区 → 我的插件**（`/plugins`）管理自己的连接。上传的清单只选择已编译的驱动，不能运行脚本、指定网络请求或携带密钥。
+
+| 示例清单 | `driver` | 站点用途 | 用户能单独配置的内容 |
+| --- | --- | --- | --- |
+| [zerexa.json](../plugins/zerexa.json) | `zerexa-v1` | 域名注册、委派与释放 | 仅管理员 |
+| [noxc.json](../plugins/noxc.json) | `noxc-v2` | 注册、积分与审核 | 仅管理员 |
+| [oauth.json](../plugins/examples/oauth.json) | `oauth2-userinfo-v1` | OAuth 登录入口 | 仅管理员 |
+| [powerdns.json](../plugins/examples/powerdns.json) | `powerdns-v1` | 按根域名选择权威服务器 | 仅管理员 |
+| [cloudflare.json](../plugins/examples/cloudflare.json) | `cloudflare-v4` | 在 Cloudflare 父区管理 NS 委派 | API Token，读取本人域名的 NS |
+| [dnspod.json](../plugins/examples/dnspod.json) | `dnspod-v3` | 在腾讯云 DNSPod 父区管理 NS 委派 | SecretId、SecretKey，读取本人域名的 NS |
+| [nameservers.json](../plugins/examples/nameservers.json) | `nameservers-v1` | 共享可选的 NS 预设 | 私有 NS 预设，无需密钥 |
+
+Zerexa 和 Noxc 随程序内置。其余五个示例需要手动安装，初始状态均为关闭。每个 ID 对应一个实例。要同时接入两套同协议的账号或多组预设，可以修改清单的 ID、名称和简介后分别安装。
 
 如需让其他站点调用本站，请看[合作方 API](partner-api.md)。两类接入使用独立的开关和密钥。
 
-## 先跑通一个示例
+## 开放个人接入
+
+1. 管理员在插件中心下载 Cloudflare、DNSPod 或 NS 预设示例，点「上传插件」安装。若只供用户使用，关闭弹出的站点配置窗口，点卡片上的「允许用户自行配置」。站点开关可保持关闭，无需提供站点账号。
+2. 用户进入「我的插件」，选择「配置插件」。云服务凭据只需要读取区域信息的权限。自定义预设每行填一个不同的 NS 主机名，共 2 至 8 个，系统会统一小写并去掉尾点。保存连接不会更改任何域名。
+3. 使用云服务时，请先在服务商处接入完整域名（如 `demo.site.example`），确认套餐支持托管这个子域，并准备好 A、AAAA、MX 等解析记录。仅接入 `site.example` 不会自动匹配子域。
+4. 点「应用到域名」并选择自己名下的活跃域名，或在「域名管理 → 自定义 NS → 使用插件设置 NS」选择个人连接或站点预设。确认预览的目标和 NS 后再提交。服务器会重新读取并比对 NS，结果变化时返回 409，重新选择后再确认。
+
+**变更影响**　外部 NS 生效后，系统会移除本站托管的子区。原解析记录不会被自动复制到新服务商。删除个人连接、暂停个人权限或修改预设不会改变已提交的委派。如需恢复，在域名管理切回默认 NS 并检查解析记录。个人凭据从不用于站点父区写入。
+
+## 接入 OAuth 登录
+
+安装登录示例，在服务商登记配置窗口中显示的精确回调地址，如 `https://site.example/api/auth/plugins/team-login/callback`。部署时把 `FRONTEND_URL` 设为对外 HTTPS 地址，并确保网关转发 `/api/auth/plugins/` 下的请求。把下表中的参数填入站点配置，再开启「站点接入」。
+
+| 配置字段 | 要求 |
+| --- | --- |
+| `client_id`、`client_secret` | 服务商分配的应用凭据，密钥仅写入后端 |
+| `authorize_url`、`token_url`、`userinfo_url` | 完整公网 HTTPS URL，含路径，不带端口、查询、片段或登录信息 |
+| `client_auth` | `basic`（默认）或 `post` |
+| `scopes` | 空格分隔，默认 `openid profile email` |
+
+登录页从公开配置读取入口。用户点击后访问 `GET /api/auth/plugins/{id}`。驱动使用授权码和 PKCE S256，请求与回调绑定同一个浏览器、插件 ID 和配置版本，初始校验 Cookie 有效期 10 分钟。回调通过 Bearer 令牌请求 UserInfo，必须返回字符串 `sub`、有效的 `email` 和布尔值 `email_verified: true`，可选 `preferred_username`。只提供 ID Token、数字 ID 或未验证邮箱的服务需要单独适配。
+
+账号按插件 ID 和 `sub` 识别。新用户获得普通权限，遇到已有同名邮箱会提示使用原登录方式。只接入信任的身份提供方，暂停前为用户保留登录渠道。已有账号绑定时只能轮换密钥，不能更换端点、客户端或卸载。
+
+## 配置权威服务器和云端父区
+
+新增根域名时，注册服务、父区 NS 委派和权威 DNS 托管各自独立。默认沿用站点 PowerDNS。使用插件时保持「使用默认 NS」开启。根域名创建后不能在编辑表单切换插件，避免把已有域名误派到另一组服务器。
+
+| 驱动 | 配置 API 字段 | 权限与办理方式 |
+| --- | --- | --- |
+| `powerdns-v1` | `base_url`、`server_id`（默认 `localhost`）、`api_key`、`nameservers` | 公网 HTTPS 源地址，API 需支持区域、记录和所用的 DNSSEC 操作。填写 2 至 8 个权威主机名，创建根域名时保存快照 |
+| `cloudflare-v4` | `api_key` 填 API Token | 个人连接需要 Zone Read，站点连接另需对应区域的 DNS Read / Edit |
+| `dnspod-v3` | `secret_id` 填 SecretId，`api_key` 填 SecretKey | 个人连接需要 `DescribeDomain`，站点另需 `DescribeRecordList`、`CreateRecord` 和 `DeleteRecord` |
+| `nameservers-v1` | `nameservers` | JSON 字符串数组，例如 `["ns1.example.org","ns2.example.org"]` |
+
+例如，先在 Cloudflare 接入 `site.example`，给站点配置只覆盖该区域的 Token。创建根域名时选本地注册、Cloudflare 父区和 Edge DNS 权威托管。分配 `demo.site.example` 时，系统先在 Edge DNS 创建子区，再在 Cloudflare 父区写入指向 Edge DNS 的 NS。切换到用户自己的 DNSPod 时，个人连接只读取分配的 NS，父区仍用站点的 Cloudflare 凭据更新。
+
+- 云端父区只适用于本地注册的根域名。Zerexa 和 Noxc 已负责上游委派，可另外选择子区 PowerDNS。
+- 云驱动只处理匹配子域、带 `lezi-domains:delegation` 标记的 NS。发现未标记的 NS 会停止，请人工核对。Cloudflare 使用批处理，DNSPod 先增加再删除，部分失败后核对实际记录并重试。
+- 云端父区不代理任意 A、AAAA、TXT 或 DS 操作。使用默认 NS 时，普通记录由所选 PowerDNS 托管。使用外部 NS 时，到托管服务商维护解析和 DNSSEC，并检查父区旧 DS 是否需要移除。
+- 保存配置只检查格式和密钥存储。启用前应使用测试域名完成创建、查询、更改、停用、恢复和删除验证。不要把真实凭据写入清单、测试或日志。
+
+## 域名注册示例
 
 1. 在插件页选择 Zerexa Domain 或 Noxc 卡片上的「下载示例」。仓库里的 [zerexa.json](../plugins/zerexa.json) 和 [noxc.json](../plugins/noxc.json) 就是两张卡片实际使用的文件。
 2. 复制一份，把 `id` 改成新的小写标识，更新名称、简介和上游授权给你的后缀。不要在文件里放地址、密钥或脚本。原样上传内置示例会收到 ID 冲突提示。
@@ -28,21 +82,21 @@
 
 ## 清单格式
 
-每次只上传一个文件，大小上限 16 KiB。下列字段全部必填。字段名区分大小写，重复字段、未知字段、嵌入凭据的附加字段和多余的 JSON 对象都会被拒绝。
+每次只上传一个文件，大小上限 16 KiB。除注册插件专用的 `suffixes` 外，下列字段均必填。字段名区分大小写，重复字段、未知字段、嵌入凭据的附加字段和多余的 JSON 对象都会被拒绝。
 
 | 字段 | 规则 |
 | --- | --- |
 | `schema_version` | 整数 `1` |
-| `id` | 1 至 20 位，小写字母开头，其余可用小写字母、数字和短横线。`local` 保留给自有后缀，`zerexa` 和 `noxc` 为内置 ID |
-| `name` | 1 至 48 个字符，展示在插件页和首页后缀选择器 |
+| `id` | 1 至 20 位，小写字母开头，其余可用小写字母、数字和短横线。`local` 保留给自有后缀，`zerexa` 和 `noxc` 为内置 ID。登录插件另保留 `github`、`google`、`nodeloc`、`partner`、`fossbilling`、`email` |
+| `name` | 1 至 48 个字符，用于展示插件名称 |
 | `version` | 三段数字，如 `1.0.0`。每段最多 5 位 |
-| `driver` | `zerexa-v1` 或 `noxc-v2` |
+| `driver` | 选用文首示例表中的协议标识 |
 | `description` | 1 至 200 个字符的纯文本。名称与简介均不允许尖括号和控制字符 |
-| `suffixes` | 1 至 64 个不重复的小写域名，每个最多 100 个字符，不带通配符、前导点或尾点。国际化域名使用 ASCII 形式 |
+| `suffixes` | 注册插件必填，其他类型禁止传入。1 至 64 个不重复的小写域名，每个最多 100 个字符，不带通配符、前导点或尾点。国际化域名使用 ASCII 形式 |
 
 `suffixes` 约束新建的绑定。已经接入的根域名继续按 `root_domains.provider` 路由，升级不会重写其 ID、价格、启用状态或历史订单。不能通过上传同名文件覆盖已有插件，也不能从编辑表单把现有后缀改派给另一家服务商。
 
-## 协议和配置
+## 注册协议与配置
 
 | 协议 | 后台字段 | 运行行为 |
 | --- | --- | --- |
@@ -56,17 +110,18 @@ Noxc 使用开放接口密钥时，用户主动删除可尝试释放名称。合
 ## 部署与密钥
 
 1. 备份数据库。在仓库根目录的 `.env` 中设置 `PLUGIN_ENCRYPTION_KEY`。建议用 `openssl rand -hex 32` 生成随机值，单独备份，并给所有 API 实例设置相同的值。配置或更改服务器密钥后重新创建 API 容器。
-2. 使用 Compose 时执行 `docker compose up -d --build app frontend`。`app` 依赖 `migrate`，会先执行 [000041](../migrations/000041_domain_plugins.up.sql)。自行部署时先应用迁移，再更新 API 和前端。
+2. 使用 Compose 时执行 `docker compose up -d --build app frontend`。`app` 依赖 `migrate`，会按顺序执行到 [000042](../migrations/000042_plugin_providers.up.sql)。原有根域名的新绑定字段默认为空，继续使用原来的服务器。自行部署时先应用迁移，再更新 API 和前端。
 3. 检查插件卡片显示的配置来源。内置 Zerexa 读取 `ZEREXA_API_BASE`、`ZEREXA_PARTNER_ID`、`ZEREXA_PARTNER_KEY`。内置 Noxc 读取 `NOXC_API_BASE`、`NOXC_PARTNER_KEY`。已使用这些变量的站点可继续使用，无需重新输入密钥。上传的插件不会继承内置凭据。
 
 后台配置优先于环境变量。`domain_plugins` 存储清单、状态、地址、合作方 ID 和经 AES-GCM 加密的密钥。后台列表与下载清单都不返回 API 密钥。服务器加密密钥不足 32 个字符时无法保存新凭据。密钥解密失败时对应插件停止接受新注册，界面提示恢复原加密密钥或重新录入凭据。
 
-同地址、同合作方 ID 保存时，空密钥代表保留原值。变更任一项时必须重填密钥。内置插件支持「恢复环境变量配置」。有后缀关联时请先确认服务器已有可用凭据，防止影响存量域名。
+个人凭据独立存放在 `user_plugin_configs`，按用户和插件 ID 隔离。个人列表不会返回站点配置，站点列表也不返回个人配置。空密钥只在现有连接参数未改变时保留原值。请勿直接覆盖服务器加密密钥，否则原有站点和个人凭据都将无法解密。内置插件支持「恢复环境变量配置」。有后缀关联时请先确认服务器已有可用凭据，防止影响存量域名。
 
 ## 暂停、卸载和回退
 
-- 暂停会隐藏公开后缀并阻止搜索、新下单、发起新支付和直接分配。已付款回调、已有域名的改 NS、暂停解析、恢复和删除仍会使用原插件。请保留相应凭据。
-- 未启用且没有关联根域名的上传插件可以卸载。卸载会一并删除配置。内置插件只能暂停。不要为卸载插件而删除仍在使用的后缀。
+- 暂停注册插件会隐藏公开后缀并阻止搜索、新下单、发起新支付和直接分配。已付款回调、已有域名的改 NS、暂停解析、恢复和删除仍会使用原插件。请保留相应凭据。
+- 暂停权威服务器或父区插件只阻止新增根域名绑定，存量服务仍需凭据。暂停个人接入后，用户可以删除自己的配置，但不能新增、编辑或应用。
+- 关闭站点和个人接入，且没有关联根域名或登录账号后，可以卸载上传的插件。卸载会一并删除所有用户在该插件下保存的配置和密钥。内置插件只能暂停。不要为卸载插件而删除仍在使用的后缀。
 - 回退旧二进制前，先确认所有外部后缀都能被旧版本识别。迁移回退遇到自定义插件、后台密钥或已暂停的内置开关会停止，避免静默丢失配置。
 
 ## 管理 API
@@ -75,20 +130,47 @@ Noxc 使用开放接口密钥时，用户主动删除可尝试释放名称。合
 
 | 方法与路径 | 请求和响应 |
 | --- | --- |
-| `GET /api/admin/plugins` | 返回 `plugins` 和 `can_encrypt`。每项含 `manifest`、`builtin`、`configured`、`enabled`、`source`、`roots`、`base_url` 及适用的 `partner_id` |
+| `GET /api/admin/plugins` | 返回 `plugins`、`examples`、`callback_base` 和 `can_encrypt`。每项含 `kind`、`user_enabled`、 `manifest`、`builtin`、`configured`、`enabled`、`source`、`roots`、`base_url` 及适用的 `partner_id` |
 | `POST /api/admin/plugins` | `multipart/form-data`，文件字段 `file`。成功返回 201 和 `id`。重复 ID 返回 409 |
-| `PUT /api/admin/plugins/{id}/config` | JSON 字段 `base_url`、`api_key`，Zerexa 另传 `partner_id` |
+| `PUT /api/admin/plugins/{id}/config` | 按前述驱动传入配置。注册插件用 `base_url`、`api_key`，Zerexa 另传 `partner_id` |
 | `DELETE /api/admin/plugins/{id}/config` | 内置插件恢复服务器配置 |
 | `PUT /api/admin/plugins/{id}/enabled` | JSON 请求体 `{"enabled":true}` 或 `{"enabled":false}` |
+| `PUT /api/admin/plugins/{id}/users` | 仅云端父区和 NS 预设支持。传入 `{"enabled":true}` 开放个人使用，传入 `false` 关闭 |
 | `DELETE /api/admin/plugins/{id}` | 卸载未使用的自定义插件 |
 
-修改成功返回 204。新建根域名沿用 `POST /api/admin/root-domains`，传入 `provider` 为插件 ID、`domain` 为声明的后缀、`use_default_nameservers` 为 `true`。插件只管理上游委派，不在本地创建或修复上游父区。
+修改成功返回 204。新建根域名沿用 `POST /api/admin/root-domains`。例如下列请求把云端父区和权威服务组合到同一个根域名上。若注册服务为外部插件，将 `provider` 设为注册插件 ID，`domain` 设为该清单声明的后缀，并省略 `parent_plugin_id`。
+
+```json
+{
+  "domain": "site.example",
+  "provider": "local",
+  "dns_plugin_id": "edge-dns",
+  "parent_plugin_id": "cloudflare",
+  "use_default_nameservers": true,
+  "is_active": true,
+  "is_free": true
+}
+```
+
+## 个人 API
+
+以下接口使用当前用户的 Bearer 登录令牌。服务端从会话确定用户 ID。
+
+| 方法与路径 | 请求和响应 |
+| --- | --- |
+| `GET /api/user/plugins` | 可用插件、自己保存的非密钥参数、配置状态和 `can_encrypt` |
+| `PUT /api/user/plugins/{id}/config` | 按上表提交云服务凭据或 NS 预设，成功返回 204 |
+| `DELETE /api/user/plugins/{id}/config` | 仅删除当前用户的该项配置，成功返回 204 |
+| `GET /api/user/plugins/{id}/domains/{domainID}/nameservers` | 返回本人活跃域名的 `domain` 和 `nameservers`，不修改委派 |
+| `PUT /api/domains/{domainID}/nameservers` | 确认后传入 `user_plugin_id` 与完整的 `nameservers` 数组。使用站点预设时改传 `plugin_id`。恢复默认时仅传 `{"use_default_nameservers":true}` |
+
+`GET /api/public/site-config` 的 `login_plugins` 只包含登录插件的 ID 和名称，`nameserver_plugins` 包含站点预设的 ID、名称和 NS。个人连接不会出现在公开接口里。
 
 ## 如何支持新的 API 协议
 
 上传的 JSON 选择内置驱动。兼容现有协议的服务商无需重新编译。全新协议需要在代码中添加驱动，再构建部署。
 
 1. 在 [pkg](../pkg) 实现服务商客户端，明确超时、错误映射、注册幂等和域名释放语义。参考 [Zerexa 客户端](../pkg/zerexa/client.go) 和 [Noxc 客户端](../pkg/noxc/client.go)。
-2. 在 [drivers.go](../plugins/drivers.go) 实现 `driver` 的 `check`、`register`、`updateNS`、`remove`，接入 `Plugin.driver` 的分派和网络限制。异步审核需保留可重试与拒绝的区别。
-3. 在 [manifest.go](../plugins/manifest.go) 声明协议名，更新 [registry.go](../plugins/registry.go) 的配置校验和[配置表单](../web/features/views/AdminPlugins.jsx)。新增敏感字段时同步调整加密存储和脱敏测试。新增内置插件还要嵌入示例清单并通过新迁移添加默认行。
-4. 参考[驱动测试](../plugins/drivers_test.go)和[管理 API 测试](../internal/handler/plugins_test.go)，使用本地模拟上游覆盖冲突、缺失凭据、暂停、支付重试、改 NS 和删除。提交前运行 `make check` 和 `make web-build`。
+2. 新登录协议参考 [services.go](../plugins/services.go)，云服务参考 [delegation.go](../plugins/delegation.go)。个人接入还需在 [personal.go](../plugins/personal.go) 明确允许的类型、权限和个人凭据用途。注册协议在 [drivers.go](../plugins/drivers.go) 实现 `driver` 的 `check`、`register`、`updateNS`、`remove`，接入 `Plugin.driver` 的分派和网络限制。异步审核需保留可重试与拒绝的区别。
+3. 在 [manifest.go](../plugins/manifest.go) 声明协议名，更新 [options.go](../plugins/options.go) 的配置校验和[配置表单](../web/features/views/PluginFields.jsx)。新增敏感字段时同步调整加密存储和脱敏测试。新增内置插件还要嵌入示例清单并通过新迁移添加默认行。
+4. 参考[服务商测试](../plugins/providers_test.go)和[账号隔离测试](../internal/handler/plugin_providers_test.go)，使用本地模拟上游覆盖冲突、缺失凭据、暂停、支付重试、改 NS 和删除。提交前运行 `make check` 和 `make web-build`。本地启动生产构建后，可在已安装 Playwright 的环境运行 `node web/scripts/smoke-plugins.cjs` 验证桌面和手机流程，测试会拦截所有 API 请求。

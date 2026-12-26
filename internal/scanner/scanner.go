@@ -226,11 +226,15 @@ func (s *Scanner) deleteAbuseRecordsForDomain(domain *models.Domain, final bool)
 		domain.RootDomain = &rd
 	}
 
-	if plugins.External(domain.RootDomain) && !final {
+	pdns, resolveErr := plugins.DNSForRoot(s.db, s.cfg, domain.RootDomain, s.pdns)
+	if resolveErr != nil {
+		return resolveErr
+	}
+	if plugins.RemoteParent(domain.RootDomain) && !final {
 		if err := s.db.Where("domain_id = ?", domain.ID).Delete(&models.DNSRecord{}).Error; err != nil {
 			return fmt.Errorf("failed to delete DNS records from database: %w", err)
 		}
-		return plugins.SetSuspended(s.db, s.cfg, s.pdns, domain, true)
+		return plugins.SetSuspended(s.db, s.cfg, pdns, domain, true)
 	}
 
 	subdomainFQDN := domain.FullDomain
@@ -252,19 +256,23 @@ func (s *Scanner) deleteAbuseRecordsForDomain(domain *models.Domain, final bool)
 	// Always remove DS and NS from the signed parent. A child zone is not a
 	// replacement for an explicit parent delegation.
 	// 合作方后缀：调上游 delete 释放名字（父区不在我们手里）。
-	if plugins.External(domain.RootDomain) {
+	if plugins.CloudParent(domain.RootDomain) {
+		if err := plugins.SetCloudNS(s.db, s.cfg, domain, nil); err != nil {
+			return err
+		}
+	} else if plugins.External(domain.RootDomain) {
 		if err := plugins.Delete(s.db, s.cfg, domain, true); err != nil {
 			return err
 		}
 	} else {
-		if err := s.pdns.RemoveDelegation(rootDomain, subdomainFQDN); err != nil {
+		if err := pdns.RemoveDelegation(rootDomain, subdomainFQDN); err != nil {
 			return fmt.Errorf("failed to remove delegation for abused domain: %w", err)
 		}
 	}
 
 	// 清理 PowerDNS 中的 child zone（合作域名 suspend 时可能建过 zone，一并删）
 	if domain.UseDefaultNameservers || plugins.External(domain.RootDomain) {
-		if err := s.pdns.DeleteZone(subdomainFQDN); err != nil {
+		if err := pdns.DeleteZone(subdomainFQDN); err != nil {
 			if !strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {
 				fmt.Printf("[WARNING] Failed to delete zone for abused domain %s: %v\n", subdomainFQDN, err)
 			}
@@ -1537,8 +1545,13 @@ func (s *Scanner) setResolutionSuspended(domain *models.Domain, suspended bool) 
 		fmt.Printf("[WARNING] Cannot update resolution for %s: root domain not loaded\n", domain.FullDomain)
 		return
 	}
-	if plugins.External(domain.RootDomain) {
-		if err := plugins.SetSuspended(s.db, s.cfg, s.pdns, domain, suspended); err != nil {
+	pdns, resolveErr := plugins.DNSForRoot(s.db, s.cfg, domain.RootDomain, s.pdns)
+	if resolveErr != nil {
+		fmt.Printf("[ERROR] DNS plugin unavailable for %s\n", domain.FullDomain)
+		return
+	}
+	if plugins.RemoteParent(domain.RootDomain) {
+		if err := plugins.SetSuspended(s.db, s.cfg, pdns, domain, suspended); err != nil {
 			fmt.Printf("[ERROR] Failed to %s partner resolution for %s: %v\n",
 				map[bool]string{true: "suspend", false: "restore"}[suspended], domain.FullDomain, err)
 			return
@@ -1546,7 +1559,7 @@ func (s *Scanner) setResolutionSuspended(domain *models.Domain, suspended bool) 
 		fmt.Printf("[INFO] Partner resolution %s for %s\n", map[bool]string{true: "suspended", false: "restored"}[suspended], domain.FullDomain)
 		return
 	}
-	if err := s.pdns.SetDomainSuspended(domain.RootDomain.Domain, domain.FullDomain, suspended); err != nil {
+	if err := pdns.SetDomainSuspended(domain.RootDomain.Domain, domain.FullDomain, suspended); err != nil {
 		fmt.Printf("[ERROR] Failed to %s resolution for %s: %v\n",
 			map[bool]string{true: "suspend", false: "restore"}[suspended], domain.FullDomain, err)
 		return

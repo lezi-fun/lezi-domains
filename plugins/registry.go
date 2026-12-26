@@ -24,6 +24,8 @@ import (
 type Record struct {
 	ID           string `gorm:"primaryKey"`
 	Manifest     string
+	Options      string
+	UserEnabled  bool
 	Enabled      bool
 	BaseURL      string
 	PartnerID    string
@@ -34,6 +36,11 @@ type Record struct {
 func (Record) TableName() string { return "domain_plugins" }
 
 type Plugin struct {
+	Kind string `json:"kind"`
+	Options
+	UserEnabled bool  `json:"user_enabled"`
+	Revision    int64 `json:"-"`
+
 	Manifest   Manifest `json:"manifest"`
 	Builtin    bool     `json:"builtin"`
 	Enabled    bool     `json:"enabled"`
@@ -46,6 +53,9 @@ type Plugin struct {
 }
 
 type Settings struct {
+	Options
+	ClientSecret string `json:"client_secret"`
+
 	BaseURL   string `json:"base_url"`
 	PartnerID string `json:"partner_id"`
 	APIKey    string `json:"api_key"`
@@ -60,7 +70,7 @@ var (
 	ErrEncryption = errors.New("请先在服务端设置 PLUGIN_ENCRYPTION_KEY")
 	ErrEndpoint   = errors.New("请输入公网 HTTPS 站点地址，不含路径、端口、查询参数或登录信息")
 	ErrPartnerID  = errors.New("请检查合作方 ID")
-	ErrKey        = errors.New("新配置或更改接口地址、合作方 ID 时必须重新输入有效密钥")
+	ErrKey        = errors.New("首次配置或更改服务参数时必须重新输入有效密钥")
 	ErrRestore    = errors.New("仅支持将内置插件还原为环境变量配置，关联根域名时请先配置环境变量")
 	ErrSuffix     = errors.New("插件未启用，或当前后缀不在插件声明范围内")
 	partnerID     = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
@@ -88,7 +98,24 @@ func (r Record) resolve(cfg *config.Config) (Plugin, error) {
 			return Plugin{}, errors.New("invalid stored manifest")
 		}
 	}
-	p := Plugin{Manifest: m, Builtin: builtin, Roots: []string{}, Source: "none"}
+	p := Plugin{UserEnabled: r.UserEnabled, Kind: m.Kind(), Revision: r.UpdatedAt.UnixNano(), Manifest: m, Builtin: builtin, Roots: []string{}, Source: "none"}
+	if r.Options != "" {
+		if err := json.Unmarshal([]byte(r.Options), &p.Options); err != nil {
+			return Plugin{}, ErrSettings
+		}
+		check := Settings{Options: p.Options, BaseURL: r.BaseURL}
+		if normalized, err := check.validate(p.Manifest); err != nil || normalized != r.Options || check.BaseURL != r.BaseURL {
+			return Plugin{}, ErrSettings
+		}
+		if p.Kind == Nameservers {
+			p.Source = "database"
+			p.Configured = true
+			p.Enabled = r.Enabled
+			return p, nil
+		}
+	} else if p.Kind != Registrar {
+		return p, nil
+	}
 	if r.EncryptedKey != "" {
 		p.BaseURL = r.BaseURL
 		p.PartnerID = r.PartnerID
@@ -120,7 +147,11 @@ func (r Record) resolve(cfg *config.Config) (Plugin, error) {
 }
 
 func (r Record) scope() string {
-	return strings.Join([]string{r.ID, r.BaseURL, r.PartnerID, ""}, "\n")
+	prefix := strings.Join([]string{r.ID, r.BaseURL, r.PartnerID, ""}, "\n")
+	if r.Options != "" {
+		prefix += r.Manifest + "\n" + r.Options + "\n"
+	}
+	return prefix
 }
 
 func All(db *gorm.DB, cfg *config.Config) ([]Plugin, error) {
@@ -197,36 +228,53 @@ func SetEnabled(db *gorm.DB, cfg *config.Config, id string, enabled bool) error 
 }
 
 func Configure(db *gorm.DB, cfg *config.Config, id string, s Settings) error {
-	if !CanEncrypt(cfg) {
-		return ErrEncryption
-	}
-	base, err := endpoint(s.BaseURL)
-	if err != nil {
-		return err
-	}
 	return edit(db, id, func(tx *gorm.DB, r *Record) error {
 		current, err := r.resolve(cfg)
 		if err != nil {
 			return err
 		}
+		opts, err := s.validate(current.Manifest)
+		if err != nil {
+			return err
+		}
+		if current.Kind == Nameservers {
+			r.Options = opts
+			r.Enabled = current.Enabled
+			return tx.Save(r).Error
+		}
+		if !CanEncrypt(cfg) {
+			return ErrEncryption
+		}
+		if current.Kind == DNS || current.Kind == Login || current.Kind == Delegation {
+			if r.Options != "" && (opts != r.Options || s.BaseURL != r.BaseURL) {
+				n, err := bindings(tx, id, current.Kind)
+				if err != nil {
+					return err
+				}
+				if n > 0 {
+					return ErrPinned
+				}
+				r.Enabled = false
+			}
+		}
 		s.PartnerID = strings.TrimSpace(s.PartnerID)
 		if current.Manifest.Driver == ZerexaV1 && !partnerID.MatchString(s.PartnerID) || current.Manifest.Driver == NoxcV2 && s.PartnerID != "" {
 			return ErrPartnerID
 		}
-		if s.APIKey == "" && current.Configured && base == current.BaseURL && s.PartnerID == current.PartnerID {
+		if s.APIKey == "" && current.Configured && s.BaseURL == current.BaseURL && s.PartnerID == current.PartnerID && r.Options == opts {
 			// Keep the existing source, including a key supplied by the environment.
 			return nil
 		}
-		if len(s.APIKey) == 0 || len(s.APIKey) > 4096 || strings.IndexFunc(s.APIKey, func(c rune) bool { return c < 33 || c > 126 }) >= 0 {
+		if !validKey(s.APIKey) {
 			return ErrKey
 		}
-		r.BaseURL, r.PartnerID = base, s.PartnerID
+		r.BaseURL, r.PartnerID, r.Options = s.BaseURL, s.PartnerID, opts
 		r.EncryptedKey, err = crypto.Encrypt(r.scope()+s.APIKey, cfg.PluginEncryptionKey)
 		if err != nil {
 			return err
 		}
 		// First configuration never starts accepting orders implicitly.
-		r.Enabled = current.Enabled
+		r.Enabled = r.Enabled && current.Enabled
 		return tx.Save(r).Error
 	})
 }
@@ -260,13 +308,24 @@ func Uninstall(db *gorm.DB, id string) error {
 		return ErrBuiltin
 	}
 	return edit(db, id, func(tx *gorm.DB, r *Record) error {
-		var n int64
-		if err := tx.Model(&models.RootDomain{}).Where("provider = ?", id).Count(&n).Error; err != nil {
+		manifest, err := Parse([]byte(r.Manifest))
+		if err != nil {
 			return err
 		}
-		if n > 0 || r.Enabled {
+		n, err := bindings(tx, id, manifest.Kind())
+		if err != nil {
+			return err
+		}
+		if n > 0 && manifest.Kind() != Registrar {
+			return ErrPinned
+		}
+		if n > 0 || r.Enabled || r.UserEnabled {
 			return ErrInUse
 		}
 		return tx.Delete(r).Error
 	})
+}
+
+func validKey(key string) bool {
+	return len(key) > 0 && len(key) <= 4096 && strings.IndexFunc(key, func(c rune) bool { return c < 33 || c > 126 }) < 0
 }

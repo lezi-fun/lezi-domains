@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -19,6 +21,17 @@ import (
 type PluginHandler struct {
 	db  *gorm.DB
 	cfg *config.Config
+}
+
+// DNS changes may read the assigned NS, update a remote parent and clean
+// up a local child in one request. Keep the default 10s write timeout for
+// unrelated routes, and allow a bounded window on provider calls only.
+func providerDeadline(c *gin.Context) context.CancelFunc {
+	deadline := time.Now().Add(50 * time.Second)
+	_ = http.NewResponseController(c.Writer).SetWriteDeadline(deadline.Add(5 * time.Second))
+	ctx, cancel := context.WithDeadline(c.Request.Context(), deadline)
+	c.Request = c.Request.WithContext(ctx)
+	return cancel
 }
 
 // RegisterPluginRoutes must only be mounted on the authenticated admin group.
@@ -35,6 +48,19 @@ func RegisterPluginRoutes(admin *gin.RouterGroup, db *gorm.DB, cfg *config.Confi
 	g.PUT("/:id/config", h.configure)
 	g.DELETE("/:id/config", h.restore)
 	g.PUT("/:id/enabled", h.toggle)
+	g.PUT("/:id/users", func(c *gin.Context) {
+		var request struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if !pluginBody(c, &request) {
+			return
+		}
+		if request.Enabled == nil {
+			pluginResult(c, plugins.ErrSettings)
+			return
+		}
+		pluginResult(c, plugins.AllowUsers(db.WithContext(c.Request.Context()), cfg, c.Param("id"), *request.Enabled))
+	})
 	g.DELETE("/:id", h.uninstall)
 }
 
@@ -44,9 +70,13 @@ func pluginResult(c *gin.Context, err error) {
 		c.Status(http.StatusNoContent)
 	case plugins.ErrMissing:
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-	case plugins.ErrInUse, plugins.ErrDuplicate, plugins.ErrBuiltin, plugins.ErrRestore:
+	case plugins.ErrPinned, plugins.ErrInUse, plugins.ErrDuplicate, plugins.ErrBuiltin, plugins.ErrRestore:
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-	case plugins.ErrDisabled, plugins.ErrEncryption, plugins.ErrKey, plugins.ErrEndpoint, plugins.ErrPartnerID, plugins.ErrSuffix:
+	case plugins.ErrDNSUnavailable:
+		c.JSON(http.StatusBadGateway, gin.H{"error": "无法连接 DNS 服务，请核对插件设置和区域权限"})
+	case plugins.ErrDisabled:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请先完成插件配置并检查密钥"})
+	case plugins.ErrSettings, plugins.ErrNS, plugins.ErrEncryption, plugins.ErrKey, plugins.ErrEndpoint, plugins.ErrPartnerID, plugins.ErrSuffix:
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 	default:
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "插件操作失败，请检查数据库迁移和服务配置"})
@@ -61,12 +91,18 @@ func (h PluginHandler) list(c *gin.Context) {
 		return
 	}
 	var roots []models.RootDomain
-	if err := db.Select("provider", "domain").Where("provider <> ?", "local").Order("domain").Find(&roots).Error; err != nil {
+	if err := db.Select("provider", "dns_plugin_id", "parent_plugin_id", "domain").Where("provider <> ? OR dns_plugin_id <> ? OR parent_plugin_id <> ?", "local", "", "").Order("domain").Find(&roots).Error; err != nil {
 		pluginResult(c, err)
 		return
 	}
 	byID := map[string][]string{}
 	for _, rd := range roots {
+		if rd.ParentPluginID != "" {
+			byID[rd.ParentPluginID] = append(byID[rd.ParentPluginID], rd.Domain)
+		}
+		if rd.DNSPluginID != "" {
+			byID[rd.DNSPluginID] = append(byID[rd.DNSPluginID], rd.Domain)
+		}
 		byID[rd.Provider] = append(byID[rd.Provider], rd.Domain)
 	}
 	for i := range list {
@@ -77,7 +113,7 @@ func (h PluginHandler) list(c *gin.Context) {
 		}
 		p.Roots = append(p.Roots, byID[p.Manifest.ID]...)
 	}
-	c.JSON(http.StatusOK, gin.H{"plugins": list, "can_encrypt": plugins.CanEncrypt(h.cfg)})
+	c.JSON(http.StatusOK, gin.H{"plugins": list, "examples": plugins.Examples(), "callback_base": strings.TrimRight(h.cfg.FrontendURL, "/") + "/api/auth/plugins/", "can_encrypt": plugins.CanEncrypt(h.cfg)})
 }
 
 func (h PluginHandler) upload(c *gin.Context) {
@@ -115,8 +151,7 @@ func (h PluginHandler) upload(c *gin.Context) {
 
 func (h PluginHandler) configure(c *gin.Context) {
 	var s plugins.Settings
-	if c.ShouldBindJSON(&s) != nil {
-		c.JSON(400, gin.H{"error": "请检查配置格式"})
+	if !pluginBody(c, &s) {
 		return
 	}
 	pluginResult(c, plugins.Configure(h.db.WithContext(c.Request.Context()), h.cfg, c.Param("id"), s))
@@ -145,7 +180,7 @@ func allowNewOrder(c *gin.Context, db *gorm.DB, cfg *config.Config, rd *models.R
 	}
 	if plugins.External(rd) {
 		p, err := plugins.Get(db, cfg, rd.Provider)
-		if err != nil || !p.Enabled {
+		if err != nil || p.Kind != plugins.Registrar || !p.Enabled {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": plugins.ErrDisabled.Error()})
 			return false
 		}

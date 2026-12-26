@@ -13,12 +13,12 @@
   --plugin-color: var(--accent);
 }
 .plugin-card[data-driver="noxc-v2"] { --plugin-color: var(--positive); --reflection: #40dbc6; }
-.plugin-card header, .plugin-card footer, .plugin-card [role="switch"],
+.plugin-card > header, .plugin-card > footer, .plugin-card [role="switch"],
 .plugin-meta, .plugin-meta span, .plugin-roots div, .plugin-roots a,
 .plugin-modal header, .plugin-modal footer, .plugin-modal .plugin-summary,
 .plugin-modal .plugin-note, .plugin-notice { display: flex; align-items: center; gap: 9px; }
-.plugin-card header { gap: 13px; }
-.plugin-card h2, .plugin-modal h2 { margin: 0; font-size: 19px; font-weight: 650; color: var(--ink); }
+.plugin-card > header { gap: 13px; }
+.plugin-card > header h2, .plugin-modal h2 { margin: 0; font-size: 19px; font-weight: 650; color: var(--ink); }
 .plugin-logo {
   flex: 0 0 46px; aspect-ratio: 1; display: grid; place-items: center; border-radius: 14px;
   font-size: 25px; line-height: 1; font-weight: 780; color: var(--plugin-color);
@@ -46,11 +46,11 @@
   background: color-mix(in srgb, var(--raised) 72%, transparent); border: 1px solid var(--glass-edge);
 }
 .plugin-roots a { color: var(--accent); gap: 3px; }
-.plugin-card footer { flex-wrap: wrap; margin-top: 5px; gap: 5px; }
-.plugin-card footer .button { padding-inline: 11px; font-size: 14px; }
-.plugin-card footer .button:not(:first-child) { color: var(--muted); }
-.plugin-card footer .button:not(:first-child):hover { color: var(--accent); }
-.plugin-card footer .icon-button { margin-left: auto; color: var(--danger); }
+.plugin-card > footer { flex-wrap: wrap; margin-top: 5px; gap: 5px; }
+.plugin-card > footer > .button { padding-inline: 11px; font-size: 14px; }
+.plugin-card > footer > .button:not(:first-child) { color: var(--muted); }
+.plugin-card > footer > .button:not(:first-child):hover { color: var(--accent); }
+.plugin-card > footer > .icon-button { margin-left: auto; color: var(--danger); }
 .plugin-modal {
   position: fixed; inset: 0; margin: auto; width: min(440px, calc(100% - 32px)); max-height: 90dvh;
   border-radius: 20px; border: 1px solid var(--glass-edge); padding: 0; overflow: auto;
@@ -78,9 +78,9 @@
 .plugin-modal .text-button { font-size: 13px; justify-self: start; }
 @container site (max-width: 500px) {
   .plugin-grid { gap: 14px; }
-  .plugin-card header { gap: 9px; }
+  .plugin-card > header { gap: 9px; }
   .plugin-logo { flex-basis: 38px; font-size: 22px; }
-  .plugin-card h2 { font-size: 17px; }
+  .plugin-card > header h2 { font-size: 17px; }
   .plugin-card [role="switch"] { flex-direction: column-reverse; gap: 3px; font-size: 12px; }
   .plugin-page .view-actions > * { flex: 1 0 auto; padding-inline: 10px; }
 }
@@ -88,4 +88,53 @@
   .plugin-card [role="switch"] i::before { transition: transform .18s ease; }
   .plugin-modal[open] { animation: plugin-open .2s ease-out; }
   @keyframes plugin-open { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+}
+
+.plugin-card[data-kind="oauth"] { --plugin-color: #ad91f8; --reflection: #b196ff; }
+.plugin-card[data-kind="nameservers"], .plugin-card[data-kind="dns"] { --plugin-color: var(--positive); --reflection: #40dbc6; }
+.plugin-card[data-driver="cloudflare-v4"] { --plugin-color: #e69442; --reflection: #ffac54; }
+.plugin-card > header > div, .plugin-modal form > *, .plugin-card > footer > * { min-width: 0; }
+.plugin-card > header [role="switch"] { white-space: nowrap; }
+.plugin-filters, .plugin-personal, .plugin-examples button, .plugin-servers strong {
+  display: flex; align-items: center; gap: 9px;
+}
+.plugin-filters { flex-wrap: wrap; margin: 0; gap: 6px; }
+.plugin-filters button, .plugin-personal {
+  border: 1px solid transparent; color: var(--muted); background: none; border-radius: 10px;
+  padding: 8px 11px; font-size: 14px;
+}
+.plugin-filters button small { margin-left: 7px; font: 12px var(--geist-mono), monospace; }
+.plugin-filters button[aria-pressed="true"], .plugin-filters button:hover, .plugin-personal:hover {
+  background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); border-color: var(--glass-edge);
+}
+.plugin-personal { border-color: var(--glass-edge); min-height: 42px; text-align: start; }
+.plugin-personal strong { margin-left: auto; font-size: 13px; white-space: nowrap; }
+.plugin-personal[aria-pressed="true"] strong { color: var(--positive); }
+.plugin-examples { margin-top: 34px; }
+.plugin-examples h2, .plugin-empty h2 { font-size: 20px; color: var(--ink); }
+.plugin-examples p, .plugin-empty p { margin: 8px 0 16px; font-size: 14px; color: var(--muted); }
+.plugin-examples > div { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr)); }
+.plugin-examples button { padding: 15px; text-align: start; color: var(--accent); }
+.plugin-examples span { color: var(--ink); flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.plugin-examples small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.plugin-empty { padding: 38px 24px; text-align: center; }
+.plugin-empty > svg { color: var(--accent); margin: 0 auto 18px; }
+.plugin-modal form { grid-template-columns: minmax(0, 1fr); }
+.plugin-modal .y-field { display: grid; gap: 6px; }
+.plugin-modal .y-field > [role="combobox"] {
+  background: var(--bg); border: 1px solid var(--line-strong); border-radius: 10px;
+  width: 100%; padding: 11px 12px; font-size: 15px; color: var(--ink);
+}
+.plugin-modal .plugin-servers strong { overflow-wrap: anywhere; }
+.plugin-modal .plugin-servers strong > svg { flex-shrink: 0; }
+.plugin-modal textarea { resize: vertical; min-width: 0; padding: 12px; color: var(--ink); background: var(--bg);
+  border: 1px solid var(--line-strong); border-radius: 10px; font-size: 16px; }
+.plugin-servers { display: grid; gap: 6px; padding: 13px; background: var(--raised); border-radius: 12px; font-size: 14px; }
+.plugin-servers code { font-size: 13px; color: var(--accent); user-select: all; overflow-wrap: anywhere; }
+@container site (max-width: 480px) {
+  .plugin-card > footer { gap: 4px; }
+  .plugin-card > footer > .button { font-size: 13px; padding-inline: 8px; }
+  .plugin-card .plugin-meta, .plugin-card .plugin-personal { flex-wrap: wrap; }
+  .plugin-filters button { padding: 8px; font-size: 13px; }
+  .plugin-modal form { padding: 17px; }
 }

@@ -29,7 +29,7 @@ const config: NextConfig = {
     // Apply to both HTML and App Router requests. Keep fingerprinted assets immutable.
     return [
       {
-        source: '/:section(auth|login|register|forgot-password|reset-password|verify-email|dashboard|domains|pending-domains|checkout|payment|orders|coupons|invitations|profile|admin)/:path*',
+        source: '/:section(auth|login|register|forgot-password|reset-password|verify-email|dashboard|domains|pending-domains|checkout|payment|orders|coupons|invitations|plugins|profile|admin)/:path*',
         headers: noStore,
       },
       { source: '/api/auth/:path*', headers: noStore },

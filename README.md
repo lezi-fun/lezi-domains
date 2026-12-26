@@ -25,7 +25,7 @@
 | --- | --- |
 | [web](web/README.md) | 唯一前端，包含公开页面、用户工作区和管理后台 |
 | [cmd/api](cmd/api) · [internal](internal) | Go 入口、路由、业务逻辑和定时扫描 |
-| [plugins](plugins) | 域名服务插件、协议驱动和[开发指南](docs/plugins.md) |
+| [plugins](plugins) | 登录、注册与 DNS 插件、协议驱动和[开发指南](docs/plugins.md) |
 | [pkg](pkg) | PowerDNS 和上游 API 客户端等公共库 |
 | [migrations](migrations) · [deploy/pdns](deploy/pdns) | 数据库迁移和 DNS 镜像 |
 | [docs](docs/README.md) | 接入协议、部署说明与历史记录 |
@@ -51,11 +51,11 @@ docker compose --profile powerdns up -d --build
 - 更新前先备份两处未跟踪的环境文件。在 `web/` 核对原有配置，仅迁入当前使用的 Next.js 变量，特别是 `FEOK_API_ORIGIN`。本地运行请用 `make web-install web-build` 重建，避免沿用旧依赖。容器部署步骤见下文。
 - 仓库保留历史提交，旧前端可从迁移前的 Git 版本查看。
 
-## 域名插件
+## 插件中心
 
-在「管理后台 → 域名插件」中下载 Zerexa Domain 和 Noxc 示例、上传 JSON 清单、配置凭据和启停新注册。支持的协议、接入流程与管理接口见[插件开发指南](docs/plugins.md)。其他服务调用本站仍用[合作方 API](docs/partner-api.md)。
+在「管理后台 → 插件中心」下载示例、上传 JSON 清单并配置 OAuth、Zerexa、Noxc、PowerDNS、Cloudflare、腾讯云 DNSPod 和 NS 预设。站点可按根域名配置权威服务器和父区 NS 委派。管理员开放个人使用后，用户可以在「我的插件」保存自己的云服务凭据和 NS 预设，预览并确认更换域名服务器。支持的协议、接入流程与管理接口见[插件开发指南](docs/plugins.md)。其他服务调用本站仍用[合作方 API](docs/partner-api.md)。
 
-升级时先备份数据库，执行迁移 `000041`。已有 Compose 部署可运行 `docker compose up -d --build app frontend`，API 启动前会自动执行迁移。原有 `ZEREXA_*`、`NOXC_*` 环境配置继续生效。要从后台保存密钥，请在根目录 `.env` 设置并妥善备份 `PLUGIN_ENCRYPTION_KEY`，可用 `openssl rand -hex 32` 生成。所有 API 实例使用同一值。
+升级时先备份数据库，按顺序执行迁移至 `000042`。已有 Compose 部署可运行 `docker compose up -d --build app frontend`，API 启动前会自动执行迁移。原有 `ZEREXA_*`、`NOXC_*` 环境配置继续生效。要保存站点或个人密钥，请在根目录 `.env` 设置并妥善备份 `PLUGIN_ENCRYPTION_KEY`，可用 `openssl rand -hex 32` 生成。所有 API 实例使用同一值。
 
 ## 管理员分配域名
 

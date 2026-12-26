@@ -27,6 +27,7 @@ import (
 	"opendomain/internal/middleware"
 	"opendomain/internal/models"
 	"opendomain/pkg/timeutil"
+	"opendomain/plugins"
 )
 
 const (
@@ -591,7 +592,7 @@ func (h *PartnerAPIHandler) SetNameservers(c *gin.Context) {
 		partnerFail(c, http.StatusForbidden, "该域名已被停用", gin.H{"domainSuspended": true})
 		return
 	}
-	isDefault := sameNameservers(normalized, h.cfg.DNS.DefaultNameservers())
+	isDefault := sameNameservers(normalized, plugins.DefaultNS(h.cfg, domain.RootDomain))
 	// 先写 PowerDNS（整体替换，失败旧委派不变），成功后再落库。
 	if err := h.domain.applyDomainNameservers(domain, normalized, isDefault); err != nil {
 		markDomainDNSSyncFailed(h.db, domain.ID, err)

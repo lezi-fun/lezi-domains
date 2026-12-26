@@ -4,7 +4,7 @@ import Link from '@/components/route-link'
 import Image from 'next/image'
 import mark from '../public/brand/lezidomain-mark.png'
 import { useRouter } from 'next/navigation'
-import { CircleAlert, Github, Mail, ShieldCheck } from 'lucide-react'
+import { CircleAlert, Github, Mail, ShieldCheck, Fingerprint, Globe2 } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, errorText, localReturnPath } from '@/lib/api'
 import { useUi } from './providers'
@@ -26,7 +26,7 @@ function AccountCard({ title, description, children }: {
   </section>
 }
 
-function OAuthProgress({ opening = false, failed = false }: { opening?: boolean; failed?: boolean }) {
+function OAuthProgress({ opening = '', failed = false }: { opening?: string; failed?: boolean }) {
   const { t } = useUi()
   const [slow, setSlow] = useState(false)
   useEffect(() => {
@@ -40,10 +40,10 @@ function OAuthProgress({ opening = false, failed = false }: { opening?: boolean;
         {failed ? <CircleAlert size={28} aria-hidden /> : <ShieldCheck size={28} aria-hidden />}
       </div>
       <h1>{failed ? t('登录未完成', 'Sign-in incomplete') : opening
-        ? t('正在前往 NodeLoc', 'Opening NodeLoc') : t('正在验证账户', 'Verifying your account')}</h1>
+        ? t('正在前往 ' + opening, 'Opening ' + opening) : t('正在验证账户', 'Verifying your account')}</h1>
       <p>{failed ? t('无法验证此次登录，请重新授权。', 'We could not verify this sign-in. Please try again.')
         : slow ? t('等待时间较长，你可以继续等待或返回登录。', 'This is taking longer than usual. You can wait or try again.')
-        : opening ? t('请在 NodeLoc 页面确认授权。', 'Confirm access on the NodeLoc page.')
+        : opening ? t('请在服务商页面确认授权。', 'Confirm access on the provider’s page.')
         : t('验证完成后会自动跳转。', 'You’ll be redirected automatically.')}</p>
       {(failed || slow) && <Link href="/login">{t('返回登录', 'Back to sign-in')}</Link>}
     </div>
@@ -51,14 +51,14 @@ function OAuthProgress({ opening = false, failed = false }: { opening?: boolean;
 }
 
 export function Login({ next, register, oauthError }: {
-  oauthError?: boolean
+  oauthError?: string
   next?: string
   register?: boolean
 }) {
   const { t, session, siteName, signIn, config } = useUi()
   const router = useRouter()
   const returnTo = localReturnPath(next)
-  const [opening, setOpening] = useState(false)
+  const [opening, setOpening] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -121,7 +121,7 @@ export function Login({ next, register, oauthError }: {
   }
 
   useEffect(() => {
-    const reset = () => setOpening(false)
+    const reset = () => setOpening('')
     window.addEventListener('pageshow', reset)
     return () => window.removeEventListener('pageshow', reset)
   }, [])
@@ -130,35 +130,36 @@ export function Login({ next, register, oauthError }: {
     if (session?.signedIn) router.replace(returnTo)
   }, [returnTo, router, session?.signedIn])
 
-  if (opening) return <OAuthProgress opening />
+  if (opening) return <OAuthProgress opening={opening} />
 
+  const providers = [
+    ...(config && config.oauth?.nodeloc !== false ? [{ name: 'NodeLoc', id: 'nodeloc', icon: <Image src="/brand/nodeloc.svg" width={20} height={20} alt="" unoptimized /> }] : []),
+    ...(config?.oauth?.github ? [{ name: 'GitHub', id: 'github', icon: <Github size={20} /> }] : []),
+    ...(config?.oauth?.google ? [{ name: 'Google', id: 'google', icon: <Globe2 size={20} /> }] : []),
+    ...(config?.login_plugins || []).map(p => ({ name: p.name, id: 'plugins/' + encodeURIComponent(p.id), icon: <Fingerprint size={20} /> })),
+  ]
   return <AccountCard
     title={register ? t('创建你的账户', 'Create your account') : t('登录 ' + siteName, 'Sign in to ' + siteName)}
     description={t('管理你的域名和 DNS 记录。', 'Manage your domains and DNS records.')}
   >
     {oauthError && <p role="alert" className="feedback error">
-      {t('NodeLoc 授权未完成，请重新登录。', 'NodeLoc authorization was not completed. Please try again.')}
+      {oauthError === 'email_in_use' ? t('此邮箱已有账号，请使用原登录方式。', 'Use the existing sign-in method for this email.')
+        : oauthError === 'unverified_identity' ? t('未能核验身份，请确认服务商已验证你的邮箱。', 'Check that your provider has verified your email.')
+        : t('授权未完成，请重新登录。', 'Authorization was not completed. Please try again.')}
     </p>}
-    <a className="button button-primary login-action" href="/api/auth/nodeloc"
+    {providers.map(({ name, id, icon }, index) => <a key={id}
+      className={'button login-action ' + (index === 0 ? 'button-primary' : 'button-quiet')} href={'/api/auth/' + id}
       onClick={event => {
         if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0) return
         event.preventDefault()
         const href = event.currentTarget.href
         if (!oauthError || next) sessionStorage.setItem(oauthReturnKey, returnTo)
-        setOpening(true)
-        // Let the waiting screen paint before the browser starts navigation.
+        setOpening(name)
         requestAnimationFrame(() => requestAnimationFrame(() => window.location.assign(href)))
       }}>
-      <Image src="/brand/nodeloc.svg" width={20} height={20} alt="" unoptimized />
-      <span>{t('使用 NodeLoc 继续', 'Continue with NodeLoc')}</span>
-    </a>
-    {config?.oauth?.github && <a className="button button-quiet login-action" href="/api/auth/github"
-      onClick={() => sessionStorage.setItem(oauthReturnKey, returnTo)}>
-      <Github size={20} aria-hidden />
-      <span>{t('使用 GitHub 继续', 'Continue with GitHub')}</span>
-    </a>}
-    <p className="fine-print">{t('或使用邮箱', 'Or use email')}</p>
-    {notice && <p role="status" className="feedback positive">{notice}</p>}
+      {icon}<span>{t('使用 ' + name + ' 继续', 'Continue with ' + name)}</span>
+    </a>)}
+    {providers.length > 0 && <p className="fine-print">{t('或使用邮箱', 'Or use email')}</p>}
     {unverifiedToken
       ? <button type="button" className="button button-primary login-action" disabled={busy} onClick={resendAndContinue}>
           <Mail size={20} aria-hidden />
@@ -191,7 +192,7 @@ export function OAuthCallback() {
 
   useEffect(() => {
     if (!pending.current) {
-      const token = new URLSearchParams(window.location.search).get('token')
+      const token = new URLSearchParams(window.location.hash.slice(1)).get('token') || new URLSearchParams(window.location.search).get('token')
       const next = localReturnPath(sessionStorage.getItem(oauthReturnKey))
       sessionStorage.removeItem(oauthReturnKey)
       window.history.replaceState(window.history.state, '', '/auth/callback')

@@ -126,6 +126,8 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 
 			// OAuth 路由
 			oauthHandler := handler.NewOAuthHandler(db, cfg)
+			auth.GET("/plugins/:id", oauthHandler.PluginLogin)
+			auth.GET("/plugins/:id/callback", oauthHandler.PluginCallback)
 			auth.GET("/github", oauthHandler.GithubLogin)
 			auth.GET("/github/callback", oauthHandler.GithubCallback)
 			auth.GET("/google", oauthHandler.GoogleLogin)
@@ -141,6 +143,7 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 			// 用户相关
 			user := protected.Group("/user")
 			{
+				handler.RegisterUserPluginRoutes(user, db, cfg)
 				user.GET("/profile", userHandler.GetProfile)
 				user.PUT("/profile", userHandler.UpdateProfile)
 				user.PUT("/change-password", userHandler.ChangePassword)

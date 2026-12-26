@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "edge-dns",
+  "name": "Edge DNS",
+  "version": "1.0.0",
+  "driver": "powerdns-v1",
+  "description": "为新接入的根域名指定独立的 PowerDNS 权威服务器。"
+}

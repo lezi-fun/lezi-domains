@@ -535,3 +535,6 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
 @media (prefers-reduced-motion: reduce) {
   .dnssec-dialog-scrim, .dnssec-dialog { animation: none; }
 }
+
+.account-card .login-action span { overflow-wrap: anywhere; min-width: 0; white-space: normal; }
+.oauth-panel h1 { overflow-wrap: anywhere; }

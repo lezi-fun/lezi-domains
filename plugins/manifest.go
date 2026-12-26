@@ -1,4 +1,4 @@
-// Package plugins binds declarative domain plugins to reviewed API drivers.
+// Package plugins binds declarative plugins to reviewed API drivers.
 // Uploaded files never supply code, network destinations or credentials.
 package plugins
 
@@ -17,8 +17,18 @@ import (
 
 const MaxManifestSize = 16 << 10
 const (
-	ZerexaV1 = "zerexa-v1"
-	NoxcV2   = "noxc-v2"
+	ZerexaV1      = "zerexa-v1"
+	NoxcV2        = "noxc-v2"
+	CloudflareV4  = "cloudflare-v4"
+	DNSPodV3      = "dnspod-v3"
+	Delegation    = "delegation"
+	OAuthV1       = "oauth2-userinfo-v1"
+	PowerDNSV1    = "powerdns-v1"
+	NameserversV1 = "nameservers-v1"
+	Registrar     = "registrar"
+	Login         = "oauth"
+	DNS           = "dns"
+	Nameservers   = "nameservers"
 )
 
 type Manifest struct {
@@ -28,7 +38,44 @@ type Manifest struct {
 	Version       string   `json:"version"`
 	Driver        string   `json:"driver"`
 	Description   string   `json:"description"`
-	Suffixes      []string `json:"suffixes"`
+	Suffixes      []string `json:"suffixes,omitempty"`
+}
+
+func (m Manifest) Kind() string {
+	switch m.Driver {
+	case ZerexaV1, NoxcV2:
+		return Registrar
+	case CloudflareV4, DNSPodV3:
+		return Delegation
+	case OAuthV1:
+		return Login
+	case PowerDNSV1:
+		return DNS
+	case NameserversV1:
+		return Nameservers
+	default:
+		return ""
+	}
+}
+
+//go:embed examples/*.json
+var exampleFiles embed.FS
+
+// Examples are templates only. Installing them still requires an admin upload.
+func Examples() []Manifest {
+	var out []Manifest
+	for _, name := range []string{"oauth", "cloudflare", "dnspod", "powerdns", "nameservers"} {
+		data, err := exampleFiles.ReadFile("examples/" + name + ".json")
+		if err != nil {
+			panic(err)
+		}
+		m, err := Parse(data)
+		if err != nil {
+			panic(err)
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 //go:embed zerexa.json noxc.json
@@ -91,10 +138,16 @@ func Parse(data []byte) (Manifest, error) {
 		}
 		delete(fields, key)
 	}
+	if m.Kind() != Registrar {
+		if _, absent := fields["suffixes"]; !absent {
+			return m, errors.New("仅注册插件可以声明后缀")
+		}
+		delete(fields, "suffixes")
+	}
 	if _, err := dec.Token(); err != nil || dec.Decode(new(any)) != io.EOF || len(fields) != 0 {
 		return m, errors.New("请检查必填字段和文件结尾")
 	}
-	if m.SchemaVersion != 1 || (m.Driver != ZerexaV1 && m.Driver != NoxcV2) {
+	if m.SchemaVersion != 1 || m.Kind() == "" {
 		return m, errors.New("不支持该插件版本或接口协议")
 	}
 	if !identifier.MatchString(m.ID) || m.ID == "local" || !version.MatchString(m.Version) {
@@ -102,6 +155,15 @@ func Parse(data []byte) (Manifest, error) {
 	}
 	if !validText(m.Name, 48) || !validText(m.Description, 200) {
 		return m, errors.New("请检查插件名称和简介")
+	}
+	if m.Kind() == Login {
+		switch m.ID {
+		case "github", "google", "nodeloc", "partner", "fossbilling", "email":
+			return m, errors.New("该登录来源 ID 已保留")
+		}
+	}
+	if m.Kind() != Registrar {
+		return m, nil
 	}
 	if len(m.Suffixes) == 0 || len(m.Suffixes) > 64 {
 		return m, errors.New("请声明 1 至 64 个可用后缀")

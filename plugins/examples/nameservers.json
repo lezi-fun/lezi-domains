@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "team-ns",
+  "name": "Team NS",
+  "version": "1.0.0",
+  "driver": "nameservers-v1",
+  "description": "在域名管理中提供一组可选的自定义域名服务器。"
+}

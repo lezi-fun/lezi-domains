@@ -25,6 +25,8 @@ type RootDomain struct {
 	IsFree                bool      `gorm:"default:true" json:"is_free"`
 	MinUserLevel          string    `gorm:"size:20;default:normal" json:"min_user_level"` // normal/basic/member/regular/leader
 	Provider              string    `gorm:"size:20;default:local" json:"provider"`        // local 或插件 ID
+	DNSPluginID           string    `gorm:"column:dns_plugin_id;size:20;not null;default:''" json:"dns_plugin_id,omitempty"`
+	ParentPluginID        string    `gorm:"column:parent_plugin_id;size:20;not null;default:''" json:"parent_plugin_id,omitempty"`
 	ProviderName          string    `gorm:"-" json:"provider_name,omitempty"`
 	ProviderPaused        bool      `gorm:"-" json:"provider_paused,omitempty"`
 	CreatedAt             time.Time `json:"created_at"`

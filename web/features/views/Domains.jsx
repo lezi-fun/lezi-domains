@@ -1,5 +1,7 @@
 'use client'
 
+import PluginConnection from './PluginConnection'
+import { useUi } from '@/components/providers'
 import { confirmDialog } from '@/features/confirm'
 
 import { SharedText, useDomainPreview } from '@/components/shared-element'
@@ -72,6 +74,9 @@ export default observer(function Domains(props) {
   const route = useRoute()
   const router = useRouter()
   const { t, te, locale } = useI18n()
+  const { config } = useUi()
+  const defaultNS = domain => domain?.root_domain?.dns_plugin_id
+    ? parseNameservers(domain.root_domain) : config?.default_nameservers || []
   const toast = useToast()
   const { formatPrice } = useCurrency()
   const siteConfig = useSiteConfigStore()
@@ -419,8 +424,8 @@ export default observer(function Domains(props) {
     nsSwitching.value = true
     try {
       await axios.put(`/api/domains/${domain.id}/nameservers`, {
-        nameservers: ['alpha.feok.uk', 'bravo.feok.uk', 'charlie.feok.uk'],
-      })
+        use_default_nameservers: true,
+      }, { timeout: 60000 })
       toast.success('Nameservers updated successfully')
       segOverride.value = null
       await fetchDomains()
@@ -442,7 +447,7 @@ export default observer(function Domains(props) {
     try {
       await axios.put(`/api/domains/${d.id}/nameservers`, {
         nameservers: nsToSave,
-      })
+      }, { timeout: 60000 })
       toast.success('Nameservers updated successfully')
       await fetchDomains()
     } catch (error) {
@@ -548,15 +553,11 @@ export default observer(function Domains(props) {
         toast.warning('Please add at least one nameserver')
         return
       }
-    } else {
-      // Use default nameservers
-      nsToSave = ['alpha.feok.uk', 'bravo.feok.uk', 'charlie.feok.uk']
     }
     submitting.value = true
     try {
-      await axios.put(`/api/domains/${selectedDomain.value.id}/nameservers`, {
-        nameservers: nsToSave,
-      })
+      await axios.put(`/api/domains/${selectedDomain.value.id}/nameservers`,
+        useCustomNS.value ? { nameservers: nsToSave } : { use_default_nameservers: true }, { timeout: 60000 })
       toast.success('Nameservers updated successfully')
       closeNSModal()
       await fetchDomains()
@@ -1607,6 +1608,11 @@ export default observer(function Domains(props) {
                             })
                           : t('app2.ns.customDescActive')}
                       </p>
+                      <PluginConnection key={activeDomain.value.id} domain={activeDomain.value} onApplied={async () => {
+                        segOverride.value = null
+                        await fetchDomains()
+                        inlineNS.value = parseNameservers(activeDomain.value)
+                      }} />
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         {(inlineNS.value ?? []).map((ns, index) => (
                           <label key={index} className="y-field text-[13px] text-y-muted">
@@ -1673,9 +1679,7 @@ export default observer(function Domains(props) {
                           {t('app2.ns.defaultLabel', {
                             site: siteName.value,
                           })}
-                          : <span className="font-mono">alpha.feok.uk</span>,{' '}
-                          <span className="font-mono">bravo.feok.uk</span>,{' '}
-                          <span className="font-mono">charlie.feok.uk</span>
+                          : <span className="font-mono">{defaultNS(activeDomain.value).join(', ')}</span>
                         </p>
                       ) : null}
                     </section>
@@ -2013,7 +2017,7 @@ export default observer(function Domains(props) {
                 <div className="mt-5 y-field">
                   <span className="y-field-label">{t('uiDomains.nsDefaultLabel')}</span>
                   <div className="space-y-2">
-                    {(['alpha.feok.uk', 'bravo.feok.uk', 'charlie.feok.uk'] ?? []).map(
+                    {defaultNS(selectedDomain.value).map(
                       (ns, index) => (
                         <input
                           key={index}
@@ -2029,6 +2033,7 @@ export default observer(function Domains(props) {
                 </div>
               ) : (
                 <div className="mt-5 y-field">
+                  <PluginConnection domain={selectedDomain.value} onApplied={() => { closeNSModal(); fetchDomains() }} />
                   <span className="y-field-label">{t('uiDomains.nsCustomLabel')}</span>
                   <div className="space-y-2">
                     {(nameservers.value ?? []).map((ns, index) => (

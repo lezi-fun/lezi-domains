@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "dnspod",
+  "name": "腾讯云 DNSPod",
+  "version": "1.0.0",
+  "driver": "dnspod-v3",
+  "description": "管理父区的 NS 委派，或用个人凭据读取已接入域名的权威 NS。"
+}

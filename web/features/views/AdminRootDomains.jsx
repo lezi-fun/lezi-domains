@@ -34,12 +34,15 @@ import YLoader from '../components/brand/YLoader'
 export default observer(function AdminRootDomains(props) {
   const { t } = useI18n()
   const toast = useToast()
-  const { t: label } = useUi()
+  const { t: label, config } = useUi()
   const plugins = useBox([])
+  const dnsServers = useBox([])
+  const parentServers = useBox([])
   const chooseProvider = id => {
     formData.value.provider = id
     formData.value.domain = ''
     if (id !== 'local') {
+      formData.value.parent_plugin_id = ''
       const plugin = plugins.value.find(p => p.manifest.id === id)
       formData.value.domain = plugin.manifest.suffixes.find(suffix => !rootDomains.value.some(rd => rd.domain === suffix)) || ''
       formData.value.use_default_nameservers = true
@@ -57,7 +60,7 @@ export default observer(function AdminRootDomains(props) {
   const editingDomain = useBox(null)
   const formData = useBox({
     domain: '',
-    provider: 'local',
+    provider: 'local', dns_plugin_id: '', parent_plugin_id: '',
     description: '',
     priority: 0,
     is_active: true,
@@ -166,10 +169,16 @@ export default observer(function AdminRootDomains(props) {
     await fetchRootDomains()
     try {
       const { data } = await axios.get('/api/admin/plugins')
-      plugins.value = (data.plugins || []).filter(p => p.enabled)
+      const enabled = (data.plugins || []).filter(p => p.enabled)
+      plugins.value = enabled.filter(p => !p.kind || p.kind === 'registrar')
+      dnsServers.value = enabled.filter(p => p.kind === 'dns')
+      parentServers.value = enabled.filter(p => p.kind === 'delegation')
       const id = new URLSearchParams(window.location.search).get('plugin')
-      if (id && plugins.value.some(p => p.manifest.id === id)) {
-        chooseProvider(id)
+      if (id) {
+        if (plugins.value.some(p => p.manifest.id === id)) chooseProvider(id)
+        else if (dnsServers.value.some(p => p.manifest.id === id)) formData.value.dns_plugin_id = id
+        else if (parentServers.value.some(p => p.manifest.id === id)) formData.value.parent_plugin_id = id
+        else return
         showCreateModal.value = true
       }
     } catch {
@@ -202,7 +211,7 @@ export default observer(function AdminRootDomains(props) {
         ...formData.value,
         nameservers: formData.value.use_default_nameservers ? [] : nameservers,
       }
-      await axios.post('/api/admin/root-domains', payload)
+      await axios.post('/api/admin/root-domains', payload, { timeout: 60000 })
       toast.success('Root domain created successfully!')
       closeModals()
       await fetchRootDomains()
@@ -230,7 +239,7 @@ export default observer(function AdminRootDomains(props) {
     }
     formData.value = {
       domain: domain.domain,
-      provider: domain.provider || 'local',
+      provider: domain.provider || 'local', dns_plugin_id: domain.dns_plugin_id || '', parent_plugin_id: domain.parent_plugin_id || '',
       description: domain.description || '',
       priority: domain.priority,
       is_active: domain.is_active,
@@ -288,7 +297,7 @@ export default observer(function AdminRootDomains(props) {
   const fetchDNSSECStatuses = async () => {
     await Promise.all(
       rootDomains.value
-        .filter((d) => localRoot(d) && d.use_default_nameservers !== false)
+        .filter((d) => localRoot(d) && !d.parent_plugin_id && d.use_default_nameservers !== false)
         .map(async (d) => {
           try {
             const response = await axios.get(`/api/admin/root-domains/${d.id}/dnssec`)
@@ -385,7 +394,7 @@ export default observer(function AdminRootDomains(props) {
     editingDomain.value = null
     formData.value = {
       domain: '',
-      provider: 'local',
+      provider: 'local', dns_plugin_id: '', parent_plugin_id: '',
       description: '',
       priority: 0,
       is_active: true,
@@ -400,6 +409,9 @@ export default observer(function AdminRootDomains(props) {
     }
   }
   const selected = plugins.value.find(p => p.manifest.id === formData.value.provider)
+  const managed = formData.value.dns_plugin_id || formData.value.parent_plugin_id
+  const activeDNS = dnsServers.value.find(p => p.manifest.id === formData.value.dns_plugin_id)
+  const nsDefaults = formData.value.dns_plugin_id ? activeDNS?.nameservers || formData.value.nameservers : config?.default_nameservers
   const available = selected?.manifest.suffixes.filter(s => !rows?.some(rd => rd.domain === s)) || []
   return (
     <>
@@ -463,6 +475,8 @@ export default observer(function AdminRootDomains(props) {
                             .<SharedText name={`root-${domain.id}`}>{domain.domain}</SharedText>
                           </span>
                           {!localRoot(domain) && <span className="y-chip-info">{domain.provider_name || domain.provider}{domain.provider_paused ? label(' · 暂停', ' · Paused') : ''}</span>}
+                          {domain.parent_plugin_id && <span className="y-chip">{label('父区', 'Parent')} · {domain.parent_plugin_id}</span>}
+                          {domain.dns_plugin_id && <span className="y-chip">DNS · {domain.dns_plugin_id}</span>}
                           {domain.is_hot ? (
                             <span className="y-chip-warn">
                               <Flame size={12} strokeWidth={1.5} /> {t('admin.hot')}
@@ -499,7 +513,7 @@ export default observer(function AdminRootDomains(props) {
                         </Link>
                       </td>
                       <td data-label={t('uiAdmin1.rootDomains.columns.dnssec')} className="whitespace-nowrap">
-                        {localRoot(domain) && domain.use_default_nameservers !== false ? (
+                        {localRoot(domain) && !domain.parent_plugin_id && domain.use_default_nameservers !== false ? (
                           <button
                             type="button"
                             title={t('uiAdmin1.rootDomains.manageDnssec')}
@@ -743,11 +757,29 @@ export default observer(function AdminRootDomains(props) {
               </div>
               <div className="y-divider space-y-4 pt-5">
                 <p className="y-label">{t('uiAdmin1.rootDomains.form.nameservers')}</p>
+                {[
+                  ['parent_plugin_id', label('父区 NS 委派', 'Parent delegation'), label('随权威服务器', 'On the authoritative server'), parentServers.value],
+                  ['dns_plugin_id', label('权威 DNS 托管', 'Authoritative DNS'), label('站点 PowerDNS', 'Site PowerDNS'), dnsServers.value],
+                ].map(([field, title, fallback, choices]) => {
+                  if (field === 'parent_plugin_id' && !localRoot(formData.value)) return null
+                  const id = formData.value[field]
+                  if (showEditModal.value) return id && <p key={field} className="text-sm">{title} · {id}</p>
+                  return choices.length > 0 && <div className="y-field" key={field}>
+                    <label className="y-field-label" htmlFor={field}>{title}</label>
+                    <ChoiceSelect id={field} className="select select-bordered w-full" value={id ? 'id/' + id : 'site'}
+                      options={[{ value: 'site', label: fallback }, ...choices.map(p => ({ value: 'id/' + p.manifest.id, label: p.manifest.name }))]}
+                      onValueChange={value => {
+                        formData.value[field] = value === 'site' ? '' : value.slice(3)
+                        formData.value.use_default_nameservers = true
+                      }} />
+                  </div>
+                })}
+                {managed && <p className="y-field-hint">{label('创建后不可更换 DNS 插件。外部父区须已在服务商添加，本站只管理子域的 NS 委派。', 'DNS bindings are permanent. Add a hosted parent at the provider first. Only child NS delegations are managed there.')}</p>}
                 <div className="y-field">
                   <label className="flex cursor-pointer items-center gap-3">
                     <input
                       type="checkbox"
-                      disabled={!localRoot(formData.value)}
+                      disabled={!!managed || !localRoot(formData.value)}
                       checked={Boolean(formData.value.use_default_nameservers)}
                       onChange={($event) => {
                         formData.value.use_default_nameservers = $event.currentTarget.checked
@@ -770,7 +802,7 @@ export default observer(function AdminRootDomains(props) {
                         {t('uiAdmin1.rootDomains.form.defaultNsTitle')}
                       </p>
                       <p className="mt-0.5 break-all font-mono text-xs text-y-muted">
-                        alpha.feok.uk, bravo.feok.uk, charlie.feok.uk
+                        {nsDefaults?.join(', ') || label('使用服务器配置', 'Use server settings')}
                       </p>
                     </div>
                   </div>

@@ -16,6 +16,7 @@ import (
 	"opendomain/internal/models"
 	"opendomain/pkg/powerdns"
 	"opendomain/pkg/timeutil"
+	"opendomain/plugins"
 )
 
 type DNSHandler struct {
@@ -581,6 +582,11 @@ func (h *DNSHandler) syncRecordSetToPowerDNS(record *models.DNSRecord, domain *m
 	if domain.RootDomain == nil {
 		return
 	}
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
+	if resolveErr != nil {
+		markDomainDNSSyncFailed(h.db, domain.ID, resolveErr)
+		return
+	}
 	zoneDomain := domain.FullDomain
 	recordFQDN := buildRecordFQDN(record.Name, domain.FullDomain)
 
@@ -612,7 +618,7 @@ func (h *DNSHandler) syncRecordSetToPowerDNS(record *models.DNSRecord, domain *m
 		}
 	}
 
-	err := h.pdns.SetRecords(zoneDomain, recordFQDN, pdnsType, entries, record.TTL)
+	err := pdns.SetRecords(zoneDomain, recordFQDN, pdnsType, entries, record.TTL)
 	if err != nil {
 		// 如果 zone 不存在，尝试创建
 		if strings.Contains(err.Error(), "not found") ||
@@ -621,8 +627,8 @@ func (h *DNSHandler) syncRecordSetToPowerDNS(record *models.DNSRecord, domain *m
 			fmt.Printf("Zone %s not found in PowerDNS, attempting to create...\n", zoneDomain)
 
 			// 使用默认 nameservers 创建 zone
-			defaultNS := h.cfg.DNS.DefaultNameservers()
-			if createErr := ensureDomainZone(h.pdns, domain, ensureCanonicalNS(defaultNS)); createErr != nil {
+			defaultNS := plugins.DefaultNS(h.cfg, domain.RootDomain)
+			if createErr := ensureDomainZone(pdns, domain, ensureCanonicalNS(defaultNS)); createErr != nil {
 				// 检查是否是因为zone已经存在（并发创建的情况）
 				if !strings.Contains(createErr.Error(), "Conflict") && !strings.Contains(createErr.Error(), "already exists") {
 					syncErr := fmt.Sprintf("Failed to create zone: %v", createErr)
@@ -640,7 +646,7 @@ func (h *DNSHandler) syncRecordSetToPowerDNS(record *models.DNSRecord, domain *m
 			}
 
 			// 重试设置记录
-			err = h.pdns.SetRecords(zoneDomain, recordFQDN, pdnsType, entries, record.TTL)
+			err = pdns.SetRecords(zoneDomain, recordFQDN, pdnsType, entries, record.TTL)
 		}
 
 		if err != nil {
@@ -707,6 +713,11 @@ func (h *DNSHandler) deleteRecordFromPowerDNS(record *models.DNSRecord, domain *
 	if domain.RootDomain == nil {
 		return
 	}
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
+	if resolveErr != nil {
+		markDomainDNSSyncFailed(h.db, domain.ID, resolveErr)
+		return
+	}
 	zoneDomain := domain.FullDomain
 	recordFQDN := buildRecordFQDN(record.Name, domain.FullDomain)
 
@@ -723,7 +734,7 @@ func (h *DNSHandler) deleteRecordFromPowerDNS(record *models.DNSRecord, domain *
 
 	if len(remaining) == 0 {
 		// 没有剩余记录，删除整个 RRset
-		if err := h.pdns.DeleteRRset(zoneDomain, recordFQDN, pdnsType); err != nil {
+		if err := pdns.DeleteRRset(zoneDomain, recordFQDN, pdnsType); err != nil {
 			fmt.Printf("Warning: Failed to delete RRset from PowerDNS: %v\n", err)
 		}
 	} else {
@@ -748,7 +759,7 @@ func (h *DNSHandler) deleteRecordFromPowerDNS(record *models.DNSRecord, domain *
 		}
 
 		// 尝试更新记录，如果 zone 不存在则创建
-		err := h.pdns.SetRecords(zoneDomain, recordFQDN, pdnsType, entries, remaining[0].TTL)
+		err := pdns.SetRecords(zoneDomain, recordFQDN, pdnsType, entries, remaining[0].TTL)
 		if err != nil {
 			// 检测 zone 是否不存在
 			if strings.Contains(err.Error(), "not found") ||
@@ -757,8 +768,8 @@ func (h *DNSHandler) deleteRecordFromPowerDNS(record *models.DNSRecord, domain *
 				fmt.Printf("Zone %s not found during record deletion/update, attempting to create it\n", zoneDomain)
 
 				// 创建 zone（使用默认 NS）
-				defaultNS := h.cfg.DNS.DefaultNameservers()
-				if createErr := ensureDomainZone(h.pdns, domain, ensureCanonicalNS(defaultNS)); createErr != nil {
+				defaultNS := plugins.DefaultNS(h.cfg, domain.RootDomain)
+				if createErr := ensureDomainZone(pdns, domain, ensureCanonicalNS(defaultNS)); createErr != nil {
 					// 如果出现冲突错误，说明zone已被其他请求创建，这是正常的
 					if !strings.Contains(createErr.Error(), "Conflict") &&
 						!strings.Contains(createErr.Error(), "already exists") {
@@ -771,7 +782,7 @@ func (h *DNSHandler) deleteRecordFromPowerDNS(record *models.DNSRecord, domain *
 				}
 
 				// 重试更新记录
-				err = h.pdns.SetRecords(zoneDomain, recordFQDN, pdnsType, entries, remaining[0].TTL)
+				err = pdns.SetRecords(zoneDomain, recordFQDN, pdnsType, entries, remaining[0].TTL)
 				if err != nil {
 					fmt.Printf("Warning: Failed to update RRset in PowerDNS after zone creation: %v\n", err)
 				}
@@ -821,7 +832,12 @@ func (h *DNSHandler) SyncFromPowerDNS(c *gin.Context) {
 	}
 
 	// 从 PowerDNS 获取 zone 信息
-	zone, err := h.pdns.GetZone(domain.FullDomain)
+	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
+	if resolveErr != nil {
+		pluginResult(c, resolveErr)
+		return
+	}
+	zone, err := pdns.GetZone(domain.FullDomain)
 	if err != nil {
 		// 如果 zone 不存在，尝试创建
 		if strings.Contains(err.Error(), "not found") ||
@@ -830,8 +846,8 @@ func (h *DNSHandler) SyncFromPowerDNS(c *gin.Context) {
 			fmt.Printf("Zone %s not found in PowerDNS, attempting to create...\n", domain.FullDomain)
 
 			// 使用默认 nameservers 创建 zone
-			defaultNS := h.cfg.DNS.DefaultNameservers()
-			if createErr := ensureDomainZone(h.pdns, &domain, ensureCanonicalNS(defaultNS)); createErr != nil {
+			defaultNS := plugins.DefaultNS(h.cfg, domain.RootDomain)
+			if createErr := ensureDomainZone(pdns, &domain, ensureCanonicalNS(defaultNS)); createErr != nil {
 				// 检查是否是因为zone已经存在（并发创建的情况）
 				if !strings.Contains(createErr.Error(), "Conflict") && !strings.Contains(createErr.Error(), "already exists") {
 					c.JSON(http.StatusInternalServerError, gin.H{
@@ -845,7 +861,7 @@ func (h *DNSHandler) SyncFromPowerDNS(c *gin.Context) {
 			}
 
 			// 重新获取 zone 信息
-			zone, err = h.pdns.GetZone(domain.FullDomain)
+			zone, err = pdns.GetZone(domain.FullDomain)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{
 					"error": fmt.Sprintf("Failed to fetch zone after creation: %v", err),
