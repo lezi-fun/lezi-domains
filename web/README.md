@@ -73,3 +73,16 @@ node scripts/check-cache.mjs https://feok.uk
 鼠标移动时，高光沿卡片表面和边缘移动。按住会压低玻璃层，松开后回弹。文字和点击区域保持原位，表单和长列表只改变光影。触屏按住时有柔光，滑动仍可滚动页面。开启减少动态效果后保留静态卡片。
 
 使用上面的本地 Playwright 环境运行 `node scripts/smoke-glass.cjs`，可检查按压和拖动、路由切换、表单输入、触屏滚动以及减少动态效果。
+
+## 沙箱插件与 OAuth 图标验收
+
+启动上面的已构建前端。在能解析 `playwright` 的环境中，`FEOK_PREVIEW_ORIGIN=http://127.0.0.1:3001 node scripts/smoke-wasm-plugins.cjs` 检查表单、图标、权限与失败状态；该套件拦截 API。可用 `FEOK_WASM_SAMPLE` 指定 SDK 示例包，可用 `BROWSER_BIN` 指定 Chromium。
+
+要验证真实的浏览器上传和客体执行，在仓库根目录运行：
+
+```bash
+FEOK_WASM_BROWSER_E2E=1 FEOK_PREVIEW_ORIGIN=http://127.0.0.1:3001 \
+  go test ./internal/handler -run '^TestWasmPluginBrowserE2E$' -count=1 -v
+```
+
+该测试只接受回环地址，使用临时 SQLite、真实插件路由及 wazero、本地模拟 PowerDNS；验证预览零写入、明确确认后只提交一次，不访问线上或真实服务商。

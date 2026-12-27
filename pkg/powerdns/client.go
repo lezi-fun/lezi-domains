@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,13 +15,21 @@ import (
 
 // Client PowerDNS API 客户端
 type Client struct {
-	BaseURL    string
-	APIKey     string
-	ServerID   string
-	HTTPClient *http.Client
+	BaseURL        string
+	APIKey         string
+	ServerID       string
+	HTTPClient     *http.Client
+	requestContext context.Context
 	// TSIGKeyName, when set, is activated on every newly created zone so
 	// secondaries can authenticate NOTIFY/AXFR (autoprimary provisioning).
 	TSIGKeyName string
+}
+
+// WithContext creates a scoped handle; it never mutates the shared client.
+func (c *Client) WithContext(ctx context.Context) *Client {
+	scoped := *c
+	scoped.requestContext = ctx
+	return &scoped
 }
 
 // NewClient 创建新的 PowerDNS 客户端
@@ -147,7 +156,8 @@ func (c *Client) EnsureZone(domain string, nameservers []string) error {
 	if err := c.CreateZone(domain, nameservers); err != nil {
 		// Another request may have created the zone after GetZone returned 404.
 		if isConflictError(err) {
-			return nil
+			_, checkErr := c.GetZone(domain)
+			return checkErr
 		}
 		return fmt.Errorf("failed to create zone %s: %w", domain, err)
 	}
@@ -370,15 +380,30 @@ func (c *Client) patchRRset(zoneName string, rrset RRset) error {
 	return err
 }
 
+// Keep status independent of error text. A gateway body saying "not found"
+// with a 502 is not proof that a child zone was deleted.
+type httpStatusError struct {
+	status int
+	body   string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("API request failed with status %d: %s", e.status, e.body)
+}
+
 // doRequest 执行 HTTP 请求
 func (c *Client) doRequest(method, url string, body []byte) ([]byte, error) {
+	ctx := c.requestContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var req *http.Request
 	var err error
 
 	if body != nil {
-		req, err = http.NewRequest(method, url, bytes.NewBuffer(body))
+		req, err = http.NewRequestWithContext(ctx, method, url, bytes.NewBuffer(body))
 	} else {
-		req, err = http.NewRequest(method, url, nil)
+		req, err = http.NewRequestWithContext(ctx, method, url, nil)
 	}
 
 	if err != nil {
@@ -403,7 +428,7 @@ func (c *Client) doRequest(method, url string, body []byte) ([]byte, error) {
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(respBody))
+		return nil, &httpStatusError{resp.StatusCode, string(respBody)}
 	}
 
 	return respBody, nil
@@ -938,22 +963,24 @@ func ensureTrailingDot(s string) string {
 }
 
 func isNotFoundError(err error) bool {
-	if err == nil {
+	var remote *httpStatusError
+	if !errors.As(err, &remote) {
 		return false
 	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "status 404") ||
-		strings.Contains(message, "not found") ||
-		strings.Contains(message, "could not find")
+	if remote.status == http.StatusNotFound {
+		return true
+	}
+	// PowerDNS versions can report an absent zone as 422.
+	message := strings.ToLower(remote.body)
+	return remote.status == http.StatusUnprocessableEntity &&
+		(strings.Contains(message, "could not find domain") || strings.Contains(message, "could not find zone"))
 }
 
 func isConflictError(err error) bool {
-	if err == nil {
+	var remote *httpStatusError
+	if !errors.As(err, &remote) {
 		return false
 	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "status 409") ||
-		strings.Contains(message, "status 422") ||
-		strings.Contains(message, "conflict") ||
-		strings.Contains(message, "already exists")
+	return remote.status == http.StatusConflict ||
+		(remote.status == http.StatusUnprocessableEntity && strings.Contains(strings.ToLower(remote.body), "already exists"))
 }

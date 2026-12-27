@@ -4,10 +4,11 @@ import Link from '@/components/route-link'
 import Image from 'next/image'
 import mark from '../public/brand/lezidomain-mark.png'
 import { useRouter } from 'next/navigation'
-import { CircleAlert, Github, Mail, ShieldCheck, Fingerprint, Globe2 } from 'lucide-react'
+import { CircleAlert, Github, Mail, ShieldCheck, Globe2 } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, errorText, localReturnPath } from '@/lib/api'
 import { useUi } from './providers'
+import { PluginIcon } from './plugin-icon'
 
 const oauthReturnKey = 'feok-next-return'
 
@@ -136,7 +137,7 @@ export function Login({ next, register, oauthError }: {
     ...(config && config.oauth?.nodeloc !== false ? [{ name: 'NodeLoc', id: 'nodeloc', icon: <Image src="/brand/nodeloc.svg" width={20} height={20} alt="" unoptimized /> }] : []),
     ...(config?.oauth?.github ? [{ name: 'GitHub', id: 'github', icon: <Github size={20} /> }] : []),
     ...(config?.oauth?.google ? [{ name: 'Google', id: 'google', icon: <Globe2 size={20} /> }] : []),
-    ...(config?.login_plugins || []).map(p => ({ name: p.name, id: 'plugins/' + encodeURIComponent(p.id), icon: <Fingerprint size={20} /> })),
+    ...(config?.login_plugins || []).map(p => ({ name: p.name, id: 'plugins/' + encodeURIComponent(p.id), icon: <PluginIcon symbol={p.icon} driver="oauth2-userinfo-v1" size={20} /> })),
   ]
   return <AccountCard
     title={register ? t('创建你的账户', 'Create your account') : t('登录 ' + siteName, 'Sign in to ' + siteName)}

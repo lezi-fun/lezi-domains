@@ -224,6 +224,9 @@ func (h *SettingHandler) GetPublicSiteConfig(c *gin.Context) {
 			info := gin.H{"id": p.Manifest.ID, "name": p.Manifest.Name}
 			switch p.Kind {
 			case plugins.Login:
+				if p.Manifest.Icon != "" {
+					info["icon"] = p.Manifest.Icon
+				}
 				logins = append(logins, info)
 			case plugins.Nameservers:
 				info["nameservers"] = p.Nameservers

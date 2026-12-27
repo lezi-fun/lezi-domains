@@ -285,7 +285,7 @@ export default observer(function AdminRootDomainDomains(props) {
                       <td data-label={t('admin.dnsSynced')}>
                         <StatusDot
                           tone={domain.dns_synced ? 'ok' : 'warn'}
-                          label={domain.dns_synced ? t('admin.yes') : t('admin.no')}
+                          label={domain.dns_reconciliation ? t('uiDomains.dnsReview') : (domain.dns_synced ? t('admin.yes') : t('admin.no'))}
                         />
                       </td>
                       <td data-label={t('admin.registeredAt')} className="whitespace-nowrap text-sm text-y-muted">

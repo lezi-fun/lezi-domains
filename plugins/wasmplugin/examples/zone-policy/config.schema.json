@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "title": "Nameserver pool",
+  "properties": {
+    "pool": {"type":"string","title":"Pool","description":"Use a published nameserver pool.","enum":["blue","green"]}
+  },
+  "required":["pool"],
+  "additionalProperties":false
+}

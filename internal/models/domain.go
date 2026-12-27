@@ -38,6 +38,14 @@ func (RootDomain) TableName() string {
 	return "root_domains"
 }
 
+// Reconciliation markers are safe to persist: never store an upstream error
+// message (provider errors can contain credentials or private account data).
+const (
+	DNSCleanupUnconfirmed    = "domain_cleanup_unconfirmed"
+	DNSDelegationUnconfirmed = "delegation_unconfirmed"
+	DNSChildSyncPending      = "parent_acknowledged_child_sync_pending"
+)
+
 // Domain 域名模型
 type Domain struct {
 	ID                    uint           `gorm:"primarykey" json:"id"`
@@ -111,6 +119,7 @@ type DomainResponse struct {
 	Nameservers           string        `json:"nameservers"`
 	UseDefaultNameservers bool          `json:"use_default_nameservers"`
 	DNSSynced             bool          `json:"dns_synced"`
+	DNSReconciliation     string        `json:"dns_reconciliation,omitempty"`
 	FirstFailedAt         *time.Time    `json:"first_failed_at,omitempty"`
 	FirstSSLFailedAt      *time.Time    `json:"first_ssl_failed_at,omitempty"`
 	SuspendedAt           *time.Time    `json:"suspended_at,omitempty"`
@@ -142,6 +151,18 @@ func clampJSONTime(t time.Time) time.Time {
 }
 
 // ToResponse 转换为响应格式
+// ReconciliationCode exposes only stable states. Legacy sync errors may
+// contain raw provider messages; those are never part of the public contract.
+func (d *Domain) ReconciliationCode() string {
+	if d.DNSSyncError != nil {
+		switch *d.DNSSyncError {
+		case DNSCleanupUnconfirmed, DNSDelegationUnconfirmed, DNSChildSyncPending:
+			return *d.DNSSyncError
+		}
+	}
+	return ""
+}
+
 func (d *Domain) ToResponse() *DomainResponse {
 	resp := &DomainResponse{
 		ID:                    d.ID,
@@ -157,6 +178,7 @@ func (d *Domain) ToResponse() *DomainResponse {
 		Nameservers:           d.Nameservers,
 		UseDefaultNameservers: d.UseDefaultNameservers,
 		DNSSynced:             d.DNSSynced,
+		DNSReconciliation:     d.ReconciliationCode(),
 		FirstFailedAt:         d.FirstFailedAt,
 		FirstSSLFailedAt:      d.FirstSSLFailedAt,
 		SuspendedAt:           d.SuspendedAt,

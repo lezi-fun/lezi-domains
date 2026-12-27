@@ -144,6 +144,7 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 			user := protected.Group("/user")
 			{
 				handler.RegisterUserPluginRoutes(user, db, cfg)
+				handler.RegisterUserWasmRoutes(user, db, cfg)
 				user.GET("/profile", userHandler.GetProfile)
 				user.PUT("/profile", userHandler.UpdateProfile)
 				user.PUT("/change-password", userHandler.ChangePassword)
@@ -234,6 +235,7 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 		admin.Use(middleware.AdminMiddleware())
 		{
 			handler.RegisterPluginRoutes(admin, db, cfg)
+			handler.RegisterAdminWasmRoutes(admin, db, cfg)
 
 			// 系统设置
 			admin.GET("/settings", settingHandler.GetSettings)

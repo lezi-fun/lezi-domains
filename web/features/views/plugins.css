@@ -138,3 +138,22 @@
   .plugin-filters button { padding: 8px; font-size: 13px; }
   .plugin-modal form { padding: 17px; }
 }
+
+/* Bounded compute extensions share the native cards but keep their authority
+   visible. Executable packages must not look like trusted built-in drivers. */
+.wasm-section { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; padding-top: 20px; border-top: 1px solid var(--glass-edge); }
+.wasm-section-title,.wasm-capability { display: flex; align-items: center; gap: 10px; }
+.wasm-emblem { display: grid; flex: 0 0 38px; aspect-ratio: 1; place-items: center; color: var(--accent); background: var(--raised); border-radius: 12px; }
+.wasm-section-title h2 { font-size: 19px; margin: 0 0 3px; color: var(--ink); }
+.wasm-section-title p,.wasm-empty,.wasm-field-description { margin: 0; font-size: 13px; color: var(--muted); }
+.wasm-capability { align-items: flex-start; }
+.wasm-capability > svg { flex-shrink: 0; margin-top: 2px; }
+.wasm-info { border-top: 1px solid var(--glass-edge); font-size: 13px; color: var(--muted); }
+.wasm-info summary { min-height: 36px; padding-block: 10px 5px; cursor: pointer; }
+.wasm-info dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 6px 12px; margin: 6px 0 0; }
+.wasm-info dd { margin: 0; overflow-wrap: anywhere; color: var(--ink); }
+.wasm-field label { display: block; }
+.wasm-field label span { color: var(--accent); }
+.wasm-modal .wasm-eyebrow { color: var(--accent); font-size: 13px; }
+.plugin-card[data-driver="dnspod-v3"] { --plugin-color: var(--positive); }
+.plugin-card[data-driver="wasm"] { --plugin-color: var(--accent); }

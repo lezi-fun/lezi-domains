@@ -12,7 +12,7 @@ import './plugins.css'
 
 // The domain editor supplies a fixed domain. My plugins supplies a fixed
 // connection instead. Both paths preview and submit exactly the same NS set.
-export default function PluginConnection({ domain, plugin, onApplied }) {
+export default function PluginConnection({ domain, plugin, wasm = false, onApplied }) {
   const { t, config } = useUi()
   const toast = useToast()
   // Keep the dialog outside the moving glass and its card action styles.
@@ -21,8 +21,8 @@ export default function PluginConnection({ domain, plugin, onApplied }) {
     <button type="button" className="button button-quiet" onClick={e => setHost(e.currentTarget.closest('.portal') || document.body)}>
       <Plug size={16} />{domain ? t('使用插件设置 NS', 'Use a DNS plugin') : t('应用到域名', 'Apply to domain')}
     </button>
-    {host && createPortal(<Picker domain={domain} plugin={plugin} presets={config?.nameserver_plugins || []}
-      close={() => setHost(null)} done={() => {
+    {host && createPortal(<Picker domain={domain} plugin={plugin} wasm={wasm} presets={config?.nameserver_plugins || []}
+      close={() => setHost(null)} reconcile={() => {setHost(null); onApplied?.()}} done={() => {
         setHost(null)
         toast.success(t('已提交域名服务器变更', 'Nameserver change submitted'))
         onApplied?.()
@@ -30,7 +30,7 @@ export default function PluginConnection({ domain, plugin, onApplied }) {
   </>
 }
 
-function Picker({ domain, plugin, presets, close, done }) {
+function Picker({ domain, plugin, wasm, presets, close, reconcile, done }) {
   const { t } = useUi()
   const ref = useRef(null)
   const [options, setOptions] = useState(null)
@@ -38,28 +38,42 @@ function Picker({ domain, plugin, presets, close, done }) {
   const [ns, setNS] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
+  const [partial,setPartial] = useState(false)
+  const [uncertain,setUncertain] = useState(false)
+  const dismiss = () => uncertain ? reconcile() : close()
   const selected = options?.find(item => item.value === choice)
   const target = domain || selected?.domain
   const personal = plugin?.manifest.id || selected?.personal
+  const executable = wasm || !!selected?.wasm
 
   useEffect(() => {
     const el = ref.current
     el.showModal()
     const request = new AbortController()
-    axios.get(domain ? '/api/user/plugins' : '/api/domains', { signal: request.signal }).then(({ data }) => {
+    const get = path => axios.get(path, {signal:request.signal})
+    async function choices() {
       if (!domain) {
-        setOptions((data.domains || []).filter(d => d.status === 'active').map(d => ({
-          label: d.full_domain, value: String(d.id), domain: d,
-        })))
+        const {data}=await get('/api/domains')
+        if (!request.signal.aborted) setOptions((data.domains || []).filter(d => d.status === 'active').map(d =>
+          ({label:d.full_domain,value:String(d.id),domain:d})))
         return
       }
-      setOptions([
-        ...presets.map(p => ({ value: 'site/' + p.id, label: p.name + t(' · 站点', ' · Site'), preset: p })),
-        ...(data.plugins || []).filter(p => p.enabled).map(p => ({
-          value: 'me/' + p.manifest.id, label: p.manifest.name + t(' · 个人', ' · Personal'), personal: p.manifest.id,
-        })),
-      ])
-    }).catch(() => { if (!request.signal.aborted) setError(t('加载失败，请重试。', 'Could not load connections.')) })
+      // Keep old providers available when a site deploys the two layers at
+      // different times. Never treat a failed read as authorization.
+      const [native,wasmList]=await Promise.allSettled([get('/api/user/plugins'),get('/api/user/wasm-plugins')])
+      if (request.signal.aborted) return
+      const list = [
+        ...presets.map(p => ({value:'site/'+p.id,label:p.name+t(' · 站点',' · Site'),preset:p})),
+        ...(native.status === 'fulfilled' ? native.value.data.plugins || [] : []).filter(p=>p.enabled).map(p=>({
+          value:'me/'+p.manifest.id,label:p.manifest.name+t(' · 个人',' · Personal'),personal:p.manifest.id})),
+        ...(wasmList.status === 'fulfilled' ? wasmList.value.data.plugins || [] : []).filter(p=>p.enabled && p.user_enabled && p.configured).map(p=>({
+          value:'wasm/'+p.manifest.id,label:p.manifest.name+' · WASM',personal:p.manifest.id,wasm:true})),
+      ]
+      setPartial(native.status === 'rejected' || wasmList.status === 'rejected')
+      setOptions(list)
+    }
+    choices().catch(()=>{if(!request.signal.aborted)setError(t('加载失败，请重试。','Could not load connections.'))})
     return () => { request.abort(); el.close() }
   }, [])
 
@@ -67,48 +81,65 @@ function Picker({ domain, plugin, presets, close, done }) {
     if (!selected) return
     if (selected.preset) { setNS(selected.preset.nameservers); return }
     const request = new AbortController()
-    axios.get('/api/user/plugins/' + personal + '/domains/' + target.id + '/nameservers', { signal: request.signal })
-      .then(({ data }) => { if (!request.signal.aborted) setNS(data.nameservers) })
-      .catch(() => {
-        if (!request.signal.aborted) setError(t('读取 NS 失败，请确认服务商中已添加该完整域名，且密钥有读取权限。', 'Add this exact domain with the provider and check read permissions.'))
+    axios.get((executable ? '/api/user/wasm-plugins/' : '/api/user/plugins/') + encodeURIComponent(personal) + '/domains/' + encodeURIComponent(target.id) + '/nameservers', { signal: request.signal })
+      .then(({data})=>{
+        if (request.signal.aborted) return
+        if (executable && (data?.domain !== target.full_domain || !Array.isArray(data.nameservers) || data.nameservers.length < 2 ||
+          data.nameservers.length > 8 || new Set(data.nameservers).size !== data.nameservers.length ||
+          data.nameservers.some(ns=>typeof ns!=='string' || ns.length>253 || !ns.includes('.') || !/^[a-z0-9.-]+$/i.test(ns)))) {
+          setError(t('未获得此域名的有效 NS 预览。','No valid nameserver preview for this domain.'));return
+        }
+        setNS(data.nameservers)
+      })
+      .catch(e => {
+        if (request.signal.aborted) return
+        if (executable && [429,503].includes(e.response?.status)) {setError(t('计算服务繁忙，请稍候重新选择。','The runtime is busy. Try selecting again in a moment.'));setChoice('');return}
+        setError(executable ? t('插件未能计算此域名的 NS，请检查配置或权限。','Could not calculate NS for this domain. Check configuration and access.') : t('读取 NS 失败，请确认服务商中已添加该完整域名，且密钥有读取权限。', 'Add this exact domain with the provider and check read permissions.'))
       })
     return () => request.abort()
-  }, [selected, personal, target?.id])
+  }, [selected, personal, target?.id, executable])
 
   async function apply() {
-    if (!ns?.length || !target || busy) return
+    if (!ns?.length || !target || busy || uncertain || submitting.current) return
+    submitting.current = true
     setBusy(true)
     try {
       await axios.put('/api/domains/' + target.id + '/nameservers', {
-        nameservers: ns, ...(personal ? { user_plugin_id: personal } : { plugin_id: selected.preset.id }),
+        nameservers: ns, ...(executable ? { wasm_user_plugin_id: personal } : personal ? { user_plugin_id: personal } : { plugin_id: selected.preset.id }),
       }, { timeout: 60000 })
       done()
     } catch (e) {
-      setError(e.response?.data?.error || t('更新失败，请重新读取 NS。', 'Refresh the nameservers and try again.'))
+      const status = e.response?.status
+      if (!status || status >= 500) {
+        setUncertain(true)
+        setError(t('委派结果尚未确认，可能已有部分变更。请关闭后核对域名状态和父区 NS，不要重复提交。','The delegation result is unconfirmed and may be partial. Close and check domain status and the parent NS before another attempt.'))
+      } else setError(status === 409 ? t('配置已变化，请重新读取 NS 后确认。','Configuration changed. Read a fresh preview before confirming.')
+        : t('请求被拒绝，请核对权限和域名状态。','Request rejected. Check access and domain status.'))
       setNS(null)
       setChoice('')
-    } finally { setBusy(false) }
+    } finally { submitting.current = false; setBusy(false) }
   }
   const label = domain ? t('插件来源', 'Connection') : t('选择域名', 'Select a domain')
   return <dialog ref={ref} className="plugin-modal" aria-labelledby="connect-title"
-    onCancel={e => { e.preventDefault(); if (!busy) close() }}>
+    onCancel={e => { e.preventDefault(); if (!busy) dismiss() }}>
     <form onSubmit={e => { e.preventDefault(); apply() }}>
       <header><h2 id="connect-title">{domain?.full_domain || plugin?.manifest.name}</h2>
-        <button type="button" className="icon-button" disabled={busy} onClick={close} aria-label={t('关闭', 'Close')}><X size={18} /></button>
+        <button type="button" className="icon-button" disabled={busy} onClick={dismiss} aria-label={t('关闭', 'Close')}><X size={18} /></button>
       </header>
       {options?.length === 0 ? <p>{domain ? t('还没有可用的插件。', 'No connections yet.') : t('暂无可用的域名。', 'No active domains.')}{' '}
         <Link href={domain ? '/plugins' : '/'}>{domain ? t('管理插件', 'Manage plugins') : t('查找域名', 'Find a domain')}</Link></p>
         : options ? <div className="y-field"><label htmlFor="ns-source">{label}</label>
-          <ChoiceSelect id="ns-source" value={choice} disabled={busy} options={options} placeholder={label}
+          <ChoiceSelect id="ns-source" value={choice} disabled={busy || uncertain} options={options} placeholder={label}
             onValueChange={id => { if (id !== choice) { setNS(null); setError(''); setChoice(id) } }} />
         </div> : !error && <LoaderCircle className="animate-spin" />}
+      {partial && <p className="plugin-note">{t('部分插件来源未能读取，当前仅列出已确认可用的连接。','Some sources are unavailable. Only verified connections are listed.')}</p>}
       {selected && !ns && !error && <p>{t('正在读取域名服务器…', 'Reading nameservers…')}</p>}
       {ns && <><div className="plugin-servers"><strong><Globe2 size={16} />{target.full_domain}</strong>
         {ns.map(host => <code key={host}>{host}</code>)}</div>
-        <p className="plugin-warning">{t('确认后将替换当前 NS。切换到外部服务会移除本站托管的子区，请先在新服务商配置解析记录。', 'This replaces the current NS and removes the local child zone for external DNS. Set up your records at the new provider first.')}</p></>}
+        <p className="plugin-warning">{t('确认后将替换当前 NS 并移除本站托管的子区。记录不会自动迁移；请先备份原记录，在新服务商配置解析并核对父区 DS。', 'This replaces the current NS and removes the local child zone. Records are not copied. Back up the old records, set up the new provider and check the parent DS first.')}</p></>}
       {error && <p role="alert">{error}</p>}
-      <footer><button type="button" className="button" onClick={close} disabled={busy}>{t('取消', 'Cancel')}</button>
-        <button type="submit" className="button button-primary" disabled={!ns?.length || busy}>{busy ? <><LoaderCircle size={16} className="animate-spin" />{t('正在更换…', 'Applying…')}</> : t('确认更换 NS', 'Confirm NS change')}</button>
+      <footer><button type="button" className="button" onClick={dismiss} disabled={busy}>{t('取消', 'Cancel')}</button>
+        <button type="submit" className="button button-primary" disabled={!ns?.length || busy || uncertain}>{busy ? <><LoaderCircle size={16} className="animate-spin" />{t('正在更换…', 'Applying…')}</> : t('确认更换 NS', 'Confirm NS change')}</button>
       </footer>
     </form>
   </dialog>

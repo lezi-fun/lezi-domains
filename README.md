@@ -55,7 +55,9 @@ docker compose --profile powerdns up -d --build
 
 在「管理后台 → 插件中心」下载示例、上传 JSON 清单并配置 OAuth、Zerexa、Noxc、PowerDNS、Cloudflare、腾讯云 DNSPod 和 NS 预设。站点可按根域名配置权威服务器和父区 NS 委派。管理员开放个人使用后，用户可以在「我的插件」保存自己的云服务凭据和 NS 预设，预览并确认更换域名服务器。支持的协议、接入流程与管理接口见[插件开发指南](docs/plugins.md)。其他服务调用本站仍用[合作方 API](docs/partner-api.md)。
 
-升级时先备份数据库，按顺序执行迁移至 `000042`。已有 Compose 部署可运行 `docker compose up -d --build app frontend`，API 启动前会自动执行迁移。原有 `ZEREXA_*`、`NOXC_*` 环境配置继续生效。要保存站点或个人密钥，请在根目录 `.env` 设置并妥善备份 `PLUGIN_ENCRYPTION_KEY`，可用 `openssl rand -hex 32` 生成。所有 API 实例使用同一值。
+也可以上传包含独立代码的 `.ldplugin` 包，无需重新编译 Go 主程序。第一版沙箱只开放 `dns.nameservers`：插件按域名和非机密配置计算候选 NS，无 WASI、联网或读取密钥的能力。管理员试运行不会修改 DNS；个人委派必须先预览再确认。安装与禁用见[可执行插件运维](docs/wasm-plugin-operations.md)，编写和打包 TinyGo 示例见[插件 SDK](docs/plugin-sdk.md)。这里不提供插件市场或在线覆盖升级。
+
+升级时先备份数据库，按顺序执行当前版本的全部迁移（可执行插件需要 `000043`）。已有 Compose 部署可运行 `docker compose up -d --build app frontend`，API 启动前会自动执行迁移。原有 `ZEREXA_*`、`NOXC_*` 环境配置继续生效。要保存站点或个人密钥，请在根目录 `.env` 设置并妥善备份 `PLUGIN_ENCRYPTION_KEY`，可用 `openssl rand -hex 32` 生成。所有 API 实例使用同一值。
 
 ## 管理员分配域名
 
