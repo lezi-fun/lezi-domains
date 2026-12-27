@@ -241,12 +241,13 @@ func TestPluginOAuthStateAndAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	createTestUser(t, db, "existing@site.test", true)
+	existing := createTestUser(t, db, "existing@site.test", true)
 	identity := plugins.Identity{Email: "EXISTING@site.test", Verified: true, Subject: "one", Username: "demo"}
-	if _, err := h.pluginAccount(t.Context(), p, identity, "127.0.0.1"); err != errExistingEmail {
-		t.Fatal("email takeover", err)
+	// A provider-verified email auto-binds to the same-email account.
+	if bound, err := h.pluginAccount(t.Context(), p, identity, "127.0.0.1"); err != nil || bound.ID != existing.ID {
+		t.Fatal("same-email auto-bind", bound, err)
 	}
-	identity.Email = "new@site.test"
+	identity = plugins.Identity{Email: "new@site.test", Verified: true, Subject: "two", Username: "demo"}
 	for _, invalid := range []plugins.Identity{
 		{Verified: false, Subject: "other", Email: identity.Email, Username: "demo"},
 		{Verified: true, Subject: "other", Email: partnerServiceEmail, Username: "demo"},

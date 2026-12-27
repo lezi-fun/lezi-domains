@@ -39,7 +39,7 @@ func providerFixture(t *testing.T, f fakeProvider) (*gorm.DB, *config.Config) {
 	}
 	t.Cleanup(func() { sql.Close() })
 	sql.SetMaxOpenConns(1)
-	if err := db.AutoMigrate(&Record{}, &UserConfig{}, &models.RootDomain{}); err != nil {
+	if err := db.AutoMigrate(&Record{}, &UserConfig{}, &models.RootDomain{}, &models.User{}, &models.OAuthIdentity{}, &models.OAuthEmailChallenge{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range Examples() {
@@ -273,8 +273,8 @@ func TestPluginUserInfo(t *testing.T) {
 	if _, err := exchange(); err != ErrIdentity {
 		t.Fatal("explicit unverified accepted", err)
 	}
-	if id, _, ok := parseIdentity([]byte(userInfo), true); !ok || !id.Verified {
-		t.Fatal("trusted Noxc unverified identity rejected", id, ok)
+	if id, _, ok := parseIdentity([]byte(userInfo), true); !ok || id.Verified || !id.Unverified {
+		t.Fatal("Noxc unverified identity not marked for email code", id, ok)
 	}
 	userInfo = `{"success":false,"message":"nope"}`
 	if _, err := exchange(); err != ErrIdentity {

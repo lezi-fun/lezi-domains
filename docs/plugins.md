@@ -37,11 +37,11 @@ Zerexa 和 Noxc 随程序内置。其余六个示例需要手动安装，初始�
 | `client_auth` | `basic`（默认）或 `post` |
 | `scopes` | 空格分隔，默认 `openid profile email` |
 
-登录页从公开配置读取入口。用户点击后访问 `GET /api/auth/plugins/{id}`。驱动使用授权码和 PKCE S256，请求与回调绑定同一个浏览器、插件 ID 和配置版本，初始校验 Cookie 有效期 10 分钟。回调通过 Bearer 令牌请求 UserInfo，必须返回用户 ID（`sub` 或 `id`，字符串或数字）和有效的 `email`，可选 `preferred_username`/`username`。除下述 `noxc-login` 外，`email_verified` 明确为 `false` 时拒绝登录；服务商未返回该字段时按管理员已信任该服务商处理（已有同邮箱账号不会被合并）。响应可以是标准格式，也可以是 `{success, data}` 信封包装。
+登录页从公开配置读取入口。用户点击后访问 `GET /api/auth/plugins/{id}`。驱动使用授权码和 PKCE S256，请求与回调绑定同一个浏览器、插件 ID 和配置版本，初始校验 Cookie 有效期 10 分钟。回调通过 Bearer 令牌请求 UserInfo，必须返回用户 ID（`sub` 或 `id`，字符串或数字）和有效的 `email`，可选 `preferred_username`/`username`。除下述 `noxc-login` 外，`email_verified` 明确为 `false` 时拒绝登录；服务商未返回该字段时按管理员已信任该服务商处理。服务商已验证的邮箱首次登录时自动绑定同邮箱的已有账号，一个账号可以绑定多个 OAuth 身份。响应可以是标准格式，也可以是 `{success, data}` 信封包装。
 
-Noxc 登录使用 `noxc-login` 示例清单。在 Noxc 登记回调地址 `https://feok.uk/api/auth/plugins/noxc-login/callback`（自建站点替换为自己的域名），站点配置填：`authorize_url` 为 `https://nic.299282.xyz/oauth/authorize`，`token_url` 为 `https://nic.299282.xyz/oauth/token`，`userinfo_url` 为 `https://nic.299282.xyz/oauth/userinfo`，`scopes` 为 `user:read`，`client_auth` 用 `basic`。Noxc 的 UserInfo 返回用户 ID 与邮箱即可完成登录；`noxc-login` 被明确信任，即使 `email_verified` 为 `false` 也放行。
+Noxc 登录使用 `noxc-login` 示例清单。在 Noxc 登记回调地址 `https://feok.uk/api/auth/plugins/noxc-login/callback`（自建站点替换为自己的域名），站点配置填：`authorize_url` 为 `https://nic.299282.xyz/oauth/authorize`，`token_url` 为 `https://nic.299282.xyz/oauth/token`，`userinfo_url` 为 `https://nic.299282.xyz/oauth/userinfo`，`scopes` 为 `user:read`，`client_auth` 用 `basic`。Noxc 的 UserInfo 返回用户 ID 与邮箱即可登录；若 `email_verified` 为 `false`，首次登录会向该邮箱发送 6 位验证码（10 分钟有效、最多尝试 5 次、60 秒后可重发），验码成功后才绑定同邮箱账号或新建账号，之后同一 Noxc 账号直接登录、不再发码。
 
-账号按插件 ID 和 `sub` 识别。新用户获得普通权限，遇到已有同名邮箱会提示使用原登录方式。只接入信任的身份提供方，暂停前为用户保留登录渠道。已有账号绑定时只能轮换密钥，不能更换端点、客户端或卸载。
+账号按插件 ID 和 `sub` 识别（`oauth_identities` 表，一个账号可绑定多个 OAuth）。新用户获得普通权限；同邮箱已有账号在邮箱所有权确认后自动绑定。只接入信任的身份提供方，暂停前为用户保留登录渠道。已有账号绑定时只能轮换密钥，不能更换端点、客户端或卸载。
 
 ## 配置权威服务器和云端父区
 
@@ -113,7 +113,7 @@ Noxc 使用开放接口密钥时，用户主动删除可尝试释放名称。合
 ## 部署与密钥
 
 1. 备份数据库。在仓库根目录的 `.env` 中设置 `PLUGIN_ENCRYPTION_KEY`。建议用 `openssl rand -hex 32` 生成随机值，单独备份，并给所有 API 实例设置相同的值。配置或更改服务器密钥后重新创建 API 容器。
-2. 使用 Compose 时执行 `docker compose up -d --build app frontend`。`app` 依赖 `migrate`，会按顺序执行到 [000042](../migrations/000042_plugin_providers.up.sql)。原有根域名的新绑定字段默认为空，继续使用原来的服务器。自行部署时先应用迁移，再更新 API 和前端。
+2. 使用 Compose 时执行 `docker compose up -d --build app frontend`。`app` 依赖 `migrate`，会按顺序执行到 [000043](../migrations/000043_oauth_identities_email_challenges.up.sql)。原有根域名的新绑定字段默认为空，继续使用原来的服务器。自行部署时先应用迁移，再更新 API 和前端。
 3. 检查插件卡片显示的配置来源。内置 Zerexa 读取 `ZEREXA_API_BASE`、`ZEREXA_PARTNER_ID`、`ZEREXA_PARTNER_KEY`。内置 Noxc 读取 `NOXC_API_BASE`、`NOXC_PARTNER_KEY`。已使用这些变量的站点可继续使用，无需重新输入密钥。上传的插件不会继承内置凭据。
 
 后台配置优先于环境变量。`domain_plugins` 存储清单、状态、地址、合作方 ID 和经 AES-GCM 加密的密钥。后台列表与下载清单都不返回 API 密钥。服务器加密密钥不足 32 个字符时无法保存新凭据。密钥解密失败时对应插件停止接受新注册，界面提示恢复原加密密钥或重新录入凭据。

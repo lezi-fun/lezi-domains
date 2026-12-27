@@ -161,7 +161,20 @@ func bindings(db *gorm.DB, id, kind string) (int64, error) {
 	case DNS:
 		q = db.Model(&models.RootDomain{}).Where("dns_plugin_id = ?", id)
 	case Login:
-		q = db.Unscoped().Model(&models.User{}).Where("provider = ?", id)
+		// Identities live in oauth_identities; legacy accounts may only
+		// carry the provider on the user row.
+		var legacy int64
+		if err := db.Unscoped().Model(&models.User{}).Where("provider = ?", id).Count(&legacy).Error; err != nil {
+			return 0, err
+		}
+		q = db.Model(&models.OAuthIdentity{}).Where("provider = ?", id)
+		if err := q.Count(&count).Error; err != nil {
+			return 0, err
+		}
+		if legacy > count {
+			return legacy, nil
+		}
+		return count, nil
 	case Registrar:
 		q = db.Model(&models.RootDomain{}).Where("provider = ?", id)
 	case Nameservers:

@@ -125,9 +125,11 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 			auth.POST("/verify-email", userHandler.VerifyEmail)
 
 			// OAuth 路由
-			oauthHandler := handler.NewOAuthHandler(db, cfg)
+			oauthHandler := handler.NewOAuthHandlerWithMailer(db, cfg, mailer)
 			auth.GET("/plugins/:id", oauthHandler.PluginLogin)
 			auth.GET("/plugins/:id/callback", oauthHandler.PluginCallback)
+			auth.POST("/plugins/:id/email-code", oauthHandler.PluginEmailCode)
+			auth.POST("/plugins/:id/email-code/resend", oauthHandler.PluginEmailCodeResend)
 			auth.GET("/github", oauthHandler.GithubLogin)
 			auth.GET("/github/callback", oauthHandler.GithubCallback)
 			auth.GET("/google", oauthHandler.GoogleLogin)

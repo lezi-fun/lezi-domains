@@ -44,18 +44,22 @@ type Identity struct {
 	Subject  string `json:"sub"`
 	Email    string `json:"email"`
 	Verified bool   `json:"email_verified"`
-	Username string `json:"preferred_username"`
+	// Unverified is set only when the provider explicitly reports
+	// email_verified=false and the plugin is allowed to continue into a
+	// local email-code challenge (Noxc). Verified stays false then.
+	Unverified bool   `json:"-"`
+	Username   string `json:"preferred_username"`
 }
 
 var ErrIdentity = errors.New("could not verify OAuth identity")
 
 // Provider responses in the wild deviate from RFC 6749 / OIDC: Noxc wraps
 // payloads in a {success, ...} envelope, may use numeric ids, and may report
-// email_verified=false for accounts the site owner has chosen to trust.
-// Parse tolerantly. Only the explicitly trusted Noxc login plugin may bypass
-// an unverified-email assertion; other providers still reject it. Only field
-// names (never values) are logged on failure so a rejected login stays
-// diagnosable.
+// email_verified=false. Parse tolerantly. Only the Noxc login plugin may
+// continue with an explicitly unverified email, and then only into a local
+// email-code challenge on first login; other providers still reject it.
+// Only field names (never values) are logged on failure so a rejected login
+// stays diagnosable.
 func identityKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -154,7 +158,7 @@ func identityDiag(m map[string]any, user Identity, verified, present bool) strin
 		len(user.Subject), validText(user.Subject, 255))
 }
 
-func parseIdentity(data []byte, trustUnverified bool) (Identity, string, bool) {
+func parseIdentity(data []byte, allowUnverified bool) (Identity, string, bool) {
 	root, ok := decodeObject(data)
 	if !ok {
 		return Identity{}, "userinfo not a JSON object", false
@@ -167,12 +171,12 @@ func parseIdentity(data []byte, trustUnverified bool) (Identity, string, bool) {
 	}
 	verified, present := fieldVerified(m)
 	// An admin-configured provider that omits the flag entirely is trusted
-	// for the email it asserts. Noxc is additionally trusted when it
-	// explicitly reports email_verified=false, per the site owner's choice.
-	// Existing local emails are never merged by plugin login, so this cannot
-	// take over an account.
-	user.Verified = !present || verified || trustUnverified
-	if !user.Verified || !validText(user.Subject, 255) || len(user.Email) > 100 {
+	// for the email it asserts. An explicit false is only carried through
+	// for Noxc, marked Unverified so the handler can require a local email
+	// code before the identity is first bound to an account.
+	user.Verified = !present || verified
+	user.Unverified = present && !verified && allowUnverified
+	if (!user.Verified && !user.Unverified) || !validText(user.Subject, 255) || len(user.Email) > 100 {
 		return Identity{}, identityDiag(m, user, verified, present), false
 	}
 	addr, err := mail.ParseAddress(user.Email)

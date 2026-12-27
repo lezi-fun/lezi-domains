@@ -63,6 +63,67 @@ export function Login({ next, register, oauthError }: {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [unverifiedToken, setUnverifiedToken] = useState('')
+  const [emailChallenge, setEmailChallenge] = useState<{ token: string; provider: string } | null>(null)
+  const [resendWait, setResendWait] = useState(0)
+
+  // First Noxc login with a provider-unverified email lands here with a
+  // challenge token in the fragment; a 6-digit code was mailed to that
+  // address. Clear the fragment so the token stays out of history.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.hash.slice(1))
+    const token = params.get('oauth_email_challenge')
+    const provider = params.get('provider')
+    if (!token || !provider) return
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
+    setEmailChallenge({ token, provider })
+    setResendWait(60)
+    setNotice(t('该邮箱尚未在服务商处验证，验证码已发送到你的邮箱，请输入 6 位验证码完成首次登录。',
+      'Your provider has not verified this email. We sent a 6-digit code to it; enter it to finish your first sign-in.'))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    if (resendWait <= 0) return
+    const timer = window.setTimeout(() => setResendWait(wait => wait - 1), 1000)
+    return () => window.clearTimeout(timer)
+  }, [resendWait])
+
+  async function submitEmailCode(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy || !emailChallenge) return
+    const code = String(new FormData(event.currentTarget).get('code')).trim()
+    setBusy(true)
+    setError('')
+    try {
+      const result = await api<{ token: string }>(
+        '/auth/plugins/' + encodeURIComponent(emailChallenge.provider) + '/email-code',
+        { method: 'POST', body: { challenge: emailChallenge.token, code } },
+      )
+      const next = localReturnPath(sessionStorage.getItem(oauthReturnKey))
+      sessionStorage.removeItem(oauthReturnKey)
+      await signIn(result.token)
+      router.replace(next === '/dashboard' || next.startsWith('/dashboard?') ? returnTo : next)
+    } catch (failure) {
+      setError(errorText(failure, t('验证码不正确或已过期，请重试。', 'That code is incorrect or expired. Please try again.')))
+      setBusy(false)
+    }
+  }
+
+  async function resendEmailCode() {
+    if (busy || !emailChallenge || resendWait > 0) return
+    setBusy(true)
+    setError('')
+    try {
+      await api('/auth/plugins/' + encodeURIComponent(emailChallenge.provider) + '/email-code/resend',
+        { method: 'POST', body: { challenge: emailChallenge.token } })
+      setResendWait(60)
+      setNotice(t('新的验证码已发送，请查收邮箱。', 'A new code was sent. Check your inbox.'))
+    } catch (failure) {
+      setError(errorText(failure, t('暂时无法发送验证码，请稍后再试。', 'Could not send a code right now. Please try again later.')))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function submitEmail(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -145,9 +206,28 @@ export function Login({ next, register, oauthError }: {
     {oauthError && <p role="alert" className="feedback error">
       {oauthError === 'email_in_use' ? t('此邮箱已有账号，请使用原登录方式。', 'Use the existing sign-in method for this email.')
         : oauthError === 'unverified_identity' ? t('未能核验身份，请确认服务商已验证你的邮箱。', 'Check that your provider has verified your email.')
+        : oauthError === 'email_code_rate_limited' ? t('验证码发送太频繁，请等一分钟后重新登录获取验证码。', 'Too many codes requested. Wait a minute, then sign in again to get a new code.')
         : t('授权未完成，请重新登录。', 'Authorization was not completed. Please try again.')}
     </p>}
-    {providers.map(({ name, id, icon }, index) => <a key={id}
+    {notice && !emailChallenge && <p role="status" className="feedback positive">{notice}</p>}
+    {emailChallenge && <form onSubmit={submitEmailCode} className="form-stack">
+      {notice && <p role="status" className="feedback positive">{notice}</p>}
+      <label>{t('邮箱验证码', 'Email verification code')}
+        <input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} required autoFocus />
+      </label>
+      {error && <p role="alert" className="feedback error">{error}</p>}
+      <button type="submit" className="button button-primary login-action" disabled={busy}>
+        <ShieldCheck size={20} aria-hidden />
+        <span>{busy ? t('验证中', 'Verifying') : t('验证并登录', 'Verify and sign in')}</span>
+      </button>
+      <button type="button" className="button button-quiet login-action" disabled={busy || resendWait > 0} onClick={resendEmailCode}>
+        <Mail size={20} aria-hidden />
+        <span>{resendWait > 0
+          ? t('重新发送验证码（' + resendWait + ' 秒）', 'Resend code (' + resendWait + 's)')
+          : t('重新发送验证码', 'Resend code')}</span>
+      </button>
+    </form>}
+    {!emailChallenge && providers.map(({ name, id, icon }, index) => <a key={id}
       className={'button login-action ' + (index === 0 ? 'button-primary' : 'button-quiet')} href={'/api/auth/' + id}
       onClick={event => {
         if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0) return
@@ -159,8 +239,8 @@ export function Login({ next, register, oauthError }: {
       }}>
       {icon}<span>{t('使用 ' + name + ' 继续', 'Continue with ' + name)}</span>
     </a>)}
-    {providers.length > 0 && <p className="fine-print">{t('或使用邮箱', 'Or use email')}</p>}
-    {unverifiedToken
+    {!emailChallenge && providers.length > 0 && <p className="fine-print">{t('或使用邮箱', 'Or use email')}</p>}
+    {emailChallenge ? null : unverifiedToken
       ? <button type="button" className="button button-primary login-action" disabled={busy} onClick={resendAndContinue}>
           <Mail size={20} aria-hidden />
           <span>{busy ? t('提交中', 'Submitting') : t('重新发送验证邮件并继续', 'Resend verification email and continue')}</span>

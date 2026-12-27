@@ -19,18 +19,24 @@ import (
 
 	"opendomain/internal/config"
 	"opendomain/internal/models"
+	"opendomain/internal/services"
 	"opendomain/pkg/timeutil"
 )
 
 // OAuthHandler OAuth 处理器
 type OAuthHandler struct {
-	db  *gorm.DB
-	cfg *config.Config
+	db     *gorm.DB
+	cfg    *config.Config
+	mailer *services.Mailer
 }
 
 // NewOAuthHandler 创建 OAuth 处理器
 func NewOAuthHandler(db *gorm.DB, cfg *config.Config) *OAuthHandler {
-	return &OAuthHandler{db: db, cfg: cfg}
+	return &OAuthHandler{db: db, cfg: cfg, mailer: services.NewMailer(services.NewSMTPMailer(cfg))}
+}
+
+func NewOAuthHandlerWithMailer(db *gorm.DB, cfg *config.Config, mailer *services.Mailer) *OAuthHandler {
+	return &OAuthHandler{db: db, cfg: cfg, mailer: mailer}
 }
 
 func (h *OAuthHandler) githubOAuthConfig() *oauth2.Config {

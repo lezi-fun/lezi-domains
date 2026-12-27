@@ -224,6 +224,50 @@ func VerifyEmailMail(locale, siteName, to, username, link string) (*Mail, error)
 	return renderMail(to, subject, l)
 }
 
+// OAuthEmailCodeMail builds the first-login verification-code message for an
+// OAuth identity whose provider did not verify the email (Noxc).
+func OAuthEmailCodeMail(locale, siteName, to, username, provider, code string) (*Mail, error) {
+	locale = NormalizeLocale(locale)
+	siteName = siteNameOrDefault(siteName)
+	if provider == "" {
+		provider = "OAuth"
+	}
+	l := &emailLayout{Lang: locale, SiteName: siteName, Footer: footerFor(locale, siteName)}
+	var subject string
+	if locale == LocaleEnUS {
+		subject = fmt.Sprintf("[%s] Your sign-in verification code", siteName)
+		l.Heading = "Verify your email to finish signing in"
+		l.Preheader = "Enter the 6-digit code to bind your " + provider + " account."
+		if username != "" {
+			l.Greeting = "Hi " + username + ","
+		}
+		l.Paragraphs = []string{
+			"You are signing in to " + siteName + " with " + provider + " for the first time, and " + provider + " has not verified this email address. Enter this code on the sign-in page to confirm the email is yours:",
+		}
+		l.Rows = []emailRow{{Label: "Verification code", Value: code}}
+		l.Notes = []string{
+			"This code expires in 10 minutes and can only be used once.",
+			"If you didn't try to sign in, ignore this email; no account will be bound.",
+		}
+	} else {
+		subject = fmt.Sprintf("[%s] 你的登录验证码", siteName)
+		l.Heading = "验证邮箱以完成登录"
+		l.Preheader = "输入 6 位验证码，绑定你的 " + provider + " 账号。"
+		if username != "" {
+			l.Greeting = username + "，你好："
+		}
+		l.Paragraphs = []string{
+			"你正在首次使用 " + provider + " 登录 " + siteName + "，而 " + provider + " 尚未验证这个邮箱。请在登录页输入下面的验证码，确认邮箱属于你本人：",
+		}
+		l.Rows = []emailRow{{Label: "验证码", Value: code}}
+		l.Notes = []string{
+			"该验证码 10 分钟内有效，且只能使用一次。",
+			"如果这不是你本人的操作，请忽略本邮件，不会绑定任何账号。",
+		}
+	}
+	return renderMail(to, subject, l)
+}
+
 // ResetPasswordMail builds the password reset message.
 func ResetPasswordMail(locale, siteName, to, username, link string) (*Mail, error) {
 	locale = NormalizeLocale(locale)

@@ -23,7 +23,7 @@ const sampleManifest = `{"schema_version":1,"name":"Demo","id":"demo","driver":"
 func pluginTest(t *testing.T) (*gin.Engine, *gorm.DB, *config.Config) {
 	t.Helper()
 	db := newTestDB(t)
-	if err := db.AutoMigrate(&plugins.Record{}, &models.RootDomain{}, &models.Domain{}, &models.SystemSetting{}); err != nil {
+	if err := db.AutoMigrate(&plugins.Record{}, &models.RootDomain{}, &models.Domain{}, &models.SystemSetting{}, &models.OAuthIdentity{}, &models.OAuthEmailChallenge{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&[]plugins.Record{{ID: "zerexa", Enabled: true}, {ID: "noxc", Enabled: true}}).Error; err != nil {
