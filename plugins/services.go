@@ -50,10 +50,12 @@ type Identity struct {
 var ErrIdentity = errors.New("could not verify OAuth identity")
 
 // Provider responses in the wild deviate from RFC 6749 / OIDC: Noxc wraps
-// payloads in a {success, ...} envelope, may use numeric ids, and does not
-// necessarily return email_verified. Parse tolerantly, but an explicit
-// email_verified=false still rejects the login. Only field names (never
-// values) are logged on failure so a rejected login stays diagnosable.
+// payloads in a {success, ...} envelope, may use numeric ids, and may report
+// email_verified=false for accounts the site owner has chosen to trust.
+// Parse tolerantly. Only the explicitly trusted Noxc login plugin may bypass
+// an unverified-email assertion; other providers still reject it. Only field
+// names (never values) are logged on failure so a rejected login stays
+// diagnosable.
 func identityKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -152,7 +154,7 @@ func identityDiag(m map[string]any, user Identity, verified, present bool) strin
 		len(user.Subject), validText(user.Subject, 255))
 }
 
-func parseIdentity(data []byte) (Identity, string, bool) {
+func parseIdentity(data []byte, trustUnverified bool) (Identity, string, bool) {
 	root, ok := decodeObject(data)
 	if !ok {
 		return Identity{}, "userinfo not a JSON object", false
@@ -164,10 +166,12 @@ func parseIdentity(data []byte) (Identity, string, bool) {
 		Username: fieldText(m, "preferred_username", "username", "name", "login", "nickname"),
 	}
 	verified, present := fieldVerified(m)
-	// An admin-configured provider that omits the flag entirely (Noxc) is
-	// trusted for the email it asserts; existing local emails are never
-	// merged by plugin login, so this cannot take over an account.
-	user.Verified = !present || verified
+	// An admin-configured provider that omits the flag entirely is trusted
+	// for the email it asserts. Noxc is additionally trusted when it
+	// explicitly reports email_verified=false, per the site owner's choice.
+	// Existing local emails are never merged by plugin login, so this cannot
+	// take over an account.
+	user.Verified = !present || verified || trustUnverified
 	if !user.Verified || !validText(user.Subject, 255) || len(user.Email) > 100 {
 		return Identity{}, identityDiag(m, user, verified, present), false
 	}
@@ -262,7 +266,7 @@ func (p Plugin) Exchange(ctx context.Context, callback, code, verifier string) (
 		log.Printf("oauth plugin %s: userinfo status %d", p.Manifest.ID, resp.StatusCode)
 		return Identity{}, ErrIdentity
 	}
-	user, diag, ok := parseIdentity(data)
+	user, diag, ok := parseIdentity(data, p.Manifest.ID == "noxc-login")
 	if !ok {
 		log.Printf("oauth plugin %s: identity rejected, %s", p.Manifest.ID, diag)
 		return Identity{}, ErrIdentity

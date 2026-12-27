@@ -273,6 +273,9 @@ func TestPluginUserInfo(t *testing.T) {
 	if _, err := exchange(); err != ErrIdentity {
 		t.Fatal("explicit unverified accepted", err)
 	}
+	if id, _, ok := parseIdentity([]byte(userInfo), true); !ok || !id.Verified {
+		t.Fatal("trusted Noxc unverified identity rejected", id, ok)
+	}
 	userInfo = `{"success":false,"message":"nope"}`
 	if _, err := exchange(); err != ErrIdentity {
 		t.Fatal("error envelope accepted", err)
@@ -286,7 +289,7 @@ func TestPluginUserInfo(t *testing.T) {
 }
 
 func TestIdentityDiagOmitsValues(t *testing.T) {
-	_, diag, ok := parseIdentity([]byte(`{"sub":"123","email":"secret@site.test","email_verified":false}`))
+	_, diag, ok := parseIdentity([]byte(`{"sub":"123","email":"secret@site.test","email_verified":false}`), false)
 	if ok || diag == "" {
 		t.Fatal("expected rejection with diag", diag)
 	}

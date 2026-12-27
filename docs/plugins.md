@@ -37,9 +37,9 @@ Zerexa 和 Noxc 随程序内置。其余六个示例需要手动安装，初始�
 | `client_auth` | `basic`（默认）或 `post` |
 | `scopes` | 空格分隔，默认 `openid profile email` |
 
-登录页从公开配置读取入口。用户点击后访问 `GET /api/auth/plugins/{id}`。驱动使用授权码和 PKCE S256，请求与回调绑定同一个浏览器、插件 ID 和配置版本，初始校验 Cookie 有效期 10 分钟。回调通过 Bearer 令牌请求 UserInfo，必须返回用户 ID（`sub` 或 `id`，字符串或数字）和有效的 `email`，可选 `preferred_username`/`username`。`email_verified` 明确为 `false` 时拒绝登录；服务商未返回该字段时按管理员已信任该服务商处理（已有同邮箱账号不会被合并）。响应可以是标准格式，也可以是 `{success, data}` 信封包装。
+登录页从公开配置读取入口。用户点击后访问 `GET /api/auth/plugins/{id}`。驱动使用授权码和 PKCE S256，请求与回调绑定同一个浏览器、插件 ID 和配置版本，初始校验 Cookie 有效期 10 分钟。回调通过 Bearer 令牌请求 UserInfo，必须返回用户 ID（`sub` 或 `id`，字符串或数字）和有效的 `email`，可选 `preferred_username`/`username`。除下述 `noxc-login` 外，`email_verified` 明确为 `false` 时拒绝登录；服务商未返回该字段时按管理员已信任该服务商处理（已有同邮箱账号不会被合并）。响应可以是标准格式，也可以是 `{success, data}` 信封包装。
 
-Noxc 登录使用 `noxc-login` 示例清单。在 Noxc 登记回调地址 `https://feok.uk/api/auth/plugins/noxc-login/callback`（自建站点替换为自己的域名），站点配置填：`authorize_url` 为 `https://nic.299282.xyz/oauth/authorize`，`token_url` 为 `https://nic.299282.xyz/oauth/token`，`userinfo_url` 为 `https://nic.299282.xyz/oauth/userinfo`，`scopes` 为 `user:read`，`client_auth` 用 `basic`。Noxc 的 UserInfo 返回用户 ID 与邮箱即可完成登录，不要求 `email_verified` 字段。
+Noxc 登录使用 `noxc-login` 示例清单。在 Noxc 登记回调地址 `https://feok.uk/api/auth/plugins/noxc-login/callback`（自建站点替换为自己的域名），站点配置填：`authorize_url` 为 `https://nic.299282.xyz/oauth/authorize`，`token_url` 为 `https://nic.299282.xyz/oauth/token`，`userinfo_url` 为 `https://nic.299282.xyz/oauth/userinfo`，`scopes` 为 `user:read`，`client_auth` 用 `basic`。Noxc 的 UserInfo 返回用户 ID 与邮箱即可完成登录；`noxc-login` 被明确信任，即使 `email_verified` 为 `false` 也放行。
 
 账号按插件 ID 和 `sub` 识别。新用户获得普通权限，遇到已有同名邮箱会提示使用原登录方式。只接入信任的身份提供方，暂停前为用户保留登录渠道。已有账号绑定时只能轮换密钥，不能更换端点、客户端或卸载。
 
