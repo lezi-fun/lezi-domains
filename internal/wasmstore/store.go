@@ -33,10 +33,11 @@ var (
 	ErrKey      = errors.New("插件加密配置不可用，请联系管理员")
 	ErrBusy     = errors.New("插件工作区正忙，请稍后重试")
 	ErrGuest    = errors.New("插件未返回有效的域名服务器")
+	ErrTask     = errors.New("插件任务未返回有效结果")
 )
 
 func IsPluginError(err error) bool {
-	return errors.Is(err, ErrMissing) || errors.Is(err, ErrInvalid) || errors.Is(err, ErrConflict) || errors.Is(err, ErrKey) || errors.Is(err, ErrBusy) || errors.Is(err, ErrGuest)
+	return errors.Is(err, ErrMissing) || errors.Is(err, ErrInvalid) || errors.Is(err, ErrConflict) || errors.Is(err, ErrKey) || errors.Is(err, ErrBusy) || errors.Is(err, ErrGuest) || errors.Is(err, ErrTask) || errors.Is(err, ErrDenied)
 }
 
 // Neither record type may be passed to an HTTP renderer.
@@ -68,13 +69,16 @@ func (PersonalRecord) TableName() string { return "wasm_plugin_personal_configs"
 // List metadata is captured from the checked package at install. Lists never
 // select the bundle or ciphertext. Empty lists encode as [], not null.
 type View struct {
-	Manifest    json.RawMessage `json:"manifest"`
-	Digest      string          `json:"digest"`
-	AdminSchema json.RawMessage `json:"admin_schema,omitempty"`
-	UserSchema  json.RawMessage `json:"user_schema"`
-	Enabled     bool            `json:"enabled"`
-	UserEnabled bool            `json:"user_enabled"`
-	Configured  bool            `json:"configured"`
+	Manifest         json.RawMessage `json:"manifest"`
+	Digest           string          `json:"digest"`
+	AdminSchema      json.RawMessage `json:"admin_schema,omitempty"`
+	UserSchema       json.RawMessage `json:"user_schema"`
+	Enabled          bool            `json:"enabled"`
+	UserEnabled      bool            `json:"user_enabled"`
+	Configured       bool            `json:"configured"`
+	HostAdminGranted bool            `json:"host_admin_granted,omitempty"`
+	HostUserGranted  bool            `json:"host_user_granted,omitempty"`
+	HostConsented    bool            `json:"host_consented,omitempty"`
 }
 
 const maxInstalled = 128
@@ -114,7 +118,7 @@ func List(db *gorm.DB, user uint, administrative, canEncrypt bool) ([]View, erro
 		}
 		q = q.Joins("LEFT JOIN wasm_plugin_personal_configs AS c ON c.plugin_id = p.id AND c.user_id = ?", user).
 			Select("p.manifest, p.digest, p.user_schema, p.user_enabled, (c.plugin_id IS NOT NULL) AS configured").
-			Where("p.user_enabled OR c.plugin_id IS NOT NULL")
+			Where("p.user_enabled OR c.plugin_id IS NOT NULL OR EXISTS (SELECT 1 FROM wasm_plugin_host_consents AS hc WHERE hc.plugin_id = p.id AND hc.user_id = ?) OR EXISTS (SELECT 1 FROM wasm_plugin_host_values AS hv WHERE hv.plugin_id = p.id AND hv.scope = ? AND hv.actor_id = ?)", user, "user", user)
 	}
 	var rows []summary
 	if err := q.Order("p.id").Limit(maxInstalled + 1).Scan(&rows).Error; err != nil {
@@ -136,6 +140,30 @@ func List(db *gorm.DB, user uint, administrative, canEncrypt bool) ([]View, erro
 			v.AdminSchema = json.RawMessage(r.AdminSchema)
 		} else {
 			v.Enabled = v.UserEnabled && v.Configured && canEncrypt
+		}
+		var meta wasmplugin.Manifest
+		if json.Unmarshal(v.Manifest, &meta) != nil {
+			return nil, ErrInvalid
+		}
+		if requiresHostReview(meta) {
+			granted, err := hasGrant(db, meta.ID, v.Digest, "user")
+			if err != nil {
+				return nil, err
+			}
+			v.HostUserGranted = granted
+			if administrative {
+				granted, err = hasGrant(db, meta.ID, v.Digest, "admin")
+				if err != nil {
+					return nil, err
+				}
+				v.HostAdminGranted = granted
+			} else {
+				consented, err := hasConsent(db, meta.ID, v.Digest, user)
+				if err != nil {
+					return nil, err
+				}
+				v.HostConsented = consented
+			}
 		}
 		out = append(out, v)
 	}
@@ -346,7 +374,18 @@ func RemovePersonal(tx *gorm.DB, id string, user uint) error {
 	if user == 0 {
 		return ErrMissing
 	}
-	if _, err := locked(tx.Select("id"), id, "UPDATE"); err != nil {
+	r, err := locked(tx.Select("id", "user_enabled"), id, "UPDATE")
+	if err != nil {
+		return err
+	}
+	visible, err := personalVisible(tx, r, user)
+	if err != nil {
+		return err
+	}
+	if !visible {
+		return ErrMissing
+	}
+	if err := removeHostPersonal(tx, id, user); err != nil {
 		return err
 	}
 	return tx.Where("user_id = ? AND plugin_id = ?", user, id).Delete(&PersonalRecord{}).Error
@@ -366,6 +405,9 @@ func Uninstall(tx *gorm.DB, id string) error {
 	if n > 0 {
 		return ErrConflict
 	}
+	if err := removeHostAll(tx, id); err != nil {
+		return err
+	}
 	return tx.Delete(r).Error
 }
 
@@ -383,23 +425,52 @@ func ValidHost(s string) bool {
 	return true
 }
 
-// Read-only compute, no network or DNS writes. Caller provides a transaction
-// and holds the execution slot; only callers at the domain layer can apply NS.
+// Read-only computation. Only handlers that verified and locked an owned
+// zone may supply a ZoneContext. An admin's arbitrary test name is not proof.
 func Resolve(ctx context.Context, tx *gorm.DB, cfg *config.Config, id, scope string, user uint, domain string, test bool) ([]string, error) {
-	if !ValidHost(domain) || (scope != "user" || user == 0 || test) && (scope != "admin" || user != 0) {
+	return ResolveBound(ctx, tx, cfg, id, scope, user, domain, test, nil)
+}
+func ResolveBound(ctx context.Context, tx *gorm.DB, cfg *config.Config, id, scope string, actor uint, domain string, test bool, zone *ZoneContext) ([]string, error) {
+	if !ValidHost(domain) || (scope != "admin" && (scope != "user" || actor == 0 || test)) || (zone != nil && (!zone.valid() || zone.Domain != domain)) {
 		return nil, ErrInvalid
 	}
 	r, err := locked(tx, id, "SHARE")
 	if err != nil {
 		return nil, err
 	}
+	if scope == "user" && (!r.UserEnabled || !hasSchema(r.UserSchema)) {
+		return nil, ErrMissing
+	}
+	p, err := verified(r)
+	if err != nil {
+		return nil, err
+	}
+	if !p.HasCapability("dns.nameservers") {
+		return nil, ErrInvalid
+	}
+	if needsHostReview(p) && actor == 0 {
+		return nil, ErrDenied
+	}
+	data, err := invocationConfig(tx, cfg, r, p, scope, actor, test)
+	if err != nil {
+		return nil, err
+	}
+	input, _ := json.Marshal(map[string]string{"domain": domain})
+	output, _, err := execute(ctx, tx, cfg, r, p, scope, "resolve_nameservers", actor, zone, data, input)
+	if err != nil {
+		return nil, err
+	}
+	return nameservers(output)
+}
+func invocationConfig(tx *gorm.DB, cfg *config.Config, r *PackageRecord, p *wasmplugin.Package, scope string, actor uint, test bool) (json.RawMessage, error) {
 	var ct string
+	user := actor
 	if scope == "user" {
-		if !r.UserEnabled || !hasSchema(r.UserSchema) {
+		if actor == 0 || !r.UserEnabled || !hasSchema(r.UserSchema) {
 			return nil, ErrMissing
 		}
 		var row PersonalRecord
-		err = tx.Select("encrypted_config").Where("plugin_id = ? AND user_id = ?", id, user).Take(&row).Error
+		err := tx.Select("encrypted_config").Where("plugin_id = ? AND user_id = ?", r.ID, actor).Take(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrMissing
 		}
@@ -407,32 +478,75 @@ func Resolve(ctx context.Context, tx *gorm.DB, cfg *config.Config, id, scope str
 			return nil, err
 		}
 		ct = row.EncryptedConfig
-	} else {
+	} else if scope == "admin" {
 		if !test && !r.Enabled {
 			return nil, ErrMissing
 		}
+		user = 0
 		ct = r.EncryptedConfig
+	} else {
+		return nil, ErrInvalid
 	}
 	data, err := open(cfg, r, scope, user, ct)
-	if err != nil {
-		return nil, err
-	}
-	p, err := verified(r)
 	if err != nil {
 		return nil, err
 	}
 	if p.ValidateConfig(scope, data) != nil {
 		return nil, ErrInvalid
 	}
-	input, _ := json.Marshal(map[string]string{"domain": domain})
-	output, err := wasmplugin.InvokeScoped(ctx, p, scope, "resolve_nameservers", data, input)
-	if errors.Is(err, wasmplugin.ErrBusy) {
-		return nil, ErrBusy
+	return data, nil
+}
+
+func Run(ctx context.Context, tx *gorm.DB, cfg *config.Config, id, hash, scope string, actor uint, zone *ZoneContext) (string, error) {
+	if actor == 0 || (scope != "admin" && scope != "user") || (zone != nil && !zone.valid()) {
+		return "", ErrInvalid
+	}
+	// Serializes storage staging and commit with any simultaneous run or
+	// privilege change, following domain > package lock order.
+	r, err := locked(tx, id, "UPDATE")
+	if err != nil {
+		return "", err
+	}
+	if scope == "user" && (!r.UserEnabled || !hasSchema(r.UserSchema)) {
+		return "", ErrMissing
+	}
+	if hash != r.Digest {
+		return "", ErrConflict
+	}
+	p, err := verified(r)
+	if err != nil {
+		return "", err
+	}
+	if !p.HasCapability("plugin.task") {
+		return "", ErrInvalid
+	}
+	data, err := invocationConfig(tx, cfg, r, p, scope, actor, false)
+	if err != nil {
+		return "", err
+	}
+	in := map[string]string{}
+	if zone != nil {
+		in["domain"] = zone.Domain
+	}
+	input, _ := json.Marshal(in)
+	output, h, err := execute(ctx, tx, cfg, r, p, scope, "run", actor, zone, data, input)
+	if errors.Is(err, ErrGuest) {
+		return "", ErrTask
 	}
 	if err != nil {
-		return nil, ErrGuest
+		return "", err
 	}
-	return nameservers(output)
+	var message string
+	if len(output) > 4096 || !exactParams(output, map[string]*string{"message": &message}) || len(message) > 2048 {
+		return "", ErrTask
+	}
+	if h == nil {
+		return "", ErrDenied
+	}
+	if err := h.commit(ctx); err != nil {
+		return "", err
+	}
+	return message, nil
 }
 func nameservers(raw []byte) ([]string, error) {
 	if len(raw) == 0 || len(raw) > 4096 {

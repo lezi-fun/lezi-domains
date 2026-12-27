@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "id": "workspace-check",
+  "name": "Workspace Check",
+  "description": "Remember a private check marker. Optionally check the currently selected domain without changing DNS.",
+  "version": "1.0.0",
+  "runtime": "wasm",
+  "entrypoint": "plugin.wasm",
+  "host_api": "2.1.0",
+  "icon": "workflow",
+  "capabilities": ["plugin.task"],
+  "permissions": {"network":[],"storage":true,"domain_read":true,"secrets":false},
+  "config": {"admin":"config.schema.json","user":"user-config.schema.json"}
+}

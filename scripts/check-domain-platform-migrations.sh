@@ -25,10 +25,10 @@ psql() { "$B/psql" -X -qAt -v ON_ERROR_STOP=1 "$@"; }
 for _ in $(seq 1 80); do if psql -c 'select 1' >/dev/null 2>&1; then break; fi; sleep .15; done
 psql -c 'select version()'
 for f in "$base"/migrations/[0-9]*.up.sql; do
-    name=$(basename "$f"); [[ ${name%%_*} > 000045 ]] && continue
+    name=$(basename "$f"); [[ ${name%%_*} > 000046 ]] && continue
     psql -1 -f "$f" > "$work/migrate.log" 2>&1 || { echo "Failed: $name"; tail -8 "$work/migrate.log"; exit 2; }
 done
-[ "$(psql -c "select count(*) from pg_tables where schemaname='public' and tablename in ('wasm_plugin_packages','wasm_plugin_personal_configs','external_domains','external_domain_claims','member_dns_keys')")" = 5 ]
+[ "$(psql -c "select count(*) from pg_tables where schemaname='public' and tablename in ('wasm_plugin_packages','wasm_plugin_personal_configs','external_domains','external_domain_claims','member_dns_keys','wasm_plugin_host_grants','wasm_plugin_host_consents','wasm_plugin_host_values')")" = 8 ]
 uid=$(psql -c "insert into users(username,email,password_hash,invite_code) values('stage2fixture','cumulative@example.test','not-a-login','test-cumulative') returning id")
 zoneid=$(psql -c "insert into external_domains(user_id,name,state,marker) values ($uid,'stage2-fixture.net','ready','fixture-only') returning id")
 # Race a genuine new install against an unsuspecting autocommit downgrade.
@@ -41,8 +41,20 @@ if psql -f "$base/migrations/000043_wasm_plugins.down.sql" > "$work/installrace.
 wait "$install"
 grep -q 'before rollback' "$work/installrace.log"
 psql -c "insert into wasm_plugin_personal_configs(user_id,plugin_id,encrypted_config) values ($uid,'fixture','synthetic')"
+# Race an exact-digest grant with rollback. A mismatched digest is rejected
+# by the database even if a future caller forgets the application check.
+if psql -c "insert into wasm_plugin_host_grants (plugin_id,scope,digest) values ('fixture','admin',repeat('f',64))" >"$work/digest.log" 2>&1; then echo 'mismatched digest accepted'; exit 7; fi
+psql -c "begin; select id from wasm_plugin_packages where id='fixture' for update; insert into wasm_plugin_host_grants(plugin_id,scope,digest) values('fixture','user',repeat('0',64)); select pg_sleep(1.1); commit" >"$work/hostgrant.log" & grant=$!
+for _ in $(seq 1 35); do
+ [ "$(psql -c "select count(*) from pg_locks where relation='wasm_plugin_host_grants'::regclass and mode='RowExclusiveLock' and granted")" != 0 ] && break
+ sleep .04
+done
+if psql -f "$base/migrations/000046_wasm_host.down.sql" >"$work/hostrace.log" 2>&1; then echo 'concurrent grant lost'; exit 8; fi
+wait "$grant"; grep -q 'before rolling back 000046' "$work/hostrace.log"
+psql -c "insert into wasm_plugin_host_consents (plugin_id,user_id,digest) values('fixture',$uid,repeat('0',64)); insert into wasm_plugin_host_values(plugin_id,digest,scope,actor_id,key,ciphertext) values('fixture',repeat('0',64),'user',$uid,'fixture','synthetic')"
+
 psql -c "insert into member_dns_keys(user_id,name,zone_kind,zone_id,zone_name,scopes,public_id,verifier,last_four,expires_at) values ($uid,'fixture','external',$zoneid,'stage2-fixture.net',1,'fixture-id',decode(repeat('00',32),'hex'),'0000',now()+interval '1 hour')"
-for n in 43 44 45; do
+for n in 43 44 45 46; do
     f=$(printf '%s/migrations/%06d' "$base" "$n"); files=("$f"*.down.sql)
     if psql -f "${files[0]}" > "$work/guard$n.log" 2>&1; then echo "unguarded rollback $n"; exit 4; fi
     grep -Eq 'before rollback|before rolling back' "$work/guard$n.log"
@@ -54,8 +66,9 @@ for _ in $(seq 1 35); do [ "$(psql -c 'select count(*) from pg_locks where lockt
 if psql -c "insert into root_domains(domain,nameservers) values('child.stage2-race.net','[]')" > "$work/race.log" 2>&1; then echo 'overlap accepted'; exit 5; fi
 wait "$holder"; grep -q 'DNS namespace already reserved' "$work/race.log"
 # No GUC/transaction wrapper here: guards and their drops must also work through autocommit clients.
+psql -c 'delete from wasm_plugin_host_consents; delete from wasm_plugin_host_values; delete from wasm_plugin_host_grants'; psql -f "$base/migrations/000046_wasm_host.down.sql"
 psql -c 'update member_dns_keys set revoked_at=now()'; psql -f "$base/migrations/000045_member_dns_api.down.sql"
 psql -c 'delete from external_domains'; psql -f "$base/migrations/000044_external_domains.down.sql"
 psql -c 'delete from wasm_plugin_personal_configs; delete from wasm_plugin_packages'; psql -f "$base/migrations/000043_wasm_plugins.down.sql"
-[ "$(psql -c "select count(*) from pg_tables where schemaname='public' and tablename in ('wasm_plugin_packages','wasm_plugin_personal_configs','external_domains','external_domain_claims','member_dns_keys')")" = 0 ]
-echo 'PASS: migrations through 000045; 3 downgrade guards; concurrent install/downgrade and namespace reservations; reverse clean downgrade.'
+[ "$(psql -c "select count(*) from pg_tables where schemaname='public' and tablename in ('wasm_plugin_packages','wasm_plugin_personal_configs','external_domains','external_domain_claims','member_dns_keys','wasm_plugin_host_grants','wasm_plugin_host_consents','wasm_plugin_host_values')")" = 0 ]
+echo 'PASS: migrations through 000046; 4 downgrade guards; exact digest FK, concurrent grant/install/downgrade and namespace reservations; reverse clean downgrade.'

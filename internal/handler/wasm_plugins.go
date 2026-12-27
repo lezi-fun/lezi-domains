@@ -1,6 +1,6 @@
 // V2 uses separate endpoints and tables; a v1 JSON upload can never execute
-// code. These handlers do not render guest HTML, accept a command or a URL, or
-// issue an external provider request. In particular preview is never apply.
+// code. Guest host capabilities require exact scope grants; no raw credential,
+// HTML, command or arbitrary provider action is accepted. Preview is not apply.
 package handler
 
 import (
@@ -18,6 +18,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"opendomain/internal/config"
 	"opendomain/internal/middleware"
 	"opendomain/internal/models"
@@ -32,10 +33,14 @@ func wasmResult(c *gin.Context, err error) {
 		c.Status(http.StatusNoContent)
 	case errors.Is(err, wasmstore.ErrMissing):
 		c.JSON(404, gin.H{"error": wasmstore.ErrMissing.Error()})
+	case errors.Is(err, wasmstore.ErrDenied):
+		c.JSON(403, gin.H{"error": wasmstore.ErrDenied.Error()})
 	case errors.Is(err, wasmstore.ErrConflict):
 		c.JSON(409, gin.H{"error": wasmstore.ErrConflict.Error()})
 	case errors.Is(err, wasmstore.ErrKey):
 		c.JSON(400, gin.H{"error": wasmstore.ErrKey.Error()})
+	case errors.Is(err, wasmstore.ErrTask):
+		c.JSON(422, gin.H{"error": wasmstore.ErrTask.Error()})
 	case errors.Is(err, wasmstore.ErrGuest):
 		c.JSON(422, gin.H{"error": wasmstore.ErrGuest.Error()})
 	case errors.Is(err, wasmstore.ErrInvalid):
@@ -147,6 +152,11 @@ func (h wasmEndpoints) save(c *gin.Context, scope string, uid uint) {
 	wasmResult(c, h.tx(c, func(tx *gorm.DB) error { return wasmstore.SaveConfig(tx, h.cfg, c.Param("id"), scope, uid, config) }))
 }
 func (h wasmEndpoints) adminResolve(c *gin.Context, test bool) {
+	actor, ok := middleware.GetUserID(c)
+	if !ok || actor == 0 {
+		c.AbortWithStatus(401)
+		return
+	}
 	var domain string
 	if !wasmBody(c, map[string]any{"domain": &domain}) {
 		return
@@ -155,7 +165,7 @@ func (h wasmEndpoints) adminResolve(c *gin.Context, test bool) {
 	var ns []string
 	err := h.tx(c, func(tx *gorm.DB) error {
 		var err error
-		ns, err = wasmstore.Resolve(tx.Statement.Context, tx, h.cfg, c.Param("id"), "admin", 0, domain, test)
+		ns, err = wasmstore.ResolveBound(tx.Statement.Context, tx, h.cfg, c.Param("id"), "admin", actor, domain, test, nil)
 		return err
 	})
 	if err != nil {
@@ -177,14 +187,14 @@ func (h wasmEndpoints) userResolve(c *gin.Context, uid uint) {
 	var d models.Domain
 	var ns []string
 	err = h.tx(c, func(tx *gorm.DB) error {
-		err := tx.Select("id", "full_domain").Where("user_id = ? AND id = ? AND status = ?", uid, n, "active").Take(&d).Error
+		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "full_domain").Where("user_id = ? AND id = ? AND status = ?", uid, n, "active").Take(&d).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return wasmstore.ErrMissing
 		}
 		if err != nil {
 			return err
 		}
-		ns, err = wasmstore.Resolve(tx.Statement.Context, tx, h.cfg, c.Param("id"), "user", uid, d.FullDomain, false)
+		ns, err = wasmstore.ResolveBound(tx.Statement.Context, tx, h.cfg, c.Param("id"), "user", uid, d.FullDomain, false, &wasmstore.ZoneContext{Domain: d.FullDomain, Kind: "registered", Status: "active"})
 		return err
 	})
 	if err != nil {
@@ -192,6 +202,96 @@ func (h wasmEndpoints) userResolve(c *gin.Context, uid uint) {
 		return
 	}
 	c.JSON(200, gin.H{"domain": d.FullDomain, "nameservers": ns})
+}
+
+func (h wasmEndpoints) grant(c *gin.Context) {
+	var hash, scope string
+	var approve *bool
+	if !wasmBody(c, map[string]any{"digest": &hash, "scope": &scope, "approved": &approve}) {
+		return
+	}
+	if approve == nil || len(hash) != 64 {
+		wasmResult(c, wasmstore.ErrInvalid)
+		return
+	}
+	wasmResult(c, h.tx(c, func(tx *gorm.DB) error {
+		return wasmstore.SetHostGrant(tx, c.Param("id"), hash, scope, *approve)
+	}))
+}
+func (h wasmEndpoints) consent(c *gin.Context, uid uint) {
+	var hash string
+	var consent *bool
+	if !wasmBody(c, map[string]any{"digest": &hash, "consented": &consent}) {
+		return
+	}
+	if len(hash) != 64 || consent == nil {
+		wasmResult(c, wasmstore.ErrInvalid)
+		return
+	}
+	wasmResult(c, h.tx(c, func(tx *gorm.DB) error {
+		return wasmstore.SetHostConsent(tx, c.Param("id"), hash, uid, *consent)
+	}))
+}
+func ownedWasmZone(tx *gorm.DB, uid uint, kind string, id uint) (*wasmstore.ZoneContext, error) {
+	if kind == "" && id == 0 {
+		return nil, nil
+	}
+	if id == 0 || uid == 0 {
+		return nil, wasmstore.ErrInvalid
+	}
+	lock := clause.Locking{Strength: "SHARE"}
+	var name string
+	var err error
+	switch kind {
+	case "registered":
+		var d models.Domain
+		err = tx.Clauses(lock).Select("id", "full_domain").Where("id = ? AND user_id = ? AND status = ?", id, uid, "active").Take(&d).Error
+		name = d.FullDomain
+	case "external":
+		var d models.ExternalDomain
+		err = tx.Clauses(lock).Select("id", "name").Where("id = ? AND user_id = ? AND state = ?", id, uid, "ready").Take(&d).Error
+		name = d.Name
+	default:
+		return nil, wasmstore.ErrInvalid
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, wasmstore.ErrMissing
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Only these three non-credential fields are passed; guests cannot select
+	// a different row or retrieve records, tokens, provider URLs or the owner.
+	return &wasmstore.ZoneContext{Domain: name, Kind: kind, Status: "active"}, nil
+}
+func (h wasmEndpoints) run(c *gin.Context, scope string, uid uint) {
+	var hash, kind string
+	var id *uint
+	if !wasmBody(c, map[string]any{"digest": &hash, "domain_kind": &kind, "domain_id": &id}) {
+		return
+	}
+	if len(hash) != 64 || (id == nil) != (kind == "") || (id != nil && *id == 0) {
+		wasmResult(c, wasmstore.ErrInvalid)
+		return
+	}
+	var n uint
+	if id != nil {
+		n = *id
+	}
+	var message string
+	err := h.tx(c, func(tx *gorm.DB) error {
+		zone, err := ownedWasmZone(tx, uid, kind, n)
+		if err != nil {
+			return err
+		}
+		message, err = wasmstore.Run(tx.Statement.Context, tx, h.cfg, c.Param("id"), hash, scope, uid, zone)
+		return err
+	})
+	if err != nil {
+		wasmResult(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"message": message})
 }
 
 func wasmNoStore(c *gin.Context) { c.Header("Cache-Control", "no-store"); c.Next() }
@@ -215,6 +315,17 @@ func RegisterAdminWasmRoutes(admin *gin.RouterGroup, db *gorm.DB, cfg *config.Co
 	})
 	g.POST("/:id/test", func(c *gin.Context) { wasmLimited(c, func() { h.adminResolve(c, true) }) })
 	g.POST("/:id/resolve", func(c *gin.Context) { wasmLimited(c, func() { h.adminResolve(c, false) }) })
+	g.PUT("/:id/host-grants", func(c *gin.Context) { wasmLimited(c, func() { h.grant(c) }) })
+	g.POST("/:id/run", func(c *gin.Context) {
+		wasmLimited(c, func() {
+			uid, ok := middleware.GetUserID(c)
+			if !ok || uid == 0 {
+				c.AbortWithStatus(401)
+				return
+			}
+			h.run(c, "admin", uid)
+		})
+	})
 	g.DELETE("/:id", func(c *gin.Context) {
 		wasmResult(c, h.tx(c, func(tx *gorm.DB) error { return wasmstore.Uninstall(tx, c.Param("id")) }))
 	})
@@ -242,4 +353,6 @@ func RegisterUserWasmRoutes(user *gin.RouterGroup, db *gorm.DB, cfg *config.Conf
 		wasmResult(c, h.tx(c, func(tx *gorm.DB) error { return wasmstore.RemovePersonal(tx, c.Param("id"), uid) }))
 	}, false))
 	g.GET("/:id/domains/:domain/nameservers", withUser(h.userResolve, true))
+	g.PUT("/:id/host-consent", withUser(h.consent, true))
+	g.POST("/:id/run", withUser(func(c *gin.Context, uid uint) { h.run(c, "user", uid) }, true))
 }

@@ -17,7 +17,7 @@ Zerexa 和 Noxc 随程序内置。其余六个示例需要手动安装，初始�
 
 如需让其他站点调用本站，请看[合作方 API](partner-api.md)。两类接入使用独立的开关和密钥。
 
-独立可执行的 `.ldplugin` 包不使用下面的内置驱动清单；其操作范围与部署要求见[可执行插件的安装与权限](wasm-plugin-operations.md)，编写并打包首个 `dns.nameservers` 扩展见[TinyGo SDK 示例](plugin-sdk.md)。
+独立可执行的 `.ldplugin` 包不使用下面的内置驱动清单；其操作范围与部署要求见[可执行插件的安装与权限](wasm-plugin-operations.md)，编写并打包`dns.nameservers`、2.1 `plugin.task` 与[宿主能力](plugin-host-api.md)扩展见[TinyGo SDK 示例](plugin-sdk.md)。
 
 ## 插件图标
 
@@ -119,7 +119,7 @@ Noxc 开放接口支持主动释放名称；合作专用接口只支持重设委
 ## 部署与密钥
 
 1. 备份数据库。在仓库根目录的 `.env` 中设置 `PLUGIN_ENCRYPTION_KEY`。建议用 `openssl rand -hex 32` 生成随机值，单独备份，并给所有 API 实例设置相同的值。配置或更改服务器密钥后重新创建 API 容器。
-2. 使用 Compose 时执行 `docker compose up -d --build app frontend`。`app` 依赖 `migrate`，会按顺序执行本版本的迁移：内置驱动与个人配置使用 [000042](../migrations/000042_plugin_providers.up.sql)，沙箱包与独立配置使用 [000043](../migrations/000043_wasm_plugins.up.sql)。原有根域名的新绑定字段默认为空，继续使用原来的服务器。自行部署时先应用迁移，再更新 API 和前端。
+2. 使用 Compose 时执行 `docker compose up -d --build app frontend`。`app` 依赖 `migrate`，会按顺序执行本版本的迁移：内置驱动与个人配置使用 [000042](../migrations/000042_plugin_providers.up.sql)，沙箱包与独立配置使用 [000043](../migrations/000043_wasm_plugins.up.sql)，2.1 宿主授予、个人同意与隔离存储使用 [000046](../migrations/000046_wasm_host.up.sql)。原有根域名的新绑定字段默认为空，继续使用原来的服务器。自行部署时先应用迁移，再更新 API 和前端。
 3. 检查插件卡片显示的配置来源。内置 Zerexa 读取 `ZEREXA_API_BASE`、`ZEREXA_PARTNER_ID`、`ZEREXA_PARTNER_KEY`。内置 Noxc 读取 `NOXC_API_BASE`、`NOXC_PARTNER_KEY`。已使用这些变量的站点可继续使用，无需重新输入密钥。上传的插件不会继承内置凭据。
 
 后台配置优先于环境变量。`domain_plugins` 存储清单、状态、地址、合作方 ID 和经 AES-GCM 加密的密钥。后台列表与下载清单都不返回 API 密钥。服务器加密密钥不足 32 个字符时无法保存新凭据。密钥解密失败时对应插件停止接受新注册，界面提示恢复原加密密钥或重新录入凭据。

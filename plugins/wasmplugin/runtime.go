@@ -115,9 +115,26 @@ func sanitizeWASM(w []byte) ([]byte, bool) {
 			if len(s.b) != 0 {
 				return nil, false
 			}
-		case 2: // All import types, including globals/tables/memory, are forbidden.
-			n, ok := s.count(0)
-			if !ok || n != 0 || len(s.b) != 0 {
+		case 2: // One optional, versioned function. Never memory/table/global/WASI.
+			n, ok := s.count(1)
+			if !ok {
+				return nil, false
+			}
+			if n == 1 {
+				for _, expected := range []string{hostModule, hostImport} {
+					l, ok := s.count(32)
+					v, ok2 := s.take(l)
+					if !ok || !ok2 || string(v) != expected {
+						return nil, false
+					}
+				}
+				kind, ok := s.byte()
+				_, valid := s.count(511)
+				if !ok || kind != 0 || !valid {
+					return nil, false
+				}
+			}
+			if len(s.b) != 0 {
 				return nil, false
 			}
 		case 4: // Bound indirect-call tables as well as linear memory.
@@ -393,13 +410,26 @@ func boundedInstructions(c *cursor, total *int) bool {
 
 func runtimeFor(ctx context.Context) wazero.Runtime {
 	// Interpreter: no executable memory mapped for an installed module; each call
-	// gets independent memory and no WASI or imported host services.
+	// gets independent memory, and no WASI or ambient host services.
 	features := api.CoreFeaturesV1 | api.CoreFeatureSignExtensionOps | api.CoreFeatureNonTrappingFloatToIntConversion
 	cfg := wazero.NewRuntimeConfigInterpreter().WithCoreFeatures(features).WithMemoryLimitPages(maxMemoryPages).WithCloseOnContextDone(true).WithDebugInfoEnabled(false)
 	return wazero.NewRuntimeWithConfig(ctx, cfg)
 }
-func abiOK(c wazero.CompiledModule) bool {
-	if len(c.ImportedFunctions()) != 0 || len(c.ImportedMemories()) != 0 || c.ExportedMemories()["memory"] == nil {
+func abiOK(c wazero.CompiledModule, hosted bool) bool {
+	imports := c.ImportedFunctions()
+	if len(imports) > 1 || (len(imports) == 1) != hosted {
+		return false
+	}
+	if hosted {
+		f := imports[0]
+		mod, name, imported := f.Import()
+		if !imported || mod != hostModule || name != hostImport ||
+			!bytes.Equal(f.ParamTypes(), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32, api.ValueTypeI32, api.ValueTypeI32}) ||
+			!bytes.Equal(f.ResultTypes(), []api.ValueType{api.ValueTypeI32}) {
+			return false
+		}
+	}
+	if len(c.ImportedMemories()) != 0 || c.ExportedMemories()["memory"] == nil {
 		return false
 	}
 	if init := c.ExportedFunctions()["_initialize"]; init != nil && (len(init.ParamTypes()) != 0 || len(init.ResultTypes()) != 0) {
@@ -420,6 +450,9 @@ func abiOK(c wazero.CompiledModule) bool {
 	return true
 }
 func validateWASM(ctx context.Context, mod []byte) error {
+	return validateWASMPolicy(ctx, mod, false)
+}
+func validateWASMPolicy(ctx context.Context, mod []byte, hosted bool) error {
 	r := runtimeFor(ctx)
 	defer r.Close(ctx)
 	c, e := r.CompileModule(ctx, mod)
@@ -427,7 +460,7 @@ func validateWASM(ctx context.Context, mod []byte) error {
 		return ErrModule
 	}
 	defer c.Close(ctx)
-	if !abiOK(c) {
+	if !abiOK(c, hosted) {
 		return ErrModule
 	}
 	return nil
@@ -479,7 +512,18 @@ func output(raw []byte) (json.RawMessage, error) {
 // InvokeScoped validates exactly the caller's configuration schema. The scope
 // is chosen by the authenticated host, never by the guest or a user-supplied ID.
 func InvokeScoped(ctx context.Context, p *Package, scope, action string, config, input json.RawMessage) (json.RawMessage, error) {
-	if ctx == nil || ctx.Err() != nil || p == nil || action != "resolve_nameservers" || len(p.wasm) == 0 {
+	return InvokeWithHost(ctx, p, scope, action, config, input, nil)
+}
+
+// InvokeWithHost executes a freshly instantiated package. Callers bind a broker
+// to the exact approved digest, authenticated principal and domain, not guest input.
+// Pure packages need no broker. A hosted package never silently executes as pure.
+func InvokeWithHost(ctx context.Context, p *Package, scope, action string, config, input json.RawMessage, host HostCall) (json.RawMessage, error) {
+	if ctx == nil || ctx.Err() != nil || p == nil || len(p.wasm) == 0 || (p.permissions.Any() && host == nil) {
+		return nil, ErrRequest
+	}
+	dns := action == "resolve_nameservers" && p.HasCapability("dns.nameservers")
+	if !dns && !(action == "run" && p.HasCapability("plugin.task")) {
 		return nil, ErrRequest
 	}
 	if e := p.ValidateConfig(scope, config); e != nil {
@@ -490,17 +534,21 @@ func InvokeScoped(ctx context.Context, p *Package, scope, action string, config,
 	if !ok || !only(m, "domain") {
 		return nil, ErrRequest
 	}
-	d, ok := m["domain"].(string)
-	domain, valid := hostname(d)
-	if !ok || !valid {
-		return nil, ErrRequest
+	clean := map[string]string{}
+	if value, present := m["domain"]; present || dns {
+		d, ok := value.(string)
+		domain, valid := hostname(d)
+		if !ok || !valid {
+			return nil, ErrRequest
+		}
+		clean["domain"] = domain
 	}
 	cv, _ := readJSON(config, MaxConfigSize) // Emit a canonical compact envelope.
 	req, e := json.Marshal(struct {
 		Action string            `json:"action"`
 		Config any               `json:"config"`
 		Input  map[string]string `json:"input"`
-	}{action, cv, map[string]string{"domain": domain}})
+	}{action, cv, clean})
 	if e != nil || len(req) > MaxConfigSize+1024 {
 		return nil, ErrConfig
 	}
@@ -508,13 +556,25 @@ func InvokeScoped(ctx context.Context, p *Package, scope, action string, config,
 		return nil, ErrBusy
 	}
 	defer freeSlot()
-	ctx, cancel := context.WithTimeout(ctx, executionTime)
+	limit := executionTime
+	if p.permissions.Any() {
+		limit = hostedTime
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	r := runtimeFor(ctx)
 	defer r.Close(ctx)
 	compiled, e := r.CompileModule(ctx, p.wasm)
 	if e != nil {
 		return nil, ErrExecution
+	}
+	var calls *hostBridge
+	if p.permissions.Any() {
+		calls = &hostBridge{call: host, perms: p.permissions, scope: scope, action: action, domain: clean["domain"]}
+		_, e = r.NewHostModuleBuilder(hostModule).NewFunctionBuilder().WithFunc(calls.dispatch).Export(hostImport).Instantiate(ctx)
+		if e != nil {
+			return nil, ErrExecution
+		}
 	}
 	// No start section, no implicit exported _start and no shared state.
 	guest, e := r.InstantiateModule(ctx, compiled, wazero.NewModuleConfig().WithStartFunctions())
@@ -533,8 +593,17 @@ func InvokeScoped(ctx context.Context, p *Package, scope, action string, config,
 	if e != nil || len(a) != 1 || a[0] == 0 || !guest.Memory().Write(uint32(a[0]), req) {
 		return nil, ErrExecution
 	}
+	if calls != nil {
+		if calls.failed {
+			return nil, ErrExecution
+		}
+		calls.active = true
+	}
 	res, e := guest.ExportedFunction("invoke").Call(ctx, a[0], n)
-	if e != nil || len(res) != 1 {
+	if calls != nil {
+		calls.active = false
+	}
+	if e != nil || ctx.Err() != nil || len(res) != 1 || (calls != nil && calls.failed) {
 		return nil, ErrExecution
 	}
 	ptr, size := uint32(res[0]>>32), uint32(res[0])
@@ -547,5 +616,14 @@ func InvokeScoped(ctx context.Context, p *Package, scope, action string, config,
 	}
 	// Decode now and re-encode only the promised nameserver result; no wasm
 	// stack trace, vendor text, other data, or reference to guest memory escapes.
-	return output(b)
+	if dns {
+		return output(b)
+	}
+	v, valid := readJSON(b, maxResult)
+	obj, _ := v.(map[string]any)
+	msg, _ := obj["message"].(string)
+	if !valid || !only(obj, "message") || strings.TrimSpace(msg) == "" || !safeText(msg, 512) {
+		return nil, ErrResult
+	}
+	return json.Marshal(map[string]string{"message": msg})
 }

@@ -9,6 +9,7 @@ import Link from '@/components/route-link'
 import axios from '../utils/axios'
 import { useToast } from '../hooks'
 import './plugins.css'
+import {dnsPickerEligible,permissionsFor} from './wasmPermissions'
 
 // The domain editor supplies a fixed domain. My plugins supplies a fixed
 // connection instead. Both paths preview and submit exactly the same NS set.
@@ -67,8 +68,8 @@ function Picker({ domain, plugin, wasm, presets, close, reconcile, done }) {
         ...presets.map(p => ({value:'site/'+p.id,label:p.name+t(' · 站点',' · Site'),preset:p})),
         ...(native.status === 'fulfilled' ? native.value.data.plugins || [] : []).filter(p=>p.enabled).map(p=>({
           value:'me/'+p.manifest.id,label:p.manifest.name+t(' · 个人',' · Personal'),personal:p.manifest.id})),
-        ...(wasmList.status === 'fulfilled' ? wasmList.value.data.plugins || [] : []).filter(p=>p.enabled && p.user_enabled && p.configured).map(p=>({
-          value:'wasm/'+p.manifest.id,label:p.manifest.name+' · WASM',personal:p.manifest.id,wasm:true})),
+        ...(wasmList.status === 'fulfilled' ? wasmList.value.data.plugins || [] : []).filter(dnsPickerEligible).map(p=>({
+          value:'wasm/'+p.manifest.id,label:p.manifest.name+' · WASM',personal:p.manifest.id,wasm:true,host:permissionsFor(p.manifest)?.host})),
       ]
       setPartial(native.status === 'rejected' || wasmList.status === 'rejected')
       setOptions(list)

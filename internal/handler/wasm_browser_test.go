@@ -38,7 +38,7 @@ func TestWasmPluginBrowserE2E(t *testing.T) {
 	db := newTestDB(t)
 	cfg := testConfig()
 	cfg.PluginEncryptionKey = strings.Repeat("fixture-", 6)
-	if err := db.AutoMigrate(&wasmstore.PackageRecord{}, &wasmstore.PersonalRecord{}, &models.RootDomain{}, &models.Domain{}, &models.DNSRecord{}); err != nil {
+	if err := db.AutoMigrate(&wasmstore.PackageRecord{}, &wasmstore.PersonalRecord{}, &wasmstore.HostGrant{}, &wasmstore.HostConsent{}, &wasmstore.HostValue{}, &models.RootDomain{}, &models.Domain{}, &models.DNSRecord{}); err != nil {
 		t.Fatal(err)
 	}
 	alice := createTestUser(t, db, "ui@example.test", true)

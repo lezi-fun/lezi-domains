@@ -1,4 +1,4 @@
-// Command ldplugin packages, checks and locally exercises a compute-only plugin.
+// Command ldplugin packages, checks and locally exercises a plugin without ambient host access.
 // It never installs or enables a plugin, contacts a provider, or changes DNS.
 package main
 
@@ -20,7 +20,7 @@ import (
 	"opendomain/plugins/wasmplugin"
 )
 
-var usage = errors.New("usage: ldplugin pack -dir DIR -wasm FILE -out NEWFILE | verify PACKAGE | run PACKAGE admin|user CONFIG.json DOMAIN")
+var usage = errors.New("usage: ldplugin pack -dir DIR -wasm FILE -out NEWFILE | verify PACKAGE | run PACKAGE admin|user CONFIG.json DOMAIN | demo-task PACKAGE admin|user CONFIG.json [DOMAIN]")
 
 func limited(path string, max int) ([]byte, error) {
 	s, e := os.Lstat(path)
@@ -107,7 +107,20 @@ func run(a []string) (string, error) {
 	if a[0] == "pack" {
 		return pack(a[1:])
 	}
-	if (a[0] == "verify" && len(a) != 2) || (a[0] == "run" && len(a) != 5) || (a[0] != "run" && a[0] != "verify") {
+	switch a[0] {
+	case "verify":
+		if len(a) != 2 {
+			return "", usage
+		}
+	case "run":
+		if len(a) != 5 {
+			return "", usage
+		}
+	case "demo-task":
+		if len(a) != 4 && len(a) != 5 {
+			return "", usage
+		}
+	default:
 		return "", usage
 	}
 	b, e := limited(a[1], wasmplugin.MaxPackageSize)
@@ -124,6 +137,13 @@ func run(a []string) (string, error) {
 	cfg, e := limited(a[3], wasmplugin.MaxConfigSize)
 	if e != nil {
 		return "", e
+	}
+	if a[0] == "demo-task" {
+		domain := ""
+		if len(a) == 5 {
+			domain = a[4]
+		}
+		return offlineTask(p, a[2], cfg, domain)
 	}
 	input, _ := json.Marshal(map[string]string{"domain": a[4]})
 	r, e := wasmplugin.InvokeScoped(context.Background(), p, a[2], "resolve_nameservers", cfg, input)

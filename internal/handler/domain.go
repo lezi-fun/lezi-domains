@@ -1325,7 +1325,7 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 					return nil, err
 				}
 				defer release()
-				return wasmstore.Resolve(workTx.Statement.Context, workTx, h.cfg, req.WasmPersonal, "user", userID, current.FullDomain, false)
+				return wasmstore.ResolveBound(workTx.Statement.Context, workTx, h.cfg, req.WasmPersonal, "user", userID, current.FullDomain, false, &wasmstore.ZoneContext{Domain: current.FullDomain, Kind: "registered", Status: "active"})
 			}()
 			if err != nil {
 				return err

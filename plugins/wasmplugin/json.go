@@ -1,5 +1,5 @@
-// Package wasmplugin validates and runs bounded, compute-only Lezi Domains plugins.
-// The host never instantiates WASI or exposes I/O, credentials or a Go plugin loader.
+// Package wasmplugin validates and runs bounded Lezi Domains plugins.
+// Guest I/O is mediated only by an explicitly granted, invocation-scoped broker; no WASI.
 package wasmplugin
 
 import (

@@ -157,3 +157,30 @@
 .wasm-modal .wasm-eyebrow { color: var(--accent); font-size: 13px; }
 .plugin-card[data-driver="dnspod-v3"] { --plugin-color: var(--positive); }
 .plugin-card[data-driver="wasm"] { --plugin-color: var(--accent); }
+
+/* Host API permissions must remain distinct from the runtime's enable switch.
+   Full digest and requested hostnames are readable, not elided. */
+.host-controls { display:grid; gap:6px; border:1px solid var(--glass-edge); border-radius:12px; padding:11px; }
+.host-kicker { display:flex; gap:6px; align-items:center; font-size:12px; font-weight:650; color:var(--muted); }
+.host-action,.host-status { display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center; justify-content:space-between; font-size:13px; text-align:start; color:var(--ink); }
+.host-action { background:var(--raised); border:1px solid var(--line-strong); border-radius:9px; padding:9px 10px; min-height:42px; }
+.host-action:hover:not(:disabled),.host-action:focus-visible { border-color:var(--accent); }
+.host-action strong,.host-status strong { color:var(--muted); font-weight:600; }
+.host-action strong[data-approved="true"],.host-status strong[data-approved="true"] { color:var(--positive); }
+.host-action:disabled { opacity:.7; }
+.host-permission-list { padding:0; margin:9px 0; display:grid; gap:10px; list-style:none; }
+.host-permission-list>li { display:flex; gap:9px; align-items:flex-start; }
+.host-permission-list>li>svg { color:var(--accent); flex:0 0 18px; margin-top:2px; }
+.host-permission-list>li>div { min-width:0; }
+.host-permission-list strong { color:var(--ink); font-size:14px; }
+.host-permission-list p { font-size:13px; color:var(--muted); margin-block:3px; }
+.host-list { list-style:none; padding:0; display:grid; gap:3px; }
+.host-list code,.host-scope code { overflow-wrap:anywhere; font-size:12px; color:var(--accent); }
+.host-scope { background:var(--raised); padding:13px; border-radius:12px; display:grid; gap:4px; }
+.host-scope small,.host-scope span { font-size:12px;color:var(--muted); }
+.host-modal .host-check { display:flex; align-items:flex-start; gap:9px; font-size:13px; cursor:pointer; }
+.host-modal .host-check input { width:18px; height:18px; flex:0 0 18px; margin-top:2px; accent-color:var(--accent); }
+.wasm-no-host { display:flex; align-items:center; gap:7px; font-size:13px; color:var(--muted); }
+.host-result { background:var(--raised); padding:12px; border-radius:12px; }
+.host-result strong { display:flex; gap:7px; align-items:center; color:var(--positive); font-size:14px; }
+.host-result pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; max-height:42vh; overflow:auto; color:var(--ink); margin:10px 0 0; }

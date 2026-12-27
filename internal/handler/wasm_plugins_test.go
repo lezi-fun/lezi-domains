@@ -23,7 +23,7 @@ func TestWasmPluginLifecycleAndOwnedDNS(t *testing.T) {
 	db := newTestDB(t)
 	cfg := testConfig()
 	cfg.PluginEncryptionKey = strings.Repeat("operatortest", 4)
-	if err := db.AutoMigrate(&wasmstore.PackageRecord{}, &wasmstore.PersonalRecord{}, &models.RootDomain{}, &models.Domain{}, &models.DNSRecord{}); err != nil {
+	if err := db.AutoMigrate(&wasmstore.PackageRecord{}, &wasmstore.PersonalRecord{}, &wasmstore.HostGrant{}, &wasmstore.HostConsent{}, &wasmstore.HostValue{}, &models.RootDomain{}, &models.Domain{}, &models.DNSRecord{}); err != nil {
 		t.Fatal(err)
 	}
 	one := createTestUser(t, db, "alice@example.test", true)

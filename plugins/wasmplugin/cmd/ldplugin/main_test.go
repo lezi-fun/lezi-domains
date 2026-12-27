@@ -65,3 +65,23 @@ func TestDistributionCLI(t *testing.T) {
 		t.Fatal("overwrote existing package")
 	}
 }
+
+func TestOfflineHostedDistribution(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.json")
+	if e := os.WriteFile(config, []byte("{}"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	pkg := "../../examples/workspace-check/dist/workspace-check.ldplugin"
+	if msg, e := run([]string{"verify", pkg}); e != nil || !strings.HasPrefix(msg, "workspace-check 1.0.0 sha256:") {
+		t.Fatal(msg, e)
+	}
+	res, e := run([]string{"demo-task", pkg, "user", config})
+	if e != nil || !strings.Contains(res, "offline-demo") || !strings.Contains(res, "First check completed") || !strings.Contains(res, "previous private marker") {
+		t.Fatal(res, e)
+	}
+	res, e = run([]string{"demo-task", pkg, "admin", config, "demo.example.net"})
+	if e != nil || strings.Count(res, "Selected domain verified") != 2 {
+		t.Fatal(res, e)
+	}
+}

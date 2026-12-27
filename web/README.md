@@ -94,3 +94,7 @@ FEOK_WASM_BROWSER_E2E=1 FEOK_PREVIEW_ORIGIN=http://127.0.0.1:3001 \
 站点地图仅列出公开固定页面与数据库中已发布的文档、公告；不列用户域名、WHOIS、登录、会员/后台、支付或 API。新页面默认 noindex，已公开的页面才单独放行。robots 不代替访问控制：私人页面保留自身登录和鉴权机制，允许爬虫看到 noindex 指令。界面可在浏览器切换英文，但没有独立英文 URL，故不发布虚假的 hreflang。
 
 运行 `npm run build && npm run typecheck && node scripts/smoke-seo.mjs` 会用同一生产构建和仅本机的 CMS 模拟服务，检查 HTML（包括无 JavaScript 的页面摘要）、分享卡、正确 host、robots、站点地图及不收录场景。每类最多列出 5,000 篇最近修改的已发布内容。公告摘要请求不增加浏览量。缺失文档/公告使用 Next notFound 和 noindex；已有流式布局在首批 HTML 已返回时可能带 HTTP 200 而非 404。收录和实际搜索排名由搜索引擎决定。
+
+宿主 API 2.1 的界面测试：`FEOK_PREVIEW_ORIGIN=http://127.0.0.1:3001 node scripts/smoke-plugin-host.cjs`。此浏览器测试使用拦截的 HTTP 合同，检查独立站点/个人授权、摘要、用户明确同意、选择已拥有的域名、手动运行与纯文本结果；不连接任何真实 DNS 或外部 HTTPS 主机。
+
+真实宿主任务验收：按上述方式启动已构建前端，在仓库根目录运行 `FEOK_HOST_BROWSER_E2E=1 FEOK_PREVIEW_ORIGIN=http://127.0.0.1:3001 go test ./internal/handler -run '^TestWasmHostBrowserE2E$' -count=1 -v`。使用 SDK 的 workspace-check 示例包、实际插件路由和临时 SQLite，验证明确运行前没有存储写入、站点和用户存储隔离、选择已验证的外部域名，以及撤销同意和删除个人存储。无线上操作。

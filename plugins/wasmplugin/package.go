@@ -19,22 +19,26 @@ const (
 )
 
 type Manifest struct {
-	SchemaVersion int      `json:"schema_version"`
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Version       string   `json:"version"`
-	Runtime       string   `json:"runtime"`
-	HostAPI       string   `json:"host_api"`
-	Entrypoint    string   `json:"entrypoint"`
-	Capabilities  []string `json:"capabilities"`
-	Icon          string   `json:"icon,omitempty"`
-	Description   string   `json:"description,omitempty"`
+	SchemaVersion int         `json:"schema_version"`
+	ID            string      `json:"id"`
+	Name          string      `json:"name"`
+	Version       string      `json:"version"`
+	Runtime       string      `json:"runtime"`
+	HostAPI       string      `json:"host_api"`
+	Entrypoint    string      `json:"entrypoint"`
+	Capabilities  []string    `json:"capabilities"`
+	Icon          string      `json:"icon,omitempty"`
+	Description   string      `json:"description,omitempty"`
+	Permissions   Permissions `json:"permissions"`
 }
 type Package struct {
 	Manifest                Manifest
 	AdminSchema, UserSchema json.RawMessage
 	wasm                    []byte
 	admin, user             *configSchema
+	// Runtime grants never use the public (display-only, mutable) Manifest.
+	permissions  Permissions
+	capabilities []string
 }
 
 var slugRE = regexp.MustCompile("^[a-z][a-z0-9-]{0,19}$")
@@ -47,27 +51,17 @@ func parseManifest(b []byte) (m Manifest, user bool, err error) {
 	if !ok || !only(d, "schema_version", "id", "name", "description", "version", "runtime", "entrypoint", "host_api", "capabilities", "permissions", "config", "icon") {
 		return m, false, ErrPackage
 	}
-	if e := json.Unmarshal(b, &m); e != nil || m.SchemaVersion != 2 || !slugRE.MatchString(m.ID) || !safeText(m.Name, 80) || !versionRE.MatchString(m.Version) || m.Runtime != "wasm" || m.Entrypoint != "plugin.wasm" || (m.HostAPI != "^2.0.0" && m.HostAPI != "2.0.0") || len(m.Capabilities) != 1 || m.Capabilities[0] != "dns.nameservers" || !optionalText(d, "description", 320) {
+	if e := json.Unmarshal(b, &m); e != nil || m.SchemaVersion != 2 || !slugRE.MatchString(m.ID) || !safeText(m.Name, 80) || !versionRE.MatchString(m.Version) || m.Runtime != "wasm" || m.Entrypoint != "plugin.wasm" || !validCapabilities(m.HostAPI, m.Capabilities) || !optionalText(d, "description", 320) {
 		return m, false, ErrPackage
 	}
 	if _, ok := d["icon"]; ok && !allowedIcon[m.Icon] {
 		return m, false, ErrPackage
 	}
-	if val, ok := d["permissions"]; ok {
-		p, _ := val.(map[string]any)
-		if !only(p, "network", "secrets", "storage") {
+	if val, exists := d["permissions"]; exists {
+		var valid bool
+		m.Permissions, valid = parsePermissions(val, hostedVersion(m.HostAPI))
+		if !valid {
 			return m, false, ErrPackage
-		}
-		if n, has := p["network"]; has {
-			a, valid := n.([]any)
-			if !valid || len(a) != 0 {
-				return m, false, ErrPackage
-			}
-		}
-		for _, k := range []string{"secrets", "storage"} {
-			if v, ok := p[k]; ok && v != false {
-				return m, false, ErrPackage
-			}
 		}
 	}
 	cfg, _ := d["config"].(map[string]any)
@@ -195,8 +189,8 @@ func ParsePackage(raw []byte) (*Package, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	module, ok := sanitizeWASM(files["plugin.wasm"])
-	if !ok || validateWASM(ctx, module) != nil {
+	if !ok || validateWASMPolicy(ctx, module, m.Permissions.Any()) != nil {
 		return nil, ErrModule
 	}
-	return &Package{Manifest: m, AdminSchema: files["config.schema.json"], UserSchema: u, admin: a, user: us, wasm: module}, nil
+	return &Package{Manifest: m, AdminSchema: files["config.schema.json"], UserSchema: u, admin: a, user: us, wasm: module, permissions: m.Permissions.clone(), capabilities: append([]string(nil), m.Capabilities...)}, nil
 }
