@@ -2,18 +2,23 @@
 
 import { useRef } from 'react'
 import { observer } from 'mobx-react-lite'
-import { useBox, derived, useMount, useWatch, useI18n, useToast } from '@/features/hooks'
+import { useBox, derived, useMount, useUnmount, useWatch, useI18n } from '@/features/hooks'
 import { ChevronLeft, ChevronRight, Info, Search } from 'lucide-react'
 import axios from '../utils/axios'
 import YLoader from '../components/brand/YLoader'
 import StatusDot from '../components/ui/StatusDot'
 import EmptyState from '../components/ui/EmptyState'
+import LoadFailure from '../components/ui/LoadFailure'
+import styles from '../components/ui/workspace-polish.module.css'
+import { useUi } from '@/components/providers'
 export default observer(function PendingDomains(props) {
   const { t, locale } = useI18n()
-  const toast = useToast()
+  const { t: tr } = useUi()
   const domains = useBox([])
   const searchQuery = useBox('')
   const loading = useBox(true)
+  const failed = useBox(false)
+  const request = useRef(null)
   const pagination = useBox({
     page: 1,
     per_page: 50,
@@ -21,10 +26,15 @@ export default observer(function PendingDomains(props) {
     total_pages: 0,
   })
   const searchTimer = useRef(null)
+  useUnmount(() => { clearTimeout(searchTimer.current); request.current?.abort() })
   const healthyCount = derived(() => domains.value.filter((d) => d.status === 'healthy').length)
   const unhealthyCount = derived(() => domains.value.filter((d) => d.status === 'unhealthy').length)
   const fetchDomains = async (page = 1) => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
     loading.value = true
+    failed.value = false
     try {
       const params = {
         page: page,
@@ -34,20 +44,24 @@ export default observer(function PendingDomains(props) {
         params.search = searchQuery.value
       }
       const res = await axios.get('/api/public/pending-domains', {
-        params,
+        params, signal: controller.signal,
       })
+      if (controller.signal.aborted) return
       domains.value = res.data.pending_domains || []
       if (res.data.pagination) {
         pagination.value = res.data.pagination
       }
     } catch (error) {
-      toast.error(t('pendingDomains.fetchFailed') + ': ' + (error.response?.data?.error || error.message))
+      if (!controller.signal.aborted) failed.value = true
     } finally {
-      loading.value = false
+      if (!controller.signal.aborted) loading.value = false
     }
   }
   useWatch(searchQuery, () => {
     clearTimeout(searchTimer.current)
+    request.current?.abort()
+    loading.value = true
+    failed.value = false
     searchTimer.current = setTimeout(() => {
       fetchDomains(1)
     }, 400)
@@ -57,7 +71,7 @@ export default observer(function PendingDomains(props) {
       fetchDomains(page)
       window.scrollTo({
         top: 0,
-        behavior: 'smooth',
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
       })
     }
   }
@@ -101,31 +115,32 @@ export default observer(function PendingDomains(props) {
         </div>
         <div
           className={
-            'mt-10 grid grid-cols-1 gap-px overflow-hidden rounded-lg border border-y-line bg-y-line sm:grid-cols-3'
+            'mt-10 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-y-line bg-y-line sm:grid-cols-3 ' + styles.healthGrid
           }
+          aria-busy={loading.value}
         >
-          <div className="bg-y-surface px-6 py-6">
+          <div className="col-span-2 bg-y-surface px-6 py-6 sm:col-span-1">
             <p className="y-label">{t('pendingDomains.total')}</p>
-            <p className="mt-3 font-mono text-3xl font-medium tracking-tight text-y-text">
-              {pagination.value.total}
+            <p className={'mt-3 font-mono text-3xl font-medium tracking-tight text-y-text ' + styles.metricValue} data-loading={loading.value || undefined} aria-hidden={loading.value || undefined}>
+              {loading.value || failed.value ? '—' : pagination.value.total}
             </p>
           </div>
           <div className="bg-y-surface px-6 py-6">
             <p className="y-label flex items-center gap-2">
               <span aria-hidden="true" className="y-dot bg-y-mint" />
-              {t('pendingDomains.healthy')}
+              {tr('本页健康', 'Healthy on this page')}
             </p>
-            <p className="mt-3 font-mono text-3xl font-medium tracking-tight text-y-text">
-              {healthyCount.value}
+            <p className={'mt-3 font-mono text-3xl font-medium tracking-tight text-y-text ' + styles.metricValue} data-loading={loading.value || undefined} aria-hidden={loading.value || undefined}>
+              {loading.value || failed.value ? '—' : healthyCount.value}
             </p>
           </div>
           <div className="bg-y-surface px-6 py-6">
             <p className="y-label flex items-center gap-2">
               <span aria-hidden="true" className="y-dot bg-y-danger" />
-              {t('pendingDomains.unhealthy')}
+              {tr('本页异常', 'Unhealthy on this page')}
             </p>
-            <p className="mt-3 font-mono text-3xl font-medium tracking-tight text-y-text">
-              {unhealthyCount.value}
+            <p className={'mt-3 font-mono text-3xl font-medium tracking-tight text-y-text ' + styles.metricValue} data-loading={loading.value || undefined} aria-hidden={loading.value || undefined}>
+              {loading.value || failed.value ? '—' : unhealthyCount.value}
             </p>
             <p className="mt-1 text-sm text-y-faint">{t('pendingDomains.willBeDeleted')}</p>
           </div>
@@ -154,6 +169,8 @@ export default observer(function PendingDomains(props) {
           </div>
           {loading.value ? (
             <YLoader label={t('common.loading')} />
+          ) : failed.value ? (
+            <LoadFailure retry={() => fetchDomains(1)} />
           ) : (
             <div className="overflow-x-auto">
               <table data-responsive="rows" className="y-table">
@@ -213,7 +230,7 @@ export default observer(function PendingDomains(props) {
             </div>
           )}
         </div>
-        {!loading.value && pagination.value.total_pages > 1 ? (
+        {!loading.value && !failed.value && pagination.value.total_pages > 1 ? (
           <nav className="mt-6 flex items-center justify-center gap-2">
             <button
               type="button"

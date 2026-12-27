@@ -9,10 +9,15 @@ import axios from '../utils/axios'
 import YLoader from '../components/brand/YLoader'
 import StatusDot from '../components/ui/StatusDot'
 import EmptyState from '../components/ui/EmptyState'
+import LoadFailure from '../components/ui/LoadFailure'
+import styles from '../components/ui/workspace-polish.module.css'
 export default observer(function DomainHealth(props) {
   const { t, locale } = useI18n()
   const healthReports = useBox([])
-  const stats = useBox({})
+  const stats = useBox(null)
+  const statsLoading = useBox(true)
+  const statsFailed = useBox(false)
+  const failed = useBox(false)
   const loading = useBox(true)
   const selectedReport = useBox(null)
   const scans = useBox([])
@@ -28,6 +33,7 @@ export default observer(function DomainHealth(props) {
   })
   const fetchHealthReports = async () => {
     loading.value = true
+    failed.value = false
     try {
       const params = {
         page: pagination.value.page,
@@ -41,7 +47,7 @@ export default observer(function DomainHealth(props) {
         pagination.value = response.data.pagination
       }
     } catch (error) {
-      console.error('Failed to fetch health reports:', error)
+      failed.value = true
     } finally {
       loading.value = false
     }
@@ -53,7 +59,7 @@ export default observer(function DomainHealth(props) {
       // Scroll to top of the page
       window.scrollTo({
         top: 0,
-        behavior: 'smooth',
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
       })
     }
   }
@@ -91,12 +97,15 @@ export default observer(function DomainHealth(props) {
     return pages.filter((p) => p !== '...' || pages.indexOf(p) === pages.lastIndexOf(p))
   })
   const fetchStatistics = async () => {
+    statsLoading.value = true
+    statsFailed.value = false
     try {
       const response = await axios.get('/api/public/health-statistics')
       stats.value = response.data
     } catch (error) {
-      console.error('Failed to fetch statistics:', error)
-    }
+      stats.value = null
+      statsFailed.value = true
+    } finally { statsLoading.value = false }
   }
   const viewDetails = async (report) => {
     selectedReport.value = report
@@ -114,27 +123,27 @@ export default observer(function DomainHealth(props) {
     {
       key: 'total',
       label: t('health.totalDomains'),
-      value: stats.value.total_domains || 0,
+      value: stats.value?.total_domains ?? '—',
       desc: t('health.beingMonitored'),
     },
     {
       key: 'healthy',
       label: t('health.healthy'),
-      value: stats.value.healthy_domains || 0,
+      value: stats.value?.healthy_domains ?? '—',
       desc: t('health.allOperational'),
       dot: 'bg-y-mint',
     },
     {
       key: 'degraded',
       label: t('health.degraded'),
-      value: stats.value.degraded_domains || 0,
+      value: stats.value?.degraded_domains ?? '—',
       desc: t('health.partialIssues'),
       dot: 'bg-y-warn',
     },
     {
       key: 'down',
       label: t('health.down'),
-      value: stats.value.down_domains || 0,
+      value: stats.value?.down_domains ?? '—',
       desc: t('health.serviceUnavailable'),
       dot: 'bg-y-danger',
     },
@@ -407,23 +416,25 @@ export default observer(function DomainHealth(props) {
         </div>
         <div
           className={
-            'mt-10 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-y-line bg-y-line lg:grid-cols-4'
+            'mt-10 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-y-line bg-y-line lg:grid-cols-4 ' + styles.healthGrid
           }
+          aria-busy={statsLoading.value}
         >
           {(statCards.value ?? []).map((stat) => (
             <div key={stat.key} className="bg-y-surface px-5 py-5 sm:px-6 sm:py-6">
               <p className="y-label flex items-center gap-2">
                 {stat.dot ? <span aria-hidden="true" className={clsx('y-dot', stat.dot)} /> : null} {stat.label}
               </p>
-              <p className="mt-3 font-mono text-3xl font-medium tracking-tight text-y-text">{stat.value}</p>
+              <p className={'mt-3 font-mono text-3xl font-medium tracking-tight text-y-text ' + styles.metricValue} data-loading={statsLoading.value || undefined} aria-hidden={statsLoading.value || undefined}>{stat.value}</p>
               <p className="mt-1 text-sm text-y-faint">{stat.desc}</p>
             </div>
           ))}
         </div>
-        <div className="y-panel mt-6 overflow-hidden">
+        {statsFailed.value && <div className="y-panel mt-3"><LoadFailure compact retry={fetchStatistics} /></div>}
+        <div className="y-panel mt-6 overflow-hidden" aria-busy={loading.value}>
           <div className="y-panel-header">
             <h2 className="y-h3">{t('uiPublic.health.reportsTitle')}</h2>
-            {!loading.value && pagination.value.total_pages > 1 ? (
+            {!loading.value && !failed.value && pagination.value.total_pages > 1 ? (
               <span className="font-mono text-xs text-y-faint">
                 {t('uiPublic.health.pageOf', {
                   page: pagination.value.page,
@@ -434,6 +445,8 @@ export default observer(function DomainHealth(props) {
           </div>
           {loading.value ? (
             <YLoader label={t('common.loading')} />
+          ) : failed.value ? (
+            <LoadFailure retry={fetchHealthReports} />
           ) : healthReports.value.length === 0 ? (
             <EmptyState
               title={t('health.noHealthData')}
@@ -536,7 +549,7 @@ export default observer(function DomainHealth(props) {
             </div>
           )}
         </div>
-        {!loading.value && pagination.value.total_pages > 1 ? (
+        {!loading.value && !failed.value && pagination.value.total_pages > 1 ? (
           <nav aria-label={t('uiPublic.health.reportsTitle')} className="mt-6 flex justify-center">
             <div className="flex flex-wrap items-center gap-1">
               <button

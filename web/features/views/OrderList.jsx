@@ -2,21 +2,24 @@
 
 import { confirmDialog } from '@/features/confirm'
 
-import { Fragment } from 'react'
+import { Fragment, useLayoutEffect, useRef } from 'react'
 import { observer } from 'mobx-react-lite'
 import clsx from 'clsx'
-import { useBox, derived, useMount, useRouter, useI18n, useCurrency, useToast } from '@/features/hooks'
+import { useBox, derived, useMount, useUnmount, useRouter, useI18n, useCurrency, useToast } from '@/features/hooks'
 import axios from '../utils/axios'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { useUi } from '@/components/providers'
+import LoadFailure from '../components/ui/LoadFailure'
+import styles from '../components/ui/workspace-polish.module.css'
 import PageHeader from '../components/ui/PageHeader'
 import EmptyState from '../components/ui/EmptyState'
 import YLoader from '../components/brand/YLoader'
 export default observer(function OrderList(props) {
   const navRouter = useRouter()
-  const router = useRouter()
   const toast = useToast()
   const { formatPrice } = useCurrency()
   const { t, locale } = useI18n()
+  const { t: tr } = useUi()
   const statusFilters = derived(() => [
     {
       value: '',
@@ -42,6 +45,9 @@ export default observer(function OrderList(props) {
   const termLabel = (order) =>
     order.is_lifetime ? t('uiUser.orders.lifetime') : t('uiUser.orders.years', order.years)
   const loading = useBox(true)
+  const failed = useBox(false)
+  const request = useRef(null)
+  const dialog = useRef(null)
   const paying = useBox(null)
   const cancelling = useBox(null)
   const orders = useBox([])
@@ -51,11 +57,22 @@ export default observer(function OrderList(props) {
   const statusFilter = useBox('')
   const showDetailsModal = useBox(false)
   const selectedOrder = useBox(null)
+  useLayoutEffect(() => {
+    const el = dialog.current
+    if (!el) return
+    if (showDetailsModal.value && !el.open) el.showModal()
+    if (!showDetailsModal.value && el.open) el.close()
+  }, [showDetailsModal.value])
+  useUnmount(() => request.current?.abort())
   useMount(async () => {
     await fetchOrders()
   })
   const fetchOrders = async () => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
     loading.value = true
+    failed.value = false
     try {
       const params = {
         page: page.value,
@@ -65,15 +82,15 @@ export default observer(function OrderList(props) {
         params.status = statusFilter.value
       }
       const response = await axios.get('/api/orders', {
-        params,
+        params, signal: controller.signal,
       })
+      if (controller.signal.aborted) return
       orders.value = response.data.orders || []
       total.value = response.data.total || 0
     } catch (error) {
-      console.error('Failed to fetch orders:', error)
-      toast.error('Failed to load orders')
+      if (!controller.signal.aborted) failed.value = true
     } finally {
-      loading.value = false
+      if (!controller.signal.aborted) loading.value = false
     }
   }
   const payOrder = async (order) => {
@@ -146,48 +163,50 @@ export default observer(function OrderList(props) {
           title={t('uiUser.orders.title')}
           description={t('uiUser.orders.description')}
         />
-        <div className="order-filters">
-          <div role="tablist" className="tabs tabs-boxed inline-flex w-max">
+        <div role="group" aria-label={tr('订单状态筛选', 'Filter by order status')} className={styles.orderFilters}>
             {(statusFilters.value ?? []).map((f) => (
               <button
                 key={f.value || 'all'}
                 type="button"
-                role="tab"
-                aria-selected={statusFilter.value === f.value}
-                onClick={($event) => {
+                aria-pressed={statusFilter.value === f.value}
+                onClick={() => {
+                  if (statusFilter.value === f.value && !failed.value) return
                   statusFilter.value = f.value
+                  page.value = 1
                   fetchOrders()
                 }}
-                className={clsx('tab whitespace-nowrap', {
-                  'tab-active': statusFilter.value === f.value,
-                })}
               >
                 {f.label}
               </button>
             ))}
-          </div>
         </div>
-        <section className="y-panel">
+        <section className="y-panel" aria-busy={loading.value}>
           {loading.value ? (
             <YLoader label={t('uiUser.common.loading')} />
+          ) : failed.value ? (
+            <LoadFailure retry={fetchOrders} />
           ) : orders.value.length === 0 ? (
             <EmptyState
-              title={t('uiUser.orders.emptyTitle')}
-              description={t('uiUser.orders.emptyDesc')}
+              title={statusFilter.value ? tr('没有符合条件的订单', 'No matching orders') : t('uiUser.orders.emptyTitle')}
+              description={statusFilter.value ? tr('试试其他状态，或查看全部订单。', 'Try a different status or view all orders.') : t('uiUser.orders.emptyDesc')}
             >
               <button
                 type="button"
                 onClick={($event) => {
-                  navRouter.push('/')
+                  if (statusFilter.value) {
+                    statusFilter.value = ''
+                    page.value = 1
+                    fetchOrders()
+                  } else navRouter.push('/')
                 }}
                 className="btn btn-primary"
               >
-                {t('uiUser.orders.claim')}
+                {statusFilter.value ? tr('查看全部订单', 'View all orders') : t('uiUser.orders.claim')}
               </button>
             </EmptyState>
           ) : (
             <Fragment>
-              <div className="hidden overflow-x-auto md:block">
+              <div className={'hidden overflow-x-auto md:block ' + styles.orderTable}>
                 <table data-responsive="rows" className="y-table">
                   <thead>
                     <tr>
@@ -289,7 +308,7 @@ export default observer(function OrderList(props) {
                   </tbody>
                 </table>
               </div>
-              <ul className="divide-y divide-y-line md:hidden">
+              <ul className={'divide-y divide-y-line md:hidden ' + styles.orderRows}>
                 {(orders.value ?? []).map((order) => (
                   <li key={order.id} className="space-y-3 px-5 py-4">
                     <div className="flex items-start justify-between gap-3">
@@ -325,7 +344,7 @@ export default observer(function OrderList(props) {
                         ) : null}
                       </div>
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className={styles.orderActions}>
                       {order.status === 'pending' && !isExpired(order) ? (
                         <button
                           type="button"
@@ -374,12 +393,12 @@ export default observer(function OrderList(props) {
             </Fragment>
           )}
         </section>
-        {total.value > pageSize.value ? (
+        {!loading.value && !failed.value && total.value > pageSize.value ? (
           <div className="flex items-center justify-center gap-2">
             <button
               type="button"
               disabled={page.value === 1}
-              aria-label={t('common.previous')}
+              aria-label={tr('上一页', 'Previous')}
               onClick={($event) => {
                 changePage(page.value - 1)
               }}
@@ -395,7 +414,7 @@ export default observer(function OrderList(props) {
             <button
               type="button"
               disabled={page.value * pageSize.value >= total.value}
-              aria-label={t('common.next')}
+              aria-label={tr('下一页', 'Next')}
               onClick={($event) => {
                 changePage(page.value + 1)
               }}
@@ -405,26 +424,27 @@ export default observer(function OrderList(props) {
             </button>
           </div>
         ) : null}
-        <dialog
-          className={clsx({
-            modal: true,
-            'modal-open': showDetailsModal.value,
-          })}
-        >
+        <dialog ref={dialog} className={styles.orderDialog} aria-labelledby="order-detail-title"
+          onClose={() => { showDetailsModal.value = false }}
+          onClick={event => { if (event.target === event.currentTarget) dialog.current?.close() }}>
+
           {selectedOrder.value ? (
-            <div className="modal-box w-11/12 max-w-xl">
-              <div className="flex items-start justify-between gap-4">
+            <div className={styles.dialogBody}>
+              <div className={styles.dialogHeader}>
                 <div className="min-w-0">
-                  <h3 className="text-lg font-semibold text-y-text">
+                  <h3 id="order-detail-title" className="text-lg font-semibold text-y-text">
                     {t('uiUser.orders.detailsTitle')}
                   </h3>
                   <p className="mt-1 font-mono text-sm text-y-muted">{selectedOrder.value.order_number}</p>
                 </div>
-                <span className={clsx('shrink-0', getStatusBadgeClass(selectedOrder.value.status))}>
-                  {t('order.' + selectedOrder.value.status)}
-                </span>
+                <button type="button" autoFocus className={'icon-button ' + styles.close} aria-label={t('common.close')}
+                  onClick={() => dialog.current?.close()}><X size={20} aria-hidden /></button>
               </div>
-              <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4">
+              <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-4">
+                <div className="col-span-2">
+                  <dt className="y-label">{t('uiUser.orders.status')}</dt>
+                  <dd className="mt-1.5"><span className={getStatusBadgeClass(selectedOrder.value.status)}>{t('order.' + selectedOrder.value.status)}</span></dd>
+                </div>
                 <div className="col-span-2">
                   <dt className="y-label">{t('uiUser.orders.domain')}</dt>
                   <dd className="y-domain mt-1.5">{selectedOrder.value.full_domain}</dd>
@@ -456,7 +476,7 @@ export default observer(function OrderList(props) {
                   </div>
                 ) : null}
               </dl>
-              <div className="y-inset mt-6 space-y-2 px-4 py-4 text-sm">
+              <div className={'y-inset mt-6 space-y-2 px-4 py-4 text-sm ' + styles.dialogPrice}>
                 <div className="flex justify-between gap-4">
                   <span className="text-y-muted">{t('uiUser.orders.basePrice')}</span>
                   <span className="font-mono text-y-text">{formatPrice(selectedOrder.value.base_price)}</span>
@@ -477,11 +497,11 @@ export default observer(function OrderList(props) {
                   </span>
                 </div>
               </div>
-              <div className="modal-action">
+              <div className={styles.dialogFooter}>
                 <button
                   type="button"
                   onClick={($event) => {
-                    showDetailsModal.value = false
+                    dialog.current?.close()
                   }}
                   className="btn btn-ghost"
                 >
@@ -490,16 +510,6 @@ export default observer(function OrderList(props) {
               </div>
             </div>
           ) : null}
-          <form method="dialog" className="modal-backdrop">
-            <button
-              type="button"
-              onClick={($event) => {
-                showDetailsModal.value = false
-              }}
-            >
-              close
-            </button>
-          </form>
         </dialog>
       </div>
     </>
