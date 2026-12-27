@@ -16,7 +16,7 @@ RUN go mod download
 COPY . .
 
 # 编译后端（静态链接）
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -a -installsuffix cgo -ldflags="-w -s" -o opendomain ./cmd/api
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -a -installsuffix cgo -ldflags="-w -s" -o server ./cmd/api
 
 # 运行镜像
 FROM alpine:latest
@@ -34,7 +34,7 @@ RUN addgroup -g 1000 appuser && \
 WORKDIR /app
 
 # 从构建阶段复制文件
-COPY --from=backend-builder /app/opendomain .
+COPY --from=backend-builder /app/server .
 COPY --chown=appuser:appuser migrations ./migrations
 
 # 创建日志目录
@@ -51,4 +51,4 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=40s --retries=3 \
   CMD curl -f http://localhost:8000/health || exit 1
 
 # 启动应用
-CMD ["./opendomain"]
+CMD ["./server"]

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -41,18 +42,37 @@ func (h *AnnouncementHandler) ListPublicAnnouncements(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"announcements": responses})
 }
 
-// GetAnnouncement 获取单个公告详情
+// Public reads cannot expose drafts. Metadata previews do not count as views.
+func (h *AnnouncementHandler) GetPublicAnnouncement(c *gin.Context) {
+	h.getAnnouncement(c, true)
+}
+
+// The admin editor still needs access to its unpublished announcements.
 func (h *AnnouncementHandler) GetAnnouncement(c *gin.Context) {
-	announcementID := c.Param("id")
+	h.getAnnouncement(c, false)
+}
+
+func (h *AnnouncementHandler) getAnnouncement(c *gin.Context, public bool) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Announcement not found"})
+		return
+	}
+	q := h.db.WithContext(c.Request.Context())
+	if public {
+		q = q.Where("is_published = ?", true)
+	}
 
 	var announcement models.Announcement
-	if err := h.db.Preload("Author").First(&announcement, announcementID).Error; err != nil {
+	if err := q.Preload("Author").First(&announcement, id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Announcement not found"})
 		return
 	}
 
 	// 增加浏览量
-	h.db.Model(&announcement).UpdateColumn("views", gorm.Expr("views + ?", 1))
+	if c.Query("preview") != "1" {
+		h.db.Model(&announcement).UpdateColumn("views", gorm.Expr("views + ?", 1))
+	}
 
 	c.JSON(http.StatusOK, announcement.ToResponse())
 }

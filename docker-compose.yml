@@ -269,6 +269,13 @@ services:
       context: ./web
       args:
         FEOK_API_ORIGIN: http://app:8000
+    environment:
+      # Runtime origins for canonical URLs and anonymous, server-rendered public content.
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3001}
+      FEOK_API_ORIGIN: http://app:8000
+      FEOK_INDEXING: ${FEOK_INDEXING:-auto}
+      SITE_NAME: ${SITE_NAME:-乐子Domain}
+      SITE_DESCRIPTION: ${SITE_DESCRIPTION:-二级域名分发}
     restart: unless-stopped
     depends_on:
       app:

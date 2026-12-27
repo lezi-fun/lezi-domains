@@ -19,6 +19,7 @@ const workspace: Item[] = [
   ['/coupons', '优惠券', 'Coupons', Ticket],
   ['/invitations', '邀请', 'Invitations', Gift],
   ['/plugins', '我的插件', 'My plugins', Puzzle],
+  ['/dns-keys', 'DNS API 密钥', 'DNS API keys', KeyRound],
   ['/profile', '个人资料', 'Profile', User],
 ]
 const admin: Item[] = [

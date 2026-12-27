@@ -7,7 +7,7 @@ help: ## 显示帮助信息
 
 build: ## 编译 Go API
 	@echo "Building..."
-	@go build -o bin/api ./cmd/api
+	@go build -o bin/server ./cmd/api
 
 run: ## 运行 API 服务
 	@echo "Starting API server..."

@@ -86,3 +86,11 @@ FEOK_WASM_BROWSER_E2E=1 FEOK_PREVIEW_ORIGIN=http://127.0.0.1:3001 \
 ```
 
 该测试只接受回环地址，使用临时 SQLite、真实插件路由及 wazero、本地模拟 PowerDNS；验证预览零写入、明确确认后只提交一次，不访问线上或真实服务商。
+
+## 搜索收录与分享
+
+公开 HTTPS 部署使用可信的 `FRONTEND_URL` 生成 canonical、社交预览、`/robots.txt`、`/sitemap.xml` 和首页 WebSite 数据；不根据访客的 Host、查询参数或登录状态拼接地址。前端运行环境需与 Go 使用相同的 `SITE_NAME` / `SITE_DESCRIPTION`，以及可访问同一 Go 服务的 `FEOK_API_ORIGIN`。Compose 已传入这几项。预发环境请设 `FEOK_INDEXING=off`，本机和未设置公开 HTTPS 地址时默认不收录。
+
+站点地图仅列出公开固定页面与数据库中已发布的文档、公告；不列用户域名、WHOIS、登录、会员/后台、支付或 API。新页面默认 noindex，已公开的页面才单独放行。robots 不代替访问控制：私人页面保留自身登录和鉴权机制，允许爬虫看到 noindex 指令。界面可在浏览器切换英文，但没有独立英文 URL，故不发布虚假的 hreflang。
+
+运行 `npm run build && npm run typecheck && node scripts/smoke-seo.mjs` 会用同一生产构建和仅本机的 CMS 模拟服务，检查 HTML（包括无 JavaScript 的页面摘要）、分享卡、正确 host、robots、站点地图及不收录场景。每类最多列出 5,000 篇最近修改的已发布内容。公告摘要请求不增加浏览量。缺失文档/公告使用 Next notFound 和 noindex；已有流式布局在首批 HTML 已返回时可能带 HTTP 200 而非 404。收录和实际搜索排名由搜索引擎决定。

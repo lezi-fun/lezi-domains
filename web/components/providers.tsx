@@ -5,6 +5,7 @@ import { api, ApiError, sessionExpired, type Locale, type User } from '@/lib/api
 import { useJson } from '@/lib/client'
 
 interface SiteConfig {
+  allow_external_domains?: boolean
   site_name?: string
   currency_symbol?: string
   payment_configured?: boolean

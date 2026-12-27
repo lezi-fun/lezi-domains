@@ -34,7 +34,7 @@ const subscribe = () => () => {}
 const mounted = () => true
 const server = () => false
 
-function Frame({ kind, children }) {
+function Frame({ kind, children, publicIntro }) {
   const { t, session, theme } = useUi()
   const path = usePathname()
   const router = useRouter()
@@ -63,7 +63,7 @@ function Frame({ kind, children }) {
   if (!ready) {
     return kind === 'account'
       ? <WorkspaceLoading label={t('正在加载工作区', 'Loading workspace')} />
-      : <YLoader label={t('正在加载', 'Loading')} />
+      : publicIntro || <YLoader label={t('正在加载', 'Loading')} />
   }
   if (kind === 'admin' && !session?.user?.is_admin) return <div role="alert" className="container view-empty">
     {t('此页面需要管理员权限。', 'Administrator access required.')}

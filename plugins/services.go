@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -133,10 +134,28 @@ func fieldVerified(m map[string]any) (bool, bool) {
 	return false, false
 }
 
-func parseIdentity(data []byte) (Identity, []string, bool) {
+// identityDiag describes why an identity was rejected without logging any
+// sensitive values: only the email_verified boolean/type, lengths, and
+// whether the email parses. Never log the email or subject themselves.
+func identityDiag(m map[string]any, user Identity, verified, present bool) string {
+	verifiedType := "absent"
+	for _, name := range []string{"email_verified", "emailVerified", "verified"} {
+		if v, ok := m[name]; ok {
+			verifiedType = fmt.Sprintf("%T", v)
+			break
+		}
+	}
+	addr, err := mail.ParseAddress(user.Email)
+	return fmt.Sprintf("fields=%v email_verified_present=%v email_verified=%v email_verified_type=%s email_len=%d email_parse_ok=%v email_parse_match=%v subject_len=%d subject_valid=%v",
+		identityKeys(m), present, verified, verifiedType, len(user.Email),
+		err == nil, err == nil && addr.Address == user.Email,
+		len(user.Subject), validText(user.Subject, 255))
+}
+
+func parseIdentity(data []byte) (Identity, string, bool) {
 	root, ok := decodeObject(data)
 	if !ok {
-		return Identity{}, nil, false
+		return Identity{}, "userinfo not a JSON object", false
 	}
 	m := unwrapObject(root, "sub", "id", "user_id", "uid", "email")
 	user := Identity{
@@ -150,11 +169,11 @@ func parseIdentity(data []byte) (Identity, []string, bool) {
 	// merged by plugin login, so this cannot take over an account.
 	user.Verified = !present || verified
 	if !user.Verified || !validText(user.Subject, 255) || len(user.Email) > 100 {
-		return Identity{}, identityKeys(m), false
+		return Identity{}, identityDiag(m, user, verified, present), false
 	}
 	addr, err := mail.ParseAddress(user.Email)
 	if err != nil || addr.Address != user.Email {
-		return Identity{}, identityKeys(m), false
+		return Identity{}, identityDiag(m, user, verified, present), false
 	}
 	if !validText(user.Username, 40) {
 		user.Username = strings.SplitN(user.Email, "@", 2)[0]
@@ -162,7 +181,7 @@ func parseIdentity(data []byte) (Identity, []string, bool) {
 	if !validText(user.Username, 40) {
 		user.Username = "member"
 	}
-	return user, nil, true
+	return user, "", true
 }
 
 func parseAccessToken(data []byte) (string, []string, bool) {
@@ -243,9 +262,9 @@ func (p Plugin) Exchange(ctx context.Context, callback, code, verifier string) (
 		log.Printf("oauth plugin %s: userinfo status %d", p.Manifest.ID, resp.StatusCode)
 		return Identity{}, ErrIdentity
 	}
-	user, keys, ok := parseIdentity(data)
+	user, diag, ok := parseIdentity(data)
 	if !ok {
-		log.Printf("oauth plugin %s: identity rejected, userinfo fields %v", p.Manifest.ID, keys)
+		log.Printf("oauth plugin %s: identity rejected, %s", p.Manifest.ID, diag)
 		return Identity{}, ErrIdentity
 	}
 	return user, nil

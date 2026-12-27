@@ -59,6 +59,14 @@ docker compose --profile powerdns up -d --build
 
 升级时先备份数据库，按顺序执行当前版本的全部迁移（可执行插件需要 `000043`）。已有 Compose 部署可运行 `docker compose up -d --build app frontend`，API 启动前会自动执行迁移。原有 `ZEREXA_*`、`NOXC_*` 环境配置继续生效。要保存站点或个人密钥，请在根目录 `.env` 设置并妥善备份 `PLUGIN_ENCRYPTION_KEY`，可用 `openssl rand -hex 32` 生成。所有 API 实例使用同一值。
 
+## 外部域名、个人 DNS API 与公开页面
+
+- 开启 **后台 → 系统设置 → 开放免费外部域名托管** 后，成员可以在工作台验证自己的根域名，选择要导入的公开记录，再取得权威 NS。不会替你更换注册商 NS，也不会自动搬齐记录。[接入和迁移说明](docs/external-dns.md)
+- **工作台 → DNS API 密钥** 可创建仅限一个域名、按读写删授权、可撤销的密钥。已注册和外部托管域名使用不同的接口地址。[请求示例与限制](docs/member-dns-api.md)
+- 上线时按顺序迁移到 `000045`，配置可信的 `FRONTEND_URL`；预发设置 `FEOK_INDEXING=off`。只有公开页面、已发布文档和公告进入站点地图，用户域名和 API 不收录。[搜索与分享配置](web/README.md#搜索收录与分享)
+
+开发者可用普通用户运行 `bash scripts/check-domain-platform-migrations.sh`，在**全新临时 PostgreSQL** 中实际应用 `000001..000045`，核对并发命名空间冲突和三项受保护回滚；需 `pg_config`、PostgreSQL 服务端工具及 Python 3。脚本不连接部署数据库。
+
 ## 管理员分配域名
 
 在「管理后台 → 域名 → 新增域名」中选择用户、输入名称并选择后缀。有效期默认 1 年，可选 1 至 10 年或「永久」。永久域名无需续费，仍受已有的滥用和健康检查规则约束。付费订单的计费和期限规则保持不变。

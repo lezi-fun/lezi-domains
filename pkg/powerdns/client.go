@@ -53,6 +53,7 @@ func NewClientWithTSIG(baseURL, apiKey, tsigKeyName string) *Client {
 
 // Zone 表示一个 DNS Zone
 type Zone struct {
+	Account     string   `json:"account,omitempty"`
 	ID          string   `json:"id,omitempty"`
 	Name        string   `json:"name"`
 	Kind        string   `json:"kind"` // Master, Slave, Native

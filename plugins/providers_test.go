@@ -284,3 +284,18 @@ func TestPluginUserInfo(t *testing.T) {
 		}
 	}
 }
+
+func TestIdentityDiagOmitsValues(t *testing.T) {
+	_, diag, ok := parseIdentity([]byte(`{"sub":"123","email":"secret@site.test","email_verified":false}`))
+	if ok || diag == "" {
+		t.Fatal("expected rejection with diag", diag)
+	}
+	for _, want := range []string{"email_verified_present=true", "email_verified=false", "email_verified_type=bool", "email_parse_ok=true", "subject_len=3"} {
+		if !strings.Contains(diag, want) {
+			t.Fatalf("diag %q missing %q", diag, want)
+		}
+	}
+	if strings.Contains(diag, "secret@site.test") {
+		t.Fatalf("diag leaks email: %q", diag)
+	}
+}

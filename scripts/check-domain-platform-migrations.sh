@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Isolated ephemeral test database only. Server is bound only to this sandbox's loopback.
+set -euo pipefail
+base=$(cd "$(dirname "$0")/.." && pwd)
+# Only a new temporary data directory: never accept an existing PGDATA/DSN.
+B=${PG_BINDIR:-$(pg_config --bindir)}
+work=$(mktemp -d)
+chmod 700 "$work"
+umask 077
+unset PGDATABASE PGHOST PGHOSTADDR PGPORT PGUSER PGSERVICE PGSERVICEFILE PGOPTIONS PGPASSFILE PGPASSWORD PGSSLMODE PGDATA
+export PGHOST=127.0.0.1 PGPORT=${PLATFORM_TEST_PGPORT:-$(python3 -c 'import socket; s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')} PGUSER=fixture PGDATABASE=postgres PGCONNECT_TIMEOUT=2
+pword="$work/fixture-pw"; python3 -c 'import secrets;print(secrets.token_hex(32))' > "$pword"
+export PGPASSWORD; PGPASSWORD=$(cat "$pword")
+daemon=''
+cleanup() {
+    if [ -n "$daemon" ]; then kill "$daemon" 2>/dev/null || :; wait "$daemon" 2>/dev/null || :; fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+share=()
+if [ -n "${PG_SHARE:-}" ]; then share=(-L "$PG_SHARE"); fi
+"$B/initdb" "${share[@]}" -D "$work/db" -U "$PGUSER" --pwfile="$pword" --auth-local=trust --auth-host=scram-sha-256 --no-sync --no-locale > "$work/init.log"
+"$B/postgres" -D "$work/db" -h 127.0.0.1 -p "$PGPORT" -c 'unix_socket_directories=' > "$work/server.log" 2>&1 & daemon=$!
+psql() { "$B/psql" -X -qAt -v ON_ERROR_STOP=1 "$@"; }
+for _ in $(seq 1 80); do if psql -c 'select 1' >/dev/null 2>&1; then break; fi; sleep .15; done
+psql -c 'select version()'
+for f in "$base"/migrations/[0-9]*.up.sql; do
+    name=$(basename "$f"); [[ ${name%%_*} > 000045 ]] && continue
+    psql -1 -f "$f" > "$work/migrate.log" 2>&1 || { echo "Failed: $name"; tail -8 "$work/migrate.log"; exit 2; }
+done
+[ "$(psql -c "select count(*) from pg_tables where schemaname='public' and tablename in ('wasm_plugin_packages','wasm_plugin_personal_configs','external_domains','external_domain_claims','member_dns_keys')")" = 5 ]
+uid=$(psql -c "insert into users(username,email,password_hash,invite_code) values('stage2fixture','cumulative@example.test','not-a-login','test-cumulative') returning id")
+zoneid=$(psql -c "insert into external_domains(user_id,name,state,marker) values ($uid,'stage2-fixture.net','ready','fixture-only') returning id")
+# Race a genuine new install against an unsuspecting autocommit downgrade.
+psql -c "begin; insert into wasm_plugin_packages(id,digest,bundle,manifest,admin_schema) values ('fixture',repeat('0',64),decode('00','hex'),'{}','{}'); select pg_sleep(1.2); commit" > "$work/installed.log" & install=$!
+for _ in $(seq 1 35); do
+  [ "$(psql -c "select count(*) from pg_locks where relation='wasm_plugin_packages'::regclass and mode='RowExclusiveLock' and granted")" != 0 ] && break
+  sleep .04
+done
+if psql -f "$base/migrations/000043_wasm_plugins.down.sql" > "$work/installrace.log" 2>&1; then echo 'concurrent installation lost'; exit 6; fi
+wait "$install"
+grep -q 'before rollback' "$work/installrace.log"
+psql -c "insert into wasm_plugin_personal_configs(user_id,plugin_id,encrypted_config) values ($uid,'fixture','synthetic')"
+psql -c "insert into member_dns_keys(user_id,name,zone_kind,zone_id,zone_name,scopes,public_id,verifier,last_four,expires_at) values ($uid,'fixture','external',$zoneid,'stage2-fixture.net',1,'fixture-id',decode(repeat('00',32),'hex'),'0000',now()+interval '1 hour')"
+for n in 43 44 45; do
+    f=$(printf '%s/migrations/%06d' "$base" "$n"); files=("$f"*.down.sql)
+    if psql -f "${files[0]}" > "$work/guard$n.log" 2>&1; then echo "unguarded rollback $n"; exit 4; fi
+    grep -Eq 'before rollback|before rolling back' "$work/guard$n.log"
+done
+[ "$(psql -c 'select count(*) from member_dns_keys')" = 1 ] && [ "$(psql -c 'select count(*) from external_domains')" = 1 ] && [ "$(psql -c 'select count(*) from wasm_plugin_packages')" = 1 ]
+# Cross-connection namespace collision. A root's name may not overlap a previously committed external zone.
+psql -c "begin; insert into external_domains(user_id,name,state,marker) values($uid,'stage2-race.net','preparing','synthetic'); select pg_sleep(1.5); commit" > "$work/owner.log" & holder=$!
+for _ in $(seq 1 35); do [ "$(psql -c 'select count(*) from pg_locks where locktype=$$advisory$$ and granted')" != 0 ] && break; sleep .04; done
+if psql -c "insert into root_domains(domain,nameservers) values('child.stage2-race.net','[]')" > "$work/race.log" 2>&1; then echo 'overlap accepted'; exit 5; fi
+wait "$holder"; grep -q 'DNS namespace already reserved' "$work/race.log"
+# No GUC/transaction wrapper here: guards and their drops must also work through autocommit clients.
+psql -c 'update member_dns_keys set revoked_at=now()'; psql -f "$base/migrations/000045_member_dns_api.down.sql"
+psql -c 'delete from external_domains'; psql -f "$base/migrations/000044_external_domains.down.sql"
+psql -c 'delete from wasm_plugin_personal_configs; delete from wasm_plugin_packages'; psql -f "$base/migrations/000043_wasm_plugins.down.sql"
+[ "$(psql -c "select count(*) from pg_tables where schemaname='public' and tablename in ('wasm_plugin_packages','wasm_plugin_personal_configs','external_domains','external_domain_claims','member_dns_keys')")" = 0 ]
+echo 'PASS: migrations through 000045; 3 downgrade guards; concurrent install/downgrade and namespace reservations; reverse clean downgrade.'
