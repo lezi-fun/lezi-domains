@@ -64,7 +64,7 @@ var exampleFiles embed.FS
 // Examples are templates only. Installing them still requires an admin upload.
 func Examples() []Manifest {
 	var out []Manifest
-	for _, name := range []string{"oauth", "cloudflare", "dnspod", "powerdns", "nameservers"} {
+	for _, name := range []string{"oauth", "noxc-login", "cloudflare", "dnspod", "powerdns", "nameservers"} {
 		data, err := exampleFiles.ReadFile("examples/" + name + ".json")
 		if err != nil {
 			panic(err)

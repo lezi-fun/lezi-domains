@@ -7,12 +7,13 @@
 | [zerexa.json](../plugins/zerexa.json) | `zerexa-v1` | 域名注册、委派与释放 | 仅管理员 |
 | [noxc.json](../plugins/noxc.json) | `noxc-v2` | 注册、积分与审核 | 仅管理员 |
 | [oauth.json](../plugins/examples/oauth.json) | `oauth2-userinfo-v1` | OAuth 登录入口 | 仅管理员 |
+| [noxc-login.json](../plugins/examples/noxc-login.json) | `oauth2-userinfo-v1` | Noxc 账号登录 | 仅管理员 |
 | [powerdns.json](../plugins/examples/powerdns.json) | `powerdns-v1` | 按根域名选择权威服务器 | 仅管理员 |
 | [cloudflare.json](../plugins/examples/cloudflare.json) | `cloudflare-v4` | 在 Cloudflare 父区管理 NS 委派 | API Token，读取本人域名的 NS |
 | [dnspod.json](../plugins/examples/dnspod.json) | `dnspod-v3` | 在腾讯云 DNSPod 父区管理 NS 委派 | SecretId、SecretKey，读取本人域名的 NS |
 | [nameservers.json](../plugins/examples/nameservers.json) | `nameservers-v1` | 共享可选的 NS 预设 | 私有 NS 预设，无需密钥 |
 
-Zerexa 和 Noxc 随程序内置。其余五个示例需要手动安装，初始状态均为关闭。每个 ID 对应一个实例。要同时接入两套同协议的账号或多组预设，可以修改清单的 ID、名称和简介后分别安装。
+Zerexa 和 Noxc 随程序内置。其余六个示例需要手动安装，初始状态均为关闭。每个 ID 对应一个实例。要同时接入两套同协议的账号或多组预设，可以修改清单的 ID、名称和简介后分别安装。
 
 如需让其他站点调用本站，请看[合作方 API](partner-api.md)。两类接入使用独立的开关和密钥。
 
@@ -36,7 +37,9 @@ Zerexa 和 Noxc 随程序内置。其余五个示例需要手动安装，初始�
 | `client_auth` | `basic`（默认）或 `post` |
 | `scopes` | 空格分隔，默认 `openid profile email` |
 
-登录页从公开配置读取入口。用户点击后访问 `GET /api/auth/plugins/{id}`。驱动使用授权码和 PKCE S256，请求与回调绑定同一个浏览器、插件 ID 和配置版本，初始校验 Cookie 有效期 10 分钟。回调通过 Bearer 令牌请求 UserInfo，必须返回字符串 `sub`、有效的 `email` 和布尔值 `email_verified: true`，可选 `preferred_username`。只提供 ID Token、数字 ID 或未验证邮箱的服务需要单独适配。
+登录页从公开配置读取入口。用户点击后访问 `GET /api/auth/plugins/{id}`。驱动使用授权码和 PKCE S256，请求与回调绑定同一个浏览器、插件 ID 和配置版本，初始校验 Cookie 有效期 10 分钟。回调通过 Bearer 令牌请求 UserInfo，必须返回用户 ID（`sub` 或 `id`，字符串或数字）和有效的 `email`，可选 `preferred_username`/`username`。`email_verified` 明确为 `false` 时拒绝登录；服务商未返回该字段时按管理员已信任该服务商处理（已有同邮箱账号不会被合并）。响应可以是标准格式，也可以是 `{success, data}` 信封包装。
+
+Noxc 登录使用 `noxc-login` 示例清单。在 Noxc 登记回调地址 `https://feok.uk/api/auth/plugins/noxc-login/callback`（自建站点替换为自己的域名），站点配置填：`authorize_url` 为 `https://nic.299282.xyz/oauth/authorize`，`token_url` 为 `https://nic.299282.xyz/oauth/token`，`userinfo_url` 为 `https://nic.299282.xyz/oauth/userinfo`，`scopes` 为 `user:read`，`client_auth` 用 `basic`。Noxc 的 UserInfo 返回用户 ID 与邮箱即可完成登录，不要求 `email_verified` 字段。
 
 账号按插件 ID 和 `sub` 识别。新用户获得普通权限，遇到已有同名邮箱会提示使用原登录方式。只接入信任的身份提供方，暂停前为用户保留登录渠道。已有账号绑定时只能轮换密钥，不能更换端点、客户端或卸载。
 

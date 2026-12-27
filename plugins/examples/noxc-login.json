@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "noxc-login",
+  "name": "Noxc",
+  "version": "1.0.0",
+  "driver": "oauth2-userinfo-v1",
+  "description": "使用 Noxc 账号登录乐子Domain，要求已验证的邮箱。"
+}

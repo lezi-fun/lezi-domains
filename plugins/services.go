@@ -1,13 +1,17 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/mail"
+	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -44,44 +48,205 @@ type Identity struct {
 
 var ErrIdentity = errors.New("could not verify OAuth identity")
 
-func (p Plugin) Exchange(ctx context.Context, callback, code, verifier string) (Identity, error) {
-	cfg, err := p.OAuthConfig(callback)
-	if err != nil {
-		return Identity{}, err
+// Provider responses in the wild deviate from RFC 6749 / OIDC: Noxc wraps
+// payloads in a {success, ...} envelope, may use numeric ids, and does not
+// necessarily return email_verified. Parse tolerantly, but an explicit
+// email_verified=false still rejects the login. Only field names (never
+// values) are logged on failure so a rejected login stays diagnosable.
+func identityKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
 	}
-	client := &http.Client{Timeout: 12 * time.Second}
-	secureClient(client)
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
-	token, err := cfg.Exchange(ctx, code, oauth2.VerifierOption(verifier))
-	if err != nil || token.AccessToken == "" || !strings.EqualFold(token.Type(), "Bearer") {
-		return Identity{}, ErrIdentity
+	sort.Strings(keys)
+	return keys
+}
+
+func decodeObject(data []byte) (map[string]any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var m map[string]any
+	if dec.Decode(&m) != nil || m == nil {
+		return nil, false
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.UserInfoURL, nil)
-	if err != nil {
-		return Identity{}, ErrIdentity
+	return m, true
+}
+
+// unwrapObject returns the first object (root, then data/user envelopes)
+// that carries any of the wanted fields.
+func unwrapObject(root map[string]any, wanted ...string) map[string]any {
+	candidates := []map[string]any{root}
+	for _, key := range []string{"data", "user", "result"} {
+		if child, ok := root[key].(map[string]any); ok {
+			candidates = append(candidates, child)
+			for _, nested := range []string{"user", "data"} {
+				if grandchild, ok := child[nested].(map[string]any); ok {
+					candidates = append(candidates, grandchild)
+				}
+			}
+		}
 	}
-	token.SetAuthHeader(req)
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return Identity{}, ErrIdentity
+	for _, c := range candidates {
+		for _, w := range wanted {
+			if _, ok := c[w]; ok {
+				return c
+			}
+		}
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
-	var user Identity
-	if err != nil || resp.StatusCode != 200 || len(data) > 65536 || json.Unmarshal(data, &user) != nil ||
-		!user.Verified || !validText(user.Subject, 255) || len(user.Email) > 100 {
-		return Identity{}, ErrIdentity
+	return root
+}
+
+func fieldText(m map[string]any, names ...string) string {
+	for _, name := range names {
+		switch v := m[name].(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		case json.Number:
+			return v.String()
+		}
+	}
+	return ""
+}
+
+// fieldVerified reports (value, present). email_verified_at counts as true.
+func fieldVerified(m map[string]any) (bool, bool) {
+	for _, name := range []string{"email_verified", "emailVerified", "verified"} {
+		switch v := m[name].(type) {
+		case bool:
+			return v, true
+		case string:
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "true", "1", "yes":
+				return true, true
+			case "false", "0", "no", "":
+				return false, true
+			}
+		case json.Number:
+			return v.String() != "0", true
+		}
+	}
+	if fieldText(m, "email_verified_at", "emailVerifiedAt") != "" {
+		return true, true
+	}
+	return false, false
+}
+
+func parseIdentity(data []byte) (Identity, []string, bool) {
+	root, ok := decodeObject(data)
+	if !ok {
+		return Identity{}, nil, false
+	}
+	m := unwrapObject(root, "sub", "id", "user_id", "uid", "email")
+	user := Identity{
+		Subject:  fieldText(m, "sub", "id", "user_id", "userId", "uid"),
+		Email:    fieldText(m, "email", "mail"),
+		Username: fieldText(m, "preferred_username", "username", "name", "login", "nickname"),
+	}
+	verified, present := fieldVerified(m)
+	// An admin-configured provider that omits the flag entirely (Noxc) is
+	// trusted for the email it asserts; existing local emails are never
+	// merged by plugin login, so this cannot take over an account.
+	user.Verified = !present || verified
+	if !user.Verified || !validText(user.Subject, 255) || len(user.Email) > 100 {
+		return Identity{}, identityKeys(m), false
 	}
 	addr, err := mail.ParseAddress(user.Email)
 	if err != nil || addr.Address != user.Email {
-		return Identity{}, ErrIdentity
+		return Identity{}, identityKeys(m), false
 	}
 	if !validText(user.Username, 40) {
 		user.Username = strings.SplitN(user.Email, "@", 2)[0]
 	}
 	if !validText(user.Username, 40) {
 		user.Username = "member"
+	}
+	return user, nil, true
+}
+
+func parseAccessToken(data []byte) (string, []string, bool) {
+	if root, ok := decodeObject(data); ok {
+		m := unwrapObject(root, "access_token", "accessToken")
+		tokenType := fieldText(m, "token_type", "tokenType")
+		token := fieldText(m, "access_token", "accessToken")
+		if token == "" || (tokenType != "" && !strings.EqualFold(tokenType, "Bearer")) {
+			return "", identityKeys(m), false
+		}
+		return token, nil, true
+	}
+	form, err := url.ParseQuery(string(data))
+	if err != nil || form.Get("access_token") == "" ||
+		(form.Get("token_type") != "" && !strings.EqualFold(form.Get("token_type"), "Bearer")) {
+		return "", nil, false
+	}
+	return form.Get("access_token"), nil, true
+}
+
+func (p Plugin) Exchange(ctx context.Context, callback, code, verifier string) (Identity, error) {
+	if _, err := p.OAuthConfig(callback); err != nil {
+		return Identity{}, err
+	}
+	client := &http.Client{Timeout: 12 * time.Second}
+	secureClient(client)
+
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {callback},
+		"code_verifier": {verifier},
+	}
+	if p.ClientAuth == "post" {
+		form.Set("client_id", p.ClientID)
+		form.Set("client_secret", p.apiKey)
+	}
+	tokenReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return Identity{}, ErrIdentity
+	}
+	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokenReq.Header.Set("Accept", "application/json")
+	if p.ClientAuth != "post" {
+		tokenReq.SetBasicAuth(p.ClientID, p.apiKey)
+	}
+	tokenResp, err := client.Do(tokenReq)
+	if err != nil {
+		log.Printf("oauth plugin %s: token request failed: %v", p.Manifest.ID, err)
+		return Identity{}, ErrIdentity
+	}
+	tokenData, err := io.ReadAll(io.LimitReader(tokenResp.Body, 65537))
+	tokenResp.Body.Close()
+	if err != nil || tokenResp.StatusCode < 200 || tokenResp.StatusCode > 299 || len(tokenData) > 65536 {
+		log.Printf("oauth plugin %s: token endpoint status %d", p.Manifest.ID, tokenResp.StatusCode)
+		return Identity{}, ErrIdentity
+	}
+	accessToken, keys, ok := parseAccessToken(tokenData)
+	if !ok {
+		log.Printf("oauth plugin %s: token response rejected, fields %v", p.Manifest.ID, keys)
+		return Identity{}, ErrIdentity
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.UserInfoURL, nil)
+	if err != nil {
+		return Identity{}, ErrIdentity
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("oauth plugin %s: userinfo request failed: %v", p.Manifest.ID, err)
+		return Identity{}, ErrIdentity
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
+	if err != nil || resp.StatusCode != 200 || len(data) > 65536 {
+		log.Printf("oauth plugin %s: userinfo status %d", p.Manifest.ID, resp.StatusCode)
+		return Identity{}, ErrIdentity
+	}
+	user, keys, ok := parseIdentity(data)
+	if !ok {
+		log.Printf("oauth plugin %s: identity rejected, userinfo fields %v", p.Manifest.ID, keys)
+		return Identity{}, ErrIdentity
 	}
 	return user, nil
 }

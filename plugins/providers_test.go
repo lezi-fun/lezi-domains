@@ -210,6 +210,8 @@ func TestPluginPowerDNSRouting(t *testing.T) {
 
 func TestPluginUserInfo(t *testing.T) {
 	verified := true
+	userInfo := ""
+	tokenBody := ""
 	db, cfg := providerFixture(t, func(r *http.Request) string {
 		if r.URL.Host != "id.site.test" {
 			t.Fatal(r.URL)
@@ -220,10 +222,16 @@ func TestPluginUserInfo(t *testing.T) {
 			if !ok || user != "team" || secret != "secret" || r.FormValue("code_verifier") != "test-verifier" || r.FormValue("code") != "code" {
 				t.Fatal("bad token request")
 			}
+			if tokenBody != "" {
+				return tokenBody
+			}
 			return `{"access_token":"test-token","token_type":"Bearer"}`
 		case "/me":
 			if r.Header.Get("Authorization") != "Bearer test-token" {
 				t.Fatal("userinfo bearer missing")
+			}
+			if userInfo != "" {
+				return userInfo
 			}
 			return fmt.Sprintf(`{"sub":"123","email":"a@site.test","email_verified":%t}`, verified)
 		}
@@ -250,6 +258,24 @@ func TestPluginUserInfo(t *testing.T) {
 	verified = false
 	if _, err := exchange(); err != ErrIdentity {
 		t.Fatal("unverified login", err)
+	}
+	// Noxc-style deviations: envelope, numeric id, no email_verified flag.
+	tokenBody = `{"success":true,"data":{"access_token":"test-token","token_type":"bearer"}}`
+	userInfo = `{"success":true,"id":456,"username":"bob","email":"b@site.test"}`
+	if id, err := exchange(); err != nil || id.Subject != "456" || id.Username != "bob" || !id.Verified {
+		t.Fatal("noxc-style identity", id, err)
+	}
+	userInfo = `{"success":true,"data":{"user":{"user_id":"789","email":"c@site.test","email_verified":"true"}}}`
+	if id, err := exchange(); err != nil || id.Subject != "789" || id.Username != "c" {
+		t.Fatal("nested identity", id, err)
+	}
+	userInfo = `{"sub":"123","email":"a@site.test","email_verified":false}`
+	if _, err := exchange(); err != ErrIdentity {
+		t.Fatal("explicit unverified accepted", err)
+	}
+	userInfo = `{"success":false,"message":"nope"}`
+	if _, err := exchange(); err != ErrIdentity {
+		t.Fatal("error envelope accepted", err)
 	}
 	for _, url := range []string{"http://id.test/token", "https://127.0.0.1/api", "https://id.test:1234/api", "https://a@id.test/auth", "https://id.test/auth?q=2"} {
 		s.TokenURL = url
