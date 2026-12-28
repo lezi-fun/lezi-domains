@@ -454,7 +454,7 @@ func (h *ExternalDomainHandler) Confirm(c *gin.Context) {
 				return extFail(502, "未能核对上级权威区，请稍后重试。")
 			}
 		}
-		z = models.ExternalDomain{UserID: uid, Name: q.Name, State: "preparing", Marker: "feok-ext-" + marker, ImportPlan: string(plan)}
+		z = models.ExternalDomain{UserID: uid, Name: q.Name, State: "preparing", Marker: extCompactMarker("feok-ext-" + marker), ImportPlan: string(plan)}
 		if e = tx.Create(&z).Error; e != nil {
 			return extFail(409, "域名已被占用或命名空间冲突。")
 		}
@@ -499,14 +499,48 @@ func (h *ExternalDomainHandler) Confirm(c *gin.Context) {
 	c.JSON(200, gin.H{"domain": extZoneDTO(z), "nameservers": ns, "delegation_changed": false})
 }
 func extCheckZone(v *powerdns.Zone, z models.ExternalDomain) bool {
-	return v != nil && strings.EqualFold(strings.TrimSuffix(v.Name, "."), z.Name) && v.Account == z.Marker && z.Marker != ""
+	return v != nil && strings.EqualFold(strings.TrimSuffix(v.Name, "."), z.Name) && z.Marker != "" && (v.Account == z.Marker || v.Account == extCompactMarker(z.Marker))
 }
+
+// The user records can be empty; SOA and the apex NS, supplied automatically by
+// the authoritative backend, still have to be present before we mark a zone ready.
+func extCheckAuthority(name string, z *powerdns.Zone, ns []string) bool {
+	if z == nil || !sameNameservers(ns, extZoneNS(name, z)) {
+		return false
+	}
+	for _, s := range z.RRsets {
+		if s.Type != "SOA" || !strings.EqualFold(s.Name, name+".") {
+			continue
+		}
+		if len(s.Records) != 1 || s.Records[0].Disabled {
+			return false
+		}
+		fields := strings.Fields(s.Records[0].Content)
+		if len(fields) != 7 {
+			return false
+		}
+		// SOA mname, rname and five unsigned 32-bit time/serial values.
+		for _, field := range fields[2:] {
+			if _, e := strconv.ParseUint(field, 10, 32); e != nil {
+				return false
+			}
+		}
+		return fields[0] != "." && fields[1] != "."
+	}
+	return false
+}
+
 func (h *ExternalDomainHandler) provision(z models.ExternalDomain, ns []string, desired []ExternalRRset) error {
 	info, e := h.pdns.GetZoneInfo(z.Name)
+	createUncertain := false
 	if powerdns.IsNotFound(e) {
-		if e = h.pdns.CreateExternalZone(z.Name, z.Marker, ensureCanonicalNS(ns)); e != nil {
-			return extFail(502, "建区结果尚未确认，请核对后重试，不要切换 NS。")
+		marker := extCompactMarker(z.Marker)
+		if marker == "" || len(marker) > 40 {
+			return extFail(409, "该区域的归属标记不兼容，请联系管理员核对。")
 		}
+		// A failure response can arrive after the backend committed the POST.
+		// Read back exactly once; never repair an unmarked or differently marked zone.
+		createUncertain = h.pdns.CreateExternalZone(z.Name, marker, ensureCanonicalNS(ns)) != nil
 	} else if e != nil {
 		return e
 	} else if !extCheckZone(info, z) {
@@ -514,10 +548,16 @@ func (h *ExternalDomainHandler) provision(z models.ExternalDomain, ns []string, 
 	}
 	zone, e := h.pdns.GetZone(z.Name)
 	if e != nil {
-		return e
+		if createUncertain {
+			return extFail(502, "建区结果尚未确认，请核对后重试，不要切换 NS。")
+		}
+		return extFail(502, "未能确认区域，请勿切换 NS。")
 	}
 	if !extCheckZone(zone, z) {
-		return extFail(409, "权威区标记不匹配。")
+		return extFail(409, "权威区标记不匹配，请联系管理员核对，不要切换 NS。")
+	}
+	if !extCheckAuthority(z.Name, zone, ns) {
+		return extFail(502, "未能确认权威区的 SOA 和 NS，请勿切换 NS。")
 	}
 	if h.pdns.TSIGKeyName != "" {
 		if e = h.pdns.ActivateTSIGKey(z.Name, h.pdns.TSIGKeyName); e != nil {
@@ -551,8 +591,8 @@ func (h *ExternalDomainHandler) provision(z models.ExternalDomain, ns []string, 
 		}
 	}
 	// Confirm the published authoritative NS RRset as well as imported records.
-	if !sameNameservers(ns, extZoneNS(z.Name, read)) {
-		return extFail(502, "权威区的 NS 与站点设置不一致，请勿切换。")
+	if !extCheckAuthority(z.Name, read, ns) {
+		return extFail(502, "未能确认权威区的 SOA 和 NS，请勿切换 NS。")
 	}
 	return nil
 }

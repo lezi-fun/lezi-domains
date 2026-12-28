@@ -21,6 +21,16 @@ ps() { "$p/psql" -X -v ON_ERROR_STOP=1 -Atq "$@"; }
 ps -c 'CREATE TABLE users(id bigint PRIMARY KEY); INSERT INTO users VALUES(1),(2);
 CREATE TABLE root_domains(id BIGSERIAL PRIMARY KEY,domain text UNIQUE NOT NULL);
 CREATE TABLE system_settings(setting_key text PRIMARY KEY,setting_value text,description text,created_at timestamptz,updated_at timestamptz);'
+# The official PowerDNS 5.1.8 gpgsql and gmysql schema has account VARCHAR(40).
+# Exercise the real PostgreSQL width constraint in isolation, not an application DB.
+ps -c 'CREATE TABLE authority_fixture (name text PRIMARY KEY, account varchar(40));'
+old="feok-ext-$(printf '%048d' 0)"
+compact=$(python3 -c 'import base64,hashlib,sys; print("feok-ext2-"+base64.urlsafe_b64encode(hashlib.sha256(("external-zone-account-v2:"+sys.argv[1]).encode()).digest()[:21]).decode())' "$old")
+if ps -c "INSERT INTO authority_fixture VALUES('old.fixture.net','$old')" 2>"$tmp/overlong-account"; then echo "old PowerDNS account unexpectedly fits" >&2; exit 1; fi
+grep -q 'value too long for type character varying(40)' "$tmp/overlong-account"
+ps -c "INSERT INTO authority_fixture VALUES('new.fixture.net','$compact')"
+[ "$(ps -c "SELECT account FROM authority_fixture WHERE name='new.fixture.net'")" = "$compact" ]
+echo "PowerDNS account VARCHAR(40) on actual PostgreSQL: legacy marker rejected; compact marker round-trips: PASS"
 ps --single-transaction -f "$base/000045_external_domains.up.sql"
 [ "$(ps -c "SELECT setting_value FROM system_settings WHERE setting_key='allow_external_domains'")" = false ]
 # Hold an external reservation while a separate transaction tries to add a

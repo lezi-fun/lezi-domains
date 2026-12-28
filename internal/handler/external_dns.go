@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -50,6 +51,22 @@ func extToken() (string, error) {
 	var b [24]byte
 	_, err := rand.Read(b[:])
 	return hex.EncodeToString(b[:]), err
+}
+
+// PowerDNS gmysql and gpgsql both allow at most 40 characters in domains.account.
+// Retain the full persisted legacy token, and deterministically derive a compact
+// equivalent (168 bits) for a retry. The transform must not depend on mutable
+// settings, or a crash after POST could strand an owned authoritative zone.
+func extCompactMarker(marker string) string {
+	const legacyPrefix = "feok-ext-"
+	if !strings.HasPrefix(marker, legacyPrefix) || len(marker) != len(legacyPrefix)+48 {
+		return marker
+	}
+	if _, err := hex.DecodeString(strings.TrimPrefix(marker, legacyPrefix)); err != nil {
+		return marker
+	}
+	sum := sha256.Sum256([]byte("external-zone-account-v2:" + marker))
+	return "feok-ext2-" + base64.RawURLEncoding.EncodeToString(sum[:21])
 }
 func extHash(v any) string {
 	b, _ := json.Marshal(v)

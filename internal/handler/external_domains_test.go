@@ -28,6 +28,9 @@ type extFixturePDNS struct {
 	zones                    map[string]powerdns.Zone
 	writes, creates, patches int
 	dropPatch                bool
+	createResponse           int // non-zero response after create, simulating a lost acknowledgement
+	denyCreate               bool
+	postAttempts             int
 }
 
 func (p *extFixturePDNS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +58,13 @@ func (p *extFixturePDNS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
+		p.postAttempts++
+		// PowerDNS 5.1.8 gmysql/gpgsql domains.account VARCHAR(40).
+		// Unlike SQLite, strict SQL backends reject longer values.
+		if len(z.Account) > 40 || p.denyCreate {
+			w.WriteHeader(500)
+			return
+		}
 		if _, ok := p.zones[z.Name]; ok {
 			w.WriteHeader(409)
 			return
@@ -63,11 +73,16 @@ func (p *extFixturePDNS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, n := range z.Nameservers {
 			ns.Records = append(ns.Records, powerdns.Record{Content: n})
 		}
-		z.RRsets = []powerdns.RRset{ns}
+		soa := powerdns.RRset{Name: z.Name, Type: "SOA", TTL: 3600, Records: []powerdns.Record{{Content: z.Nameservers[0] + " hostmaster." + z.Name + " 1 10800 3600 604800 3600"}}}
+		z.RRsets = []powerdns.RRset{soa, ns}
 		p.zones[z.Name] = z
 		p.writes++
 		p.creates++
-		w.WriteHeader(201)
+		status := 201
+		if p.createResponse != 0 {
+			status = p.createResponse
+		}
+		w.WriteHeader(status)
 	case "GET":
 		z, ok := p.zones[zone]
 		if !ok {

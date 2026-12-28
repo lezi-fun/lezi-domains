@@ -11,7 +11,7 @@ const outputs = process.env.FEOK_LOCAL_SCREENSHOTS
   const browser=await chromium.launch({executablePath:process.env.BROWSER_BIN || undefined,args:['--no-sandbox'],headless:true})
   try {
     for(const [i,width,theme,locale,reduce] of [[0,390,'dark','zh-CN',false],[1,320,'light','zh-CN',true],[2,1280,'light','en-US',false],[3,768,'dark','en-US',true]]) {
-      const zh=locale==='zh-CN', L=(cn,en)=>zh?cn:en
+      const zh=locale==='zh-CN', L=(cn,en)=>zh?cn:en, empty=i===1||i===3, resume=i===3
       const name=i===0?'test.lezi.chat':i===1?'domain-fixture.co.uk':'lab'+i+'.member-fixture.net'
       const ctx=await browser.newContext({viewport:{width,height:850},reducedMotion:reduce?'reduce':'no-preference',serviceWorkers:'block'})
       await ctx.addInitScript(({theme,locale})=>{
@@ -54,13 +54,16 @@ const outputs = process.env.FEOK_LOCAL_SCREENSHOTS
       await page.getByRole('button',{name:L('验证并扫描 DNS','Verify and discover records')}).click()
       await page.locator('.resource-pending--scan').waitFor();assert.equal(confirmations,0)
       holdScan=false;releaseScan();await page.locator('.resource-pending--scan').waitFor({state:'detached'})
+      if(empty)await page.getByText(L(/没有发现可导入记录/,/No importable records/)).waitFor()
+      if(resume)await page.getByText(L(/正在恢复上次导入/,/Resuming the original import/)).waitFor()
       const commit=page.getByRole('button',{name:L(/确认导入/,/Confirm import/)})
-      await commit.waitFor();assert(await commit.isDisabled());await page.getByRole('checkbox',{name:L(/我已核对/,/I reviewed/)}).check()
+      await commit.waitFor();assert.match(await commit.textContent(),empty?/\(0\)/:/\(1\)/);assert(await commit.isDisabled());await page.getByRole('checkbox',{name:L(/我已核对/,/I reviewed/)}).check()
       await commit.click();await page.locator('.ext-ns').getByText('ns1.edge.net',{exact:true}).waitFor()
       if(i===1)await page.getByText(L(/可在注册商将本域名/,/set these authoritative nameservers at your registrar/)).waitFor()
       else await page.getByText(L(/不要更改整个主域名/,/Do not change the registered domain/)).waitFor()
       assert.equal(confirmations,1)
-      await page.locator('.ext-record').getByText('192.0.2.7').waitFor()
+      if(empty)await page.getByText(L('尚无可编辑记录。','No editable records yet.')).waitFor()
+      else await page.locator('.ext-record').getByText('192.0.2.7').waitFor()
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
       await page.getByRole('button',{name:L('区域列表','Zones'),exact:true}).click()
       await back.focus();await page.keyboard.press('Enter');await page.waitForURL('**/dashboard**')
