@@ -1,0 +1,46 @@
+// Go checkout fixture + built Next; payment initiation has no external side effect.
+const assert=require('node:assert/strict')
+const {chromium}=require('playwright')
+const origin=process.argv[2]
+assert.equal(new URL(origin).hostname,'127.0.0.1')
+;(async()=>{
+ const browser=await chromium.launch({executablePath:process.env.BROWSER_BIN,args:['--disable-dev-shm-usage']})
+ try{
+ for(const [width,name] of [[390,'testbuyer'],[1440,'largeguest']]){
+  const page=await browser.newPage({viewport:{width,height:900},locale:'zh-CN',reducedMotion:width===390?'reduce':'no-preference'})
+  const errors=[],external=[],pay=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  page.on('request',r=>{if(r.method()==='POST'&&/\/api\/orders$/.test(r.url()))pay.push(r.postDataJSON())})
+  await page.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin===origin||['data:','blob:'].includes(u.protocol))return r.continue();external.push(u.href);return r.abort()})
+  await page.addInitScript(()=>localStorage.setItem('token','synthetic-checkout'))
+  await page.goto(origin+'/checkout?subdomain='+name+'&root_domain_id=1',{waitUntil:'domcontentloaded'})
+  await page.locator('#checkout-ns').waitFor()
+  await page.locator('#checkout-ns').click()
+  await page.getByRole('option',{name:'Checkout NS',exact:true}).click()
+  const payButton=page.getByRole('button',{name:/创建订单并支付|创建订单并付款|Create order and pay|确认支付|下单并支付/})
+  assert(await payButton.isDisabled())
+  await page.getByRole('combobox',{name:'NS pool'}).click()
+  await page.getByRole('option',{name:'green',exact:true}).click()
+  await page.getByRole('textbox',{name:/Apex A record/}).fill('bad')
+  await page.getByRole('button',{name:'预览 NS'}).click()
+  await page.getByRole('alert').filter({hasText:'无法计算此域名'}).waitFor()
+  assert(await payButton.isDisabled());assert.equal(pay.length,0)
+  await page.getByRole('textbox',{name:/Apex A record/}).fill('192.0.2.9')
+  await page.getByRole('button',{name:'预览 NS'}).click()
+  await page.getByText('green1.example.net',{exact:true}).waitFor()
+  assert(await payButton.isEnabled())
+  await page.getByRole('textbox',{name:/Apex A record/}).fill('192.0.2.8')
+  assert(await payButton.isDisabled())
+  await page.getByRole('button',{name:'预览 NS'}).click()
+  await page.getByText('green1.example.net',{exact:true}).waitFor()
+  if(process.env.FEOK_CHECKOUT_SCREEN_FILE&&width===1440)await page.screenshot({path:process.env.FEOK_CHECKOUT_SCREEN_FILE,animations:'disabled',fullPage:true})
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2))
+  await payButton.click()
+  await page.waitForURL(origin+'/fixture-paid')
+  assert.equal(pay.length,1);assert.deepEqual(pay[0].initial_ns.input,{apex:'192.0.2.8',pool:'green'});assert.deepEqual(pay[0].initial_ns.nameservers,['green1.example.net','green2.example.net'])
+  assert.deepEqual(errors,[]);assert.deepEqual(external,[])
+  await page.close()
+  console.log('Actual checkout',width,': missing/invalid input blocks order, valid preview, edit invalidates, confirmed real order, no external requests')
+ }
+ }finally{await browser.close()}
+})().catch(e=>{console.error(e);process.exitCode=1})

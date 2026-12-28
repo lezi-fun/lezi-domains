@@ -11,6 +11,7 @@ import axios from '../utils/axios'
 import { useToast } from '../hooks'
 import './plugins.css'
 import {dnsPickerEligible,permissionsFor} from './wasmPermissions'
+import WasmPluginFields,{configFromForm} from './WasmPluginFields'
 
 // The domain editor supplies a fixed domain. My plugins supplies a fixed
 // connection instead. Both paths preview and submit exactly the same NS set.
@@ -38,6 +39,10 @@ function Picker({ domain, plugin, wasm, presets, close, reconcile, done }) {
   const [options, setOptions] = useState(null)
   const [choice, setChoice] = useState('')
   const [ns, setNS] = useState(null)
+  const [input,setInput]=useState(null)
+  const [waiting,setWaiting]=useState(false)
+  const form=useRef(null)
+  const revision=useRef(0)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)
@@ -48,6 +53,8 @@ function Picker({ domain, plugin, wasm, presets, close, reconcile, done }) {
   const target = domain || selected?.domain
   const personal = plugin?.manifest.id || selected?.personal
   const executable = wasm || !!selected?.wasm
+  const schema=(plugin?.manifest || selected?.manifest)?.domain_input
+  function resetInput(){revision.current++;setInput(null);setNS(null);setWaiting(false);setError('')}
 
   useEffect(() => {
     const el = ref.current
@@ -70,7 +77,7 @@ function Picker({ domain, plugin, wasm, presets, close, reconcile, done }) {
         ...(native.status === 'fulfilled' ? native.value.data.plugins || [] : []).filter(p=>p.enabled).map(p=>({
           value:'me/'+p.manifest.id,label:p.manifest.name+t(' · 个人',' · Personal'),personal:p.manifest.id,icon:<PluginIcon symbol={p.icon_override||p.manifest.icon} driver={p.manifest.driver} size={17}/>})),
         ...(wasmList.status === 'fulfilled' ? wasmList.value.data.plugins || [] : []).filter(dnsPickerEligible).map(p=>({
-          value:'wasm/'+p.manifest.id,label:p.manifest.name+' · WASM',personal:p.manifest.id,icon:<PluginIcon symbol={p.icon_override||p.manifest.icon} driver="wasm" size={17}/>,wasm:true,host:permissionsFor(p.manifest)?.host})),
+          value:'wasm/'+p.manifest.id,label:p.manifest.name+' · WASM',personal:p.manifest.id,icon:<PluginIcon symbol={p.icon_override||p.manifest.icon} driver="wasm" size={17}/>,wasm:true,manifest:p.manifest,host:permissionsFor(p.manifest)?.host})),
       ]
       setPartial(native.status === 'rejected' || wasmList.status === 'rejected')
       setOptions(list)
@@ -80,7 +87,7 @@ function Picker({ domain, plugin, wasm, presets, close, reconcile, done }) {
   }, [])
 
   useEffect(() => {
-    if (!selected) return
+    if (!selected || schema) return
     if (selected.preset) { setNS(selected.preset.nameservers); return }
     const request = new AbortController()
     axios.get((executable ? '/api/user/wasm-plugins/' : '/api/user/plugins/') + encodeURIComponent(personal) + '/domains/' + encodeURIComponent(target.id) + '/nameservers', { signal: request.signal })
@@ -101,13 +108,25 @@ function Picker({ domain, plugin, wasm, presets, close, reconcile, done }) {
     return () => request.abort()
   }, [selected, personal, target?.id, executable])
 
+  async function previewInput(){
+    const values=configFromForm(schema,new FormData(form.current))
+    if(!values){setError(t('请填写有效参数。','Complete the required fields.'));return}
+    const n=++revision.current; setWaiting(true);setError('');setNS(null);setInput(null)
+    try{
+      const {data}=await axios.post('/api/user/wasm-plugins/'+encodeURIComponent(personal)+'/domains/'+encodeURIComponent(target.id)+'/nameservers',{domain_input:values})
+      if(n!==revision.current)return
+      if(data.domain!==target.full_domain||!Array.isArray(data.nameservers)||data.nameservers.length<2||data.nameservers.length>8||new Set(data.nameservers).size!==data.nameservers.length)throw Error()
+      setNS(data.nameservers);setInput(values)
+    }catch{if(n===revision.current)setError(t('插件参数无效或权限不可用。','Invalid inputs or unavailable plugin.'))}
+    finally{if(n===revision.current)setWaiting(false)}
+  }
   async function apply() {
     if (!ns?.length || !target || busy || uncertain || submitting.current) return
     submitting.current = true
     setBusy(true)
     try {
       await axios.put('/api/domains/' + target.id + '/nameservers', {
-        nameservers: ns, ...(executable ? { wasm_user_plugin_id: personal } : personal ? { user_plugin_id: personal } : { plugin_id: selected.preset.id }),
+        nameservers: ns, ...(executable ? { wasm_user_plugin_id: personal,...(schema?{domain_input:input}:{}) } : personal ? { user_plugin_id: personal } : { plugin_id: selected.preset.id }),
       }, { timeout: 60000 })
       done()
     } catch (e) {
@@ -124,7 +143,7 @@ function Picker({ domain, plugin, wasm, presets, close, reconcile, done }) {
   const label = domain ? t('插件来源', 'Connection') : t('选择域名', 'Select a domain')
   return <dialog ref={ref} className="plugin-modal" aria-labelledby="connect-title"
     onCancel={e => { e.preventDefault(); if (!busy) dismiss() }}>
-    <form onSubmit={e => { e.preventDefault(); apply() }}>
+    <form ref={form} onSubmit={e => { e.preventDefault(); if(schema&&!ns)void previewInput();else apply() }}>
       <header><h2 id="connect-title">{domain?.full_domain || plugin?.manifest.name}</h2>
         <button type="button" className="icon-button" disabled={busy} onClick={dismiss} aria-label={t('关闭', 'Close')}><X size={18} /></button>
       </header>
@@ -132,10 +151,11 @@ function Picker({ domain, plugin, wasm, presets, close, reconcile, done }) {
         <Link href={domain ? '/plugins' : '/'}>{domain ? t('管理插件', 'Manage plugins') : t('查找域名', 'Find a domain')}</Link></p>
         : options ? <div className="y-field"><label htmlFor="ns-source">{label}</label>
           <ChoiceSelect id="ns-source" value={choice} disabled={busy || uncertain} options={options} placeholder={label}
-            onValueChange={id => { if (id !== choice) { setNS(null); setError(''); setChoice(id) } }} />
+            onValueChange={id => { if (id !== choice) { resetInput(); setChoice(id) } }} />
         </div> : !error && <LoaderCircle className="animate-spin" />}
       {partial && <p className="plugin-note">{t('部分插件来源未能读取，当前仅列出已确认可用的连接。','Some sources are unavailable. Only verified connections are listed.')}</p>}
-      {selected && !ns && !error && <p>{t('正在读取域名服务器…', 'Reading nameservers…')}</p>}
+      {schema&&selected&&<div className="space-y-4" onInput={resetInput}><WasmPluginFields key={choice} schema={schema} busy={busy} onEdit={resetInput}/><button type="button" className="button button-quiet" disabled={busy||waiting} onClick={previewInput}>{waiting?<LoaderCircle className="animate-spin" size={16}/>:<Globe2 size={16}/>} {t('预览 NS','Preview nameservers')}</button></div>}
+      {selected && !schema && !ns && !error && <p>{t('正在读取域名服务器…', 'Reading nameservers…')}</p>}
       {ns && <><div className="plugin-servers"><strong><Globe2 size={16} />{target.full_domain}</strong>
         {ns.map(host => <code key={host}>{host}</code>)}</div>
         <p className="plugin-warning">{t('确认后将替换当前 NS 并移除本站托管的子区。记录不会自动迁移；请先备份原记录，在新服务商配置解析并核对父区 DS。', 'This replaces the current NS and removes the local child zone. Records are not copied. Back up the old records, set up the new provider and check the parent DS first.')}</p></>}

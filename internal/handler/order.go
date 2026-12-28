@@ -3,6 +3,7 @@ package handler
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -153,6 +154,7 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 	}
 
 	var req models.OrderCreateRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -290,7 +292,18 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 		ExpiresAt:      timeutil.Now().Add(15 * time.Minute),
 	}
 
-	if err := h.db.Create(order).Error; err != nil {
+	if err := h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		var err error
+		order.InitialNameservers, err = initialNSSnapshot(tx, h.cfg, req.RootDomainID, userID, req.Subdomain, req.InitialNS)
+		if err != nil {
+			return err
+		}
+		return tx.Create(order).Error
+	}); err != nil {
+		if errors.Is(err, errInitialNS) {
+			c.JSON(409, gin.H{"error": errInitialNS.Error()})
+			return
+		}
 		fmt.Printf("Failed to create order: %v\n", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to create order: %v", err)})
 		return

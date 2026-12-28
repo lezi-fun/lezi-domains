@@ -340,6 +340,7 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 	}
 
 	var req models.DomainRegisterRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -497,6 +498,14 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 			usedCoupon = &freshCoupon
 		}
 
+		initialNS, err := initialNSSnapshot(tx, h.cfg, req.RootDomainID, userID, req.Subdomain, req.InitialNS)
+		if err != nil {
+			return err
+		}
+		nameserverJSON, useDefault := rootDomain.Nameservers, rootDomain.UseDefaultNameservers
+		if initialNS != "" {
+			nameserverJSON, useDefault = initialNS, false
+		}
 		if hasSoftDeleted {
 			// 恢复软删除记录并重新分配给当前用户
 			updates := map[string]interface{}{
@@ -507,8 +516,8 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 				"registered_at":           now,
 				"expires_at":              now.AddDate(1, 0, 0),
 				"auto_renew":              false,
-				"nameservers":             rootDomain.Nameservers,
-				"use_default_nameservers": rootDomain.UseDefaultNameservers,
+				"nameservers":             nameserverJSON,
+				"use_default_nameservers": useDefault,
 				"dns_synced":              false,
 				"dns_sync_error":          nil,
 				"first_failed_at":         nil,
@@ -532,12 +541,18 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 				RegisteredAt:          now,
 				ExpiresAt:             now.AddDate(1, 0, 0), // 1 年后过期
 				AutoRenew:             false,
-				Nameservers:           rootDomain.Nameservers,
-				UseDefaultNameservers: rootDomain.UseDefaultNameservers,
+				Nameservers:           nameserverJSON,
+				UseDefaultNameservers: useDefault,
 				DNSSynced:             false,
 			}
 			if err := tx.Create(domain).Error; err != nil {
 				return err
+			}
+			// GORM's default:true tag otherwise substitutes true for a Go false.
+			if !useDefault {
+				if err := tx.Model(domain).UpdateColumn("use_default_nameservers", false).Error; err != nil {
+					return err
+				}
 			}
 		}
 
@@ -587,6 +602,8 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 
 	if err != nil {
 		switch {
+		case errors.Is(err, errInitialNS):
+			c.JSON(409, gin.H{"error": errInitialNS.Error()})
 		case errors.Is(err, errQuotaExceeded):
 			c.JSON(http.StatusForbidden, gin.H{
 				"error":          "Domain quota exceeded. Please use a coupon or purchase a domain.",
@@ -1220,12 +1237,13 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 	}
 
 	var req struct {
-		Nameservers  []string `json:"nameservers"`
-		UseDefault   bool     `json:"use_default_nameservers"`
-		Preset       string   `json:"plugin_id"`
-		Personal     string   `json:"user_plugin_id"`
-		WasmPersonal string   `json:"wasm_user_plugin_id"`
-		WasmSite     string   `json:"wasm_plugin_id"`
+		Nameservers  []string        `json:"nameservers"`
+		UseDefault   bool            `json:"use_default_nameservers"`
+		Preset       string          `json:"plugin_id"`
+		Personal     string          `json:"user_plugin_id"`
+		WasmPersonal string          `json:"wasm_user_plugin_id"`
+		WasmSite     string          `json:"wasm_plugin_id"`
+		DomainInput  json.RawMessage `json:"domain_input,omitempty"`
 	}
 
 	// Even the manual legacy form only needs a few hostnames. Bound the
@@ -1245,7 +1263,7 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 			selectors++
 		}
 	}
-	if req.WasmSite != "" || selectors > 1 || (req.UseDefault && (selectors != 0 || len(req.Nameservers) > 0)) {
+	if (len(req.DomainInput) > 0 && req.WasmPersonal == "") || req.WasmSite != "" || selectors > 1 || (req.UseDefault && (selectors != 0 || len(req.Nameservers) > 0)) {
 		pluginResult(c, plugins.ErrSettings)
 		return
 	}
@@ -1325,7 +1343,7 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 					return nil, err
 				}
 				defer release()
-				return wasmstore.ResolveBound(workTx.Statement.Context, workTx, h.cfg, req.WasmPersonal, "user", userID, current.FullDomain, false, &wasmstore.ZoneContext{Domain: current.FullDomain, Kind: "registered", Status: "active"})
+				return wasmstore.ResolveBound(workTx.Statement.Context, workTx, h.cfg, req.WasmPersonal, "user", userID, current.FullDomain, false, &wasmstore.ZoneContext{Domain: current.FullDomain, Kind: "registered", Status: "active"}, req.DomainInput)
 			}()
 			if err != nil {
 				return err

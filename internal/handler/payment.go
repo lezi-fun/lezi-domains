@@ -68,6 +68,12 @@ func (h *PaymentHandler) InitiatePayment(c *gin.Context) {
 	if order.DomainID == nil && !allowNewOrder(c, h.db, h.cfg, order.RootDomain) {
 		return
 	}
+	if order.DomainID == nil && order.InitialNameservers != "" {
+		if _, _, err := orderNS(&order, order.RootDomain); err != nil {
+			c.JSON(409, gin.H{"error": errInitialNS.Error()})
+			return
+		}
+	}
 
 	// 部署前已创建的续费订单也不能再用新注册优惠码叠加（尚未扣款时拦截）
 	if order.DomainID != nil {
@@ -199,6 +205,12 @@ func (h *PaymentHandler) CompleteFreeOrder(c *gin.Context) {
 
 	if order.DomainID == nil && !allowNewOrder(c, h.db, h.cfg, order.RootDomain) {
 		return
+	}
+	if order.DomainID == nil && order.InitialNameservers != "" {
+		if _, _, err := orderNS(&order, order.RootDomain); err != nil {
+			c.JSON(409, gin.H{"error": errInitialNS.Error()})
+			return
+		}
 	}
 
 	// 部署前已创建的免费续费订单也不能再用新注册优惠码叠加
@@ -531,6 +543,10 @@ func (h *PaymentHandler) processSuccessfulPayment(
 				return fmt.Errorf("root domain not found: %w", err)
 			}
 
+			nameserverJSON, useDefault, err := orderNS(order, &rd)
+			if err != nil {
+				return err
+			}
 			// 合作方后缀先在上游注册（幂等），失败回滚等回调重试
 			if err := plugins.Register(tx, h.cfg, &rd, order.UserID, order.Subdomain, false); err != nil {
 				return err
@@ -551,8 +567,8 @@ func (h *PaymentHandler) processSuccessfulPayment(
 					"registered_at":           now,
 					"expires_at":              expiresAt,
 					"auto_renew":              false,
-					"nameservers":             rd.Nameservers,
-					"use_default_nameservers": rd.UseDefaultNameservers,
+					"nameservers":             nameserverJSON,
+					"use_default_nameservers": useDefault,
 					"dns_synced":              false,
 					"dns_sync_error":          nil,
 					"first_failed_at":         nil,
@@ -575,12 +591,17 @@ func (h *PaymentHandler) processSuccessfulPayment(
 					RegisteredAt:          now,
 					ExpiresAt:             expiresAt,
 					AutoRenew:             false,
-					Nameservers:           rd.Nameservers,
-					UseDefaultNameservers: rd.UseDefaultNameservers,
+					Nameservers:           nameserverJSON,
+					UseDefaultNameservers: useDefault,
 					DNSSynced:             false,
 				}
 				if err := tx.Create(domain).Error; err != nil {
 					return fmt.Errorf("failed to create domain %s: %w", order.FullDomain, err)
+				}
+				if !useDefault {
+					if err := tx.Model(domain).UpdateColumn("use_default_nameservers", false).Error; err != nil {
+						return err
+					}
 				}
 			}
 
@@ -875,7 +896,10 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 	if err := tx.First(&rd, order.RootDomainID).Error; err != nil {
 		return err
 	}
-	rootDomainNS, rootDomainUseDefault := rd.Nameservers, rd.UseDefaultNameservers
+	rootDomainNS, rootDomainUseDefault, err := orderNS(order, &rd)
+	if err != nil {
+		return err
+	}
 
 	// 创建域名
 	domain := &models.Domain{
@@ -923,6 +947,11 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 		// 不存在软删除记录，正常创建
 		if err := tx.Create(domain).Error; err != nil {
 			return fmt.Errorf("failed to create domain %s: %w", domain.FullDomain, err)
+		}
+		if !rootDomainUseDefault {
+			if err := tx.Model(domain).UpdateColumn("use_default_nameservers", false).Error; err != nil {
+				return err
+			}
 		}
 	}
 

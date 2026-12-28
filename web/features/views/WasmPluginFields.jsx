@@ -21,7 +21,8 @@ function scalar(s) {
   if (!object(s) || !textInfo(s)) return false
   let keys=[...common,'enum']
   if (s.type==='string') {
-    keys.push('minLength','maxLength')
+    keys.push('minLength','maxLength','format')
+    if(s.format!==undefined&&!['ipv4','ipv6','hostname'].includes(s.format))return false
     if (!bounds(s,'minLength','maxLength',0,1024)) return false
   } else if (s.type==='integer') {
     keys.push('minimum','maximum')
@@ -91,24 +92,25 @@ export function configFromForm(schema, form) {
   return new TextEncoder().encode(JSON.stringify(out)).byteLength <= 32768 ? out : null
 }
 
-function EnumField({id, name, title, field, required, busy}) {
+function EnumField({id, name, title, field, required, busy,onEdit}) {
   const {t} = useUi()
   const [value,setValue] = useState('')
   const options = choicesFor(field).map((choice,i) => ({value:String(i),label:typeof choice === 'boolean'
     ? choice ? t('是','Yes') : t('否','No') : String(choice)}))
   if (!required) options.unshift({value:'',label:t('未设置','Not set')})
   return <>
-    <ChoiceSelect id={id} aria-label={title} value={value} options={options} onValueChange={setValue}
+    <ChoiceSelect id={id} aria-label={title} value={value} options={options} onValueChange={v=>{setValue(v);onEdit?.()}}
       disabled={busy} required={required} placeholder={t('请选择','Select')} />
     <input type="hidden" name={name} value={value}/>
   </>
 }
 
-function ListField({id,name,field,required,busy,descriptionId}) {
+function ListField({id,name,field,required,busy,descriptionId,onEdit}) {
   const {t}=useUi()
   const [mode,setMode]=useState('lines'),[raw,setRaw]=useState(''),[explain,setExplain]=useState(false)
   const opts=field.items.enum
   function switchMode() {
+    onEdit?.()
     setExplain(false)
     if (mode==='json') {
       let list
@@ -132,7 +134,7 @@ function ListField({id,name,field,required,busy,descriptionId}) {
   </>
 }
 
-export default function WasmPluginFields({schema, busy}) {
+export default function WasmPluginFields({schema, busy,onEdit}) {
   const {t} = useUi()
   const prefix = useId()
   const fields = schemaFields(schema)
@@ -145,12 +147,12 @@ export default function WasmPluginFields({schema, busy}) {
       const descriptionId = field.description ? id + '-desc' : undefined
       return <div className="y-field wasm-field" key={key}>
         <label htmlFor={id}>{title}{required && <span aria-hidden="true"> *</span>}</label>
-        {choicesFor(field) ? <EnumField id={id} name={key} title={title} field={field} required={required} busy={busy}/>
-          : field.type === 'array' ? <ListField id={id} name={key} field={field} required={required} busy={busy} descriptionId={descriptionId}/>
+        {choicesFor(field) ? <EnumField id={id} name={key} title={title} field={field} required={required} busy={busy} onEdit={onEdit}/>
+          : field.type === 'array' ? <ListField id={id} name={key} field={field} required={required} busy={busy} descriptionId={descriptionId} onEdit={onEdit}/>
           : field.type === 'integer' ? <input id={id} name={key} type="number" required={required} disabled={busy}
             step="1" min={field.minimum} max={field.maximum} aria-describedby={descriptionId} inputMode="numeric" autoComplete="off"/>
           : <input id={id} name={key} type="text" disabled={busy} required={required && field.minLength > 0}
-            aria-required={required} aria-describedby={descriptionId} autoComplete="off" spellCheck={false} maxLength={32768}/>}
+            aria-required={required} aria-describedby={descriptionId} autoComplete="off" spellCheck={false} placeholder={field.format==='ipv4'?'192.0.2.1':field.format==='ipv6'?'2001:db8::1':field.format==='hostname'?'example.net':undefined} maxLength={32768}/>}
         {field.description && <small id={descriptionId} className="wasm-field-description">{field.description}</small>}
       </div>
     })}
