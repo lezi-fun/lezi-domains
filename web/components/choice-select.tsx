@@ -1,12 +1,12 @@
 'use client'
 
 import { Check, ChevronDown, Search } from 'lucide-react'
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useUi } from './providers'
 
 type Value = string | number
-type Option = { value: Value; label: string }
+type Option = { value: Value; label: string; icon?: ReactNode }
 type Props = {
   value: Value
   options: Option[]
@@ -167,7 +167,7 @@ export function ChoiceSelect({ value, options, onValueChange, placeholder, disab
       aria-expanded={open} aria-controls={open ? listId : undefined} aria-haspopup="listbox"
       aria-required={required} aria-activedescendant={activeId} disabled={disabled || !options.length}
       className={'choice-select ' + className} onKeyDown={navigate} onClick={() => open ? close() : show()}>
-      <span>{options[selected]?.label ?? placeholder ?? t('请选择', 'Select')}</span>
+      <span className={options[selected]?.icon?'choice-icon-label':undefined}>{options[selected]?.icon}{options[selected]?.label ?? placeholder ?? t('请选择', 'Select')}</span>
       <ChevronDown size={16} aria-hidden />
     </button>
     {open && createPortal(<div ref={popup} className="choice-popup" onKeyDown={navigate}
@@ -185,7 +185,7 @@ export function ChoiceSelect({ value, options, onValueChange, placeholder, disab
           return <div key={option.value} role="option" id={listId + '-' + i}
             aria-selected={checked} data-active={active === i} className="choice-option"
             onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>
-            <span>{option.label}</span>{checked && <Check size={16} aria-hidden />}
+            <span className={option.icon?'choice-icon-label':undefined}>{option.icon}{option.label}</span>{checked && <Check size={16} aria-hidden />}
           </div>
         })}
       </div>

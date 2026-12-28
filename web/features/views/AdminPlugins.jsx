@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, BookOpen, Check, Download, FileJson, KeyRound, LoaderCircle, Plus,
+import { ArrowUpRight, BookOpen, Check, Download, KeyRound, LoaderCircle, Plus,
   ServerCog, ShieldCheck, Settings2, Trash2, Upload, X, Globe2, Puzzle, UserRound } from 'lucide-react'
 import Link from '@/components/route-link'
 import { PluginIcon } from '@/components/plugin-icon'
@@ -14,7 +14,9 @@ import PageHeader from '../components/ui/PageHeader'
 import YLoader from '../components/brand/YLoader'
 import PluginConnection from './PluginConnection'
 import PluginFields from './PluginFields'
-import WasmPlugins, {packageMax, useWasmPlugins, wasmFailure} from './WasmPlugins'
+import PluginUpload from './PluginUpload'
+import PluginIconEditor from './PluginIconEditor'
+import WasmPlugins, {useWasmPlugins, wasmFailure} from './WasmPlugins'
 import './plugins.css'
 
 
@@ -27,14 +29,10 @@ function download(manifest) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 }
 
-function Editor({ personal, path, wasmPath, wasmAvailable, callback, plugin, canEncrypt, busy, error, onClose, onSave }) {
+function Editor({ personal, path, callback, plugin, canEncrypt, busy, error, onClose, onSave }) {
   const { t } = useUi()
   const dialog = useRef(null)
-  const [file, setFile] = useState(null)
   const [reset, setReset] = useState(false)
-  const isWasm = file?.name.toLowerCase().endsWith('.ldplugin')
-  const invalidFile = !file || file.size < 1 || (!isWasm && !file.name.toLowerCase().endsWith('.json')) ||
-    file.size > (isWasm ? packageMax : 16384) || (isWasm && !wasmAvailable)
   const needsKey = plugin && plugin.kind !== 'nameservers'
   useEffect(() => {
     const el = dialog.current
@@ -44,10 +42,6 @@ function Editor({ personal, path, wasmPath, wasmAvailable, callback, plugin, can
   function submit(event) {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
-    if (!plugin) {
-      if (invalidFile) return
-      return onSave(() => axios.post(isWasm ? wasmPath : path, data), isWasm)
-    }
     const url = path + '/' + plugin.manifest.id + '/config'
     const settings = Object.fromEntries(data)
     if (typeof settings.nameservers === 'string') {
@@ -60,21 +54,9 @@ function Editor({ personal, path, wasmPath, wasmAvailable, callback, plugin, can
     onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>
     <form onSubmit={submit}>
       <header>
-        <h2 id="plugin-title">{plugin ? plugin.manifest.name : t('上传插件', 'Upload plugin')}</h2>
+        <h2 id="plugin-title">{plugin.manifest.name}</h2>
         <button type="button" className="icon-button" disabled={busy} aria-label={t('关闭', 'Close')} onClick={onClose}><X size={19} /></button>
       </header>
-      {!plugin ? <>
-        <p>{t('上传 .json 可接入内置驱动；上传 .ldplugin 可安装独立的 WASM 模块。两者都默认暂停。', 'Upload a .json for a built-in driver, or a .ldplugin for an independent WASM module. Both start paused.')}</p>
-        <label className="plugin-file">
-          <FileJson size={29} />
-          <strong>{file?.name || t('选择插件文件', 'Choose plugin file')}</strong>
-          <span>JSON ≤ 16 KiB · .ldplugin ≤ 4 MiB</span>
-          <input type="file" name="file" accept=".json,.ldplugin" required
-            onChange={event => setFile(event.target.files[0] || null)} />
-        </label>
-        {isWasm && <p className="plugin-note"><ShieldCheck size={16}/>{t('安装不会自动运行或授权模块，请先核对开发者提供的摘要。','Installation does not run or authorize the module. Compare its digest with the developer’s release.')}</p>}
-        {file && invalidFile && <p role="alert">{isWasm && !wasmAvailable ? t('沙箱服务不可用，请先更新 API。','Sandbox service unavailable. Update the API first.') : t('请选择格式和大小均符合要求的非空文件。','Choose a non-empty file of the indicated type and size.')}</p>}
-      </> : <>
         <p className="plugin-summary"><ServerCog size={16} />{plugin.manifest.driver} · {plugin.manifest.id}</p>
         {plugin.source === 'locked' && <p role="alert">{t('无法解密已保存的密钥，请核对服务器加密密钥或重新填写。', 'Cannot decrypt this key. Check the server secret or enter a replacement.')}</p>}
         {needsKey && !canEncrypt && <p className="plugin-warning">{t('请先在服务器设置 PLUGIN_ENCRYPTION_KEY 并重启 API，才能保存密钥。', 'Set PLUGIN_ENCRYPTION_KEY on the server and restart the API to save keys.')}</p>}
@@ -83,13 +65,12 @@ function Editor({ personal, path, wasmPath, wasmAvailable, callback, plugin, can
           <button type="button" className="text-button" onClick={() => setReset(!reset)}>
             {reset ? t('返回编辑', 'Back to settings') : t('恢复环境变量配置', 'Restore environment settings')}
           </button>}
-      </>}
       {error && <p role="alert">{error}</p>}
       <footer>
         <button type="button" disabled={busy} className="button button-quiet" onClick={onClose}>{t('取消', 'Cancel')}</button>
-        <button className="button button-primary" disabled={busy || (plugin ? needsKey && !canEncrypt && !reset : invalidFile)}>
+        <button className="button button-primary" disabled={busy || (needsKey && !canEncrypt && !reset)}>
           {busy ? <LoaderCircle className="animate-spin" size={16} /> : <Check size={16} />}
-          {reset ? t('确认恢复', 'Restore') : plugin ? t('保存配置', 'Save settings') : t('安装插件', 'Install plugin')}
+          {reset ? t('确认恢复', 'Restore') : t('保存配置', 'Save settings')}
         </button>
       </footer>
     </form>
@@ -215,7 +196,7 @@ export default function PluginCenter({ personal = false }) {
         const status = p.enabled ? t('已启用', 'Enabled') : p.configured ? t('已暂停', 'Paused') : t('待配置', 'Setup required')
         return <article className="y-panel plugin-card" key={m.id} data-kind={kind} data-driver={m.driver} aria-label={m.name}>
           <header>
-            <span className="plugin-logo" aria-hidden><PluginIcon symbol={m.icon} driver={m.driver} size={23} /></span>
+            <span className="plugin-logo" aria-hidden><PluginIcon symbol={p.icon_override || m.icon} driver={m.driver} size={23} /></span>
             <div><h2>{m.name}</h2><span className="plugin-version">{kinds[kind]} · v{m.version}</span></div>
             {!personal && <button role="switch" aria-label={m.name + ' ' + t('站点接入', 'site access')} aria-checked={p.enabled}
               disabled={busy || !p.configured} onClick={() => toggle(p)}><span>{status}</span><i /></button>}
@@ -235,6 +216,7 @@ export default function PluginCenter({ personal = false }) {
           {p.nameservers?.length > 0 && <div className="plugin-roots"><div>{p.nameservers.map(host => <code key={host}>{host}</code>)}</div></div>}
           <footer>
             {(!personal || p.user_enabled) && <button className={'button ' + (p.configured ? 'button-quiet' : 'button-primary')} disabled={busy} onClick={() => open(p)}><Settings2 size={16} />{t('配置插件', 'Configure')}</button>}
+            {!personal && ['oauth','nameservers','delegation','dns'].includes(kind) && <PluginIconEditor plugin={p} path={path} reload={load}/>}
             {personal && p.enabled && <PluginConnection plugin={p} />}
             {!personal && <button className="button" onClick={() => download(m)}><Download size={16} />{p.builtin ? t('下载示例', 'Example') : t('下载清单', 'Manifest')}</button>}
             {canRemove && <button aria-label={(personal ? t('删除配置', 'Remove settings') : t('卸载', 'Uninstall')) + ' ' + m.name}
@@ -252,7 +234,8 @@ export default function PluginCenter({ personal = false }) {
         })}</div>
       </section>}
     </>}
-    {editor && <Editor path={path} wasmPath={wasmPath} wasmAvailable={!!wasm.data} personal={personal} callback={data.callback_base} plugin={editor === 'upload' ? null : editor}
+    {editor==='upload' && <PluginUpload path={path} wasmPath={wasmPath} wasm={wasm.data} nativeLimit={data?.max_manifest_bytes} busy={busy} error={error} onClose={()=>open(null)} onSave={change}/>}
+    {editor && editor!=='upload' && <Editor path={path} personal={personal} callback={data.callback_base} plugin={editor}
       canEncrypt={data.can_encrypt} busy={busy} error={error} onClose={() => open(null)} onSave={change} />}
   </div>
 }

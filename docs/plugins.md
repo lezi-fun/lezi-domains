@@ -91,7 +91,7 @@ Noxc 登录使用 `noxc-login` 示例清单。在 Noxc 登记回调地址 `https
 
 ## 清单格式
 
-每次只上传一个文件，大小上限 16 KiB。除注册插件专用的 `suffixes` 外，下列字段均必填。字段名区分大小写，重复字段、未知字段、嵌入凭据的附加字段和多余的 JSON 对象都会被拒绝。
+原生驱动每次上传一个 JSON 清单，大小上限 64 KiB（旧 API 为 16 KiB）。除注册插件专用的 `suffixes` 外，下列字段均必填。字段名区分大小写，重复字段、未知字段、嵌入凭据的附加字段和多余的 JSON 对象都会被拒绝。
 
 | 字段 | 规则 |
 | --- | --- |
@@ -183,3 +183,7 @@ Noxc 开放接口支持主动释放名称；合作专用接口只支持重设委
 2. 新登录协议参考 [services.go](../plugins/services.go)，云服务参考 [delegation.go](../plugins/delegation.go)。个人接入还需在 [personal.go](../plugins/personal.go) 明确允许的类型、权限和个人凭据用途。注册协议在 [drivers.go](../plugins/drivers.go) 实现 `driver` 的 `check`、`register`、`updateNS`、`remove`，接入 `Plugin.driver` 的分派和网络限制。异步审核需保留可重试与拒绝的区别。
 3. 在 [manifest.go](../plugins/manifest.go) 声明协议名，更新 [options.go](../plugins/options.go) 的配置校验和[配置表单](../web/features/views/PluginFields.jsx)。新增敏感字段时同步调整加密存储和脱敏测试。新增内置插件还要嵌入示例清单并通过新迁移添加默认行。
 4. 参考[服务商测试](../plugins/providers_test.go)和[账号隔离测试](../internal/handler/plugin_providers_test.go)，使用本地模拟上游覆盖冲突、缺失凭据、暂停、支付重试、改 NS 和删除。提交前运行 `make check` 和 `make web-build`。本地启动生产构建后，可在已安装 Playwright 的环境运行 `node web/scripts/smoke-plugins.cjs` 验证桌面和手机流程，测试会拦截所有 API 请求。
+
+### 登录与 NS 插件图标
+
+管理员可在插件卡片「设置图标」中选择内置图标或上传 PNG（最多 64 KiB、宽高均不超过 256）。PNG 由后端重新解码并等比缩至最长边 64 像素，只保存像素，不保留原文件或元数据，不加载远程 URL、SVG 或 HTML。图标是面向用户的公开品牌素材，不要上传私密图片。选择「默认」恢复清单图标或驱动默认图标。设置适用于原生 OAuth、DNS/委派/NS 预设和声明 `dns.nameservers` 的 WASM：登录按钮、站点或个人 NS 选择器、管理及个人卡片显示对应图标。管理员对 WASM 图标的修改绑定当前 digest；图标不修改包、配置密文、OAuth 身份、启停或授权。

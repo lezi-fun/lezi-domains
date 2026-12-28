@@ -1,0 +1,82 @@
+// Only run through TestPluginUploadBrowserE2E: real Next rewrite/streaming route,
+// Go handlers, temporary SQLite registry and actual wazero; no real credentials.
+const {chromium}=require('playwright')
+const assert=require('node:assert/strict')
+const {join}=require('node:path')
+const {statSync}=require('node:fs')
+const [origin,dir,token,marker]=process.argv.slice(2)
+assert(new URL(origin).protocol==='http:'&&['127.0.0.1','[::1]'].includes(new URL(origin).hostname))
+async function main(){
+ const browser=await chromium.launch({executablePath:process.env.BROWSER_BIN,args:['--disable-dev-shm-usage']})
+ try{
+  const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,reducedMotion:'reduce'})
+  page.setDefaultTimeout(10000)
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  const external=[]
+  await page.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin===new URL(origin).origin||['data:','blob:'].includes(u.protocol))return r.continue();external.push(u.hostname);return r.abort()})
+  const api=path=>new URL('/api/'+path,origin).href
+  const header={Authorization:'Bearer '+token}
+  const registry=api('admin/wasm-plugins')
+  // No writes until the correct synthetic Go backend responds through Next.
+  const probe=await page.request.get(registry,{headers:header});assert.equal(probe.status(),200)
+  const probeData=await probe.json();assert.equal(probeData.upload_limits.wasm_bytes,16*1024*1024)
+  assert(probeData.plugins.some(p=>p.digest===marker))
+  assert.equal((await page.request.get(registry)).status(),401)
+  assert.equal((await page.request.get(registry,{headers:{Authorization:'Bearer '+token+'-member'}})).status(),403)
+  await page.addInitScript(t=>{if(location.pathname==='/login')localStorage.removeItem('token');else localStorage.setItem('token',t+(['/plugins','/domains'].includes(location.pathname)?'-member':''))},token)
+  const go=p=>page.goto(new URL(p,origin).href,{waitUntil:'domcontentloaded'})
+  const dlg=page.locator('dialog.plugin-modal[open]'),btn=(p,n)=>p.getByRole('button',{name:n,exact:true}),card=n=>page.getByRole('article',{name:n,exact:true})
+  await go('/admin/plugins')
+  await btn(page,'上传插件').click()
+  const pick=dlg.locator('input[name=file]')
+  await pick.setInputFiles({name:'too-big.wasm',mimeType:'application/wasm',buffer:Buffer.alloc(16*1024*1024+1)})
+  assert(await btn(dlg,'安装插件').isDisabled());await dlg.getByRole('alert').getByText(/16 MiB/).waitFor()
+  assert(statSync(join(dir,'big-module.wasm')).size>10*1024*1024)
+  await pick.setInputFiles(join(dir,'big-module.wasm'));assert(await btn(dlg,'安装插件').isDisabled())
+  await dlg.locator('#module-ability').click();await page.getByRole('option',{name:'计算 NS'}).click()
+  await btn(dlg,'安装插件').click();const big=card('big-module');await big.waitFor()
+  assert(!(await big.getByRole('switch').getAttribute('aria-checked')==='true'))
+  await btn(big,'配置插件').click();await btn(dlg,'保存配置').click();await dlg.waitFor({state:'hidden'})
+  await btn(big,'试运行').click();await dlg.getByLabel('测试域名').fill('demo.site.test');await btn(dlg,'计算 NS').click()
+  await dlg.locator('.plugin-servers').getByText('blue1.example.net').waitFor();await btn(dlg,'关闭').last().click()
+
+  await btn(page,'上传插件').click();await pick.setInputFiles(join(dir,'large.ldplugin'))
+  await btn(dlg,'安装插件').click();await card('Nameserver Pool Policy').waitFor()
+  await btn(page,'上传插件').click();await pick.setInputFiles(join(dir,'plugin.wasm'));await btn(dlg,'开发者清单').click()
+  assert(await btn(dlg,'安装插件').isDisabled())
+  for(const [k,f] of [['manifest','manifest.json'],['admin_schema','config.schema.json'],['user_schema','user-config.schema.json']])
+   await dlg.locator('[name='+k+']').setInputFiles(join(dir,f))
+  await btn(dlg,'安装插件').click();await card('Advanced NS').waitFor()
+
+  await btn(page,'上传插件').click()
+  const native={schema_version:1,id:'padded-json',name:'Padded manifest',version:'1.0.0',driver:'nameservers-v1',description:'Synthetic manifest'}
+  await pick.setInputFiles({name:'padded.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(native)+' '.repeat(32000))})
+  await btn(dlg,'安装插件').click();await dlg.getByRole('heading',{name:'Padded manifest'}).waitFor();await btn(dlg,'取消').click()
+
+  async function icon(label,preset,expected){
+   const c=card(label);await btn(c,'设置图标').click()
+   if(preset){await btn(dlg,preset).click()}else await dlg.locator('input[type=file]').setInputFiles(join(__dirname,'../public/favicon-32x32.png'))
+   await btn(dlg,'保存图标').click();await dlg.waitFor({state:'hidden'});await c.locator('[data-plugin-icon="'+expected+'"]').waitFor()
+  }
+  await icon('Team ID',null,'custom-png');await icon('Team NS','NodeLoc','nodeloc');await icon('Advanced NS','GitHub','github')
+  const fresh=await (await page.request.get(registry,{headers:header})).json(),a=fresh.plugins.find(p=>p.manifest.id==='advanced')
+  assert.equal(a.enabled,false);assert.equal(a.user_enabled,false);assert.equal(a.icon_override,'github');assert.equal(a.manifest.icon,'network')
+  assert.deepEqual(Object.keys(a).filter(k=>k.endsWith('granted')&&a[k]),[])
+  await go('/login');const png=page.locator('a[href="/api/auth/plugins/team-login"] img[data-plugin-icon=custom-png]');await png.waitFor()
+  assert(await png.evaluate(async i=>{await i.decode();return i.naturalWidth>0&&i.naturalWidth<=64}))
+  await go('/plugins');await card('Team NS').locator('[data-plugin-icon=nodeloc]').waitFor()
+  assert.equal(await page.getByRole('button',{name:'设置图标',exact:true}).count(),0)
+  await go('/domains?d=3');await page.locator('.y-seg button[aria-pressed=false]').first().click()
+  await btn(page,'使用插件设置 NS').click();await dlg.locator('#ns-source').click()
+  const option=page.getByRole('option',{name:'Team NS · 站点'});await option.locator('[data-plugin-icon=nodeloc]').waitFor()
+  await option.click();await dlg.locator('#ns-source [data-plugin-icon=nodeloc]').waitFor();await btn(dlg,'取消').click()
+  await page.setViewportSize({width:320,height:760});await go('/admin/plugins');await btn(card('Team NS'),'设置图标').click()
+  assert(await dlg.evaluate(n=>n.scrollWidth<=n.clientWidth+1))
+  await btn(dlg,'默认').click();await btn(dlg,'保存图标').click();await dlg.waitFor({state:'hidden'})
+  await card('Team NS').locator('[data-plugin-icon=nameservers-v1]').waitFor()
+  assert.deepEqual(errors,[]);assert.deepEqual(external,[])
+  console.log('PASS: 11+ MiB raw module & package through actual Next upload and Go; raw manifest+schemas; native JSON >16 KiB; real TinyGo execution; login PNG / member NS icons, reset and authority readback; 320/390 px; zero external requests or DNS writes.')
+ }finally{await browser.close()}
+}
+main().catch(e=>{console.error(e);process.exitCode=1})

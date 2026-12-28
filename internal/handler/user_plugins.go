@@ -34,7 +34,7 @@ func RegisterUserPluginRoutes(user *gin.RouterGroup, db *gorm.DB, cfg *config.Co
 				c.AbortWithStatus(401)
 				return
 			}
-			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, plugins.MaxManifestSize)
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, plugins.MaxSettingsSize)
 			action(c, db.WithContext(c.Request.Context()), uid)
 		}
 	}

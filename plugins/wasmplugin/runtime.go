@@ -69,7 +69,8 @@ func sanitizeWASM(w []byte) ([]byte, bool) {
 	if len(w) < 8 || len(w) > MaxWASMSize || !bytes.Equal(w[:8], []byte{0, 97, 115, 109, 1, 0, 0, 0}) {
 		return nil, false
 	}
-	out := make([]byte, 0, len(w))
+	// Do not retain a large backing array for stripped debug/custom sections.
+	out := make([]byte, 0, min(len(w), 128<<10))
 	out = append(out, w[:8]...)
 	c := cursor{w[8:]}
 	sections, locals, ops := 0, uint32(0), 0
@@ -289,7 +290,7 @@ func sanitizeWASM(w []byte) ([]byte, bool) {
 				if !ok || mode != 0 || !constantExpr(&s) {
 					return nil, false
 				}
-				l, ok := s.count(MaxWASMSize)
+				l, ok := s.count(maxMemoryPages * 65536)
 				if !ok {
 					return nil, false
 				}

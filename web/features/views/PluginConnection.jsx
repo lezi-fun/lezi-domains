@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Globe2, LoaderCircle, Plug, X } from 'lucide-react'
+import { PluginIcon } from '@/components/plugin-icon'
 import { ChoiceSelect } from '@/components/choice-select'
 import { useUi } from '@/components/providers'
 import Link from '@/components/route-link'
@@ -65,11 +66,11 @@ function Picker({ domain, plugin, wasm, presets, close, reconcile, done }) {
       const [native,wasmList]=await Promise.allSettled([get('/api/user/plugins'),get('/api/user/wasm-plugins')])
       if (request.signal.aborted) return
       const list = [
-        ...presets.map(p => ({value:'site/'+p.id,label:p.name+t(' · 站点',' · Site'),preset:p})),
+        ...presets.map(p => ({value:'site/'+p.id,label:p.name+t(' · 站点',' · Site'),preset:p,icon:<PluginIcon symbol={p.icon} driver="nameservers-v1" size={17}/>})),
         ...(native.status === 'fulfilled' ? native.value.data.plugins || [] : []).filter(p=>p.enabled).map(p=>({
-          value:'me/'+p.manifest.id,label:p.manifest.name+t(' · 个人',' · Personal'),personal:p.manifest.id})),
+          value:'me/'+p.manifest.id,label:p.manifest.name+t(' · 个人',' · Personal'),personal:p.manifest.id,icon:<PluginIcon symbol={p.icon_override||p.manifest.icon} driver={p.manifest.driver} size={17}/>})),
         ...(wasmList.status === 'fulfilled' ? wasmList.value.data.plugins || [] : []).filter(dnsPickerEligible).map(p=>({
-          value:'wasm/'+p.manifest.id,label:p.manifest.name+' · WASM',personal:p.manifest.id,wasm:true,host:permissionsFor(p.manifest)?.host})),
+          value:'wasm/'+p.manifest.id,label:p.manifest.name+' · WASM',personal:p.manifest.id,icon:<PluginIcon symbol={p.icon_override||p.manifest.icon} driver="wasm" size={17}/>,wasm:true,host:permissionsFor(p.manifest)?.host})),
       ]
       setPartial(native.status === 'rejected' || wasmList.status === 'rejected')
       setOptions(list)

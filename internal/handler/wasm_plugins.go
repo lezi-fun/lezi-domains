@@ -41,6 +41,8 @@ func wasmResult(c *gin.Context, err error) {
 		c.JSON(400, gin.H{"error": wasmstore.ErrKey.Error()})
 	case errors.Is(err, wasmstore.ErrTask):
 		c.JSON(422, gin.H{"error": wasmstore.ErrTask.Error()})
+	case errors.Is(err, wasmstore.ErrModule):
+		c.JSON(422, gin.H{"error": wasmstore.ErrModule.Error(), "code": "wasm_abi"})
 	case errors.Is(err, wasmstore.ErrGuest):
 		c.JSON(422, gin.H{"error": wasmstore.ErrGuest.Error()})
 	case errors.Is(err, wasmstore.ErrInvalid):
@@ -78,7 +80,11 @@ func (h wasmEndpoints) list(c *gin.Context, uid uint, admin bool) {
 		wasmResult(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"plugins": list, "can_encrypt": plugins.CanEncrypt(h.cfg)})
+	result := gin.H{"plugins": list, "can_encrypt": plugins.CanEncrypt(h.cfg)}
+	if admin {
+		result["upload_limits"] = gin.H{"package_bytes": wasmplugin.MaxPackageSize, "wasm_bytes": wasmplugin.MaxWASMSize, "manifest_bytes": wasmplugin.MaxManifestSize, "schema_bytes": wasmplugin.MaxConfigSize, "raw_wasm": true}
+	}
+	c.JSON(200, result)
 }
 
 // Validate the outer request shape without accepting duplicate/unknown/case-
@@ -116,25 +122,108 @@ func wasmBody(c *gin.Context, fields map[string]any) bool {
 	}
 	return ok
 }
+
+var uploadSlots = make(chan struct{}, 1)
+
 func (h wasmEndpoints) upload(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, wasmplugin.MaxPackageSize+(64<<10))
+	// Limit large uploads separately from the four runtime slots and never
+	// extend the server-wide timeout for unrelated requests.
+	select {
+	case uploadSlots <- struct{}{}:
+		defer func() { <-uploadSlots }()
+	default:
+		wasmResult(c, wasmstore.ErrBusy)
+		return
+	}
+	const maxWire = wasmplugin.MaxPackageSize + (64 << 10)
+	deadline := time.Now().Add(120 * time.Second)
+	ctl := http.NewResponseController(c.Writer)
+	_ = ctl.SetReadDeadline(deadline)
+	_ = ctl.SetWriteDeadline(deadline.Add(10 * time.Second))
+	tooBig := func() {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "文件超过限制：插件包 32 MiB、WASM 模块 16 MiB、清单 16 KiB、每份配置结构 32 KiB"})
+	}
+	invalid := func() {
+		c.JSON(400, gin.H{"error": "请选择一个 .ldplugin 包，或 .wasm 模块及对应清单和配置结构"})
+	}
+	if c.Request.ContentLength > maxWire {
+		tooBig()
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxWire)
 	rd, err := c.Request.MultipartReader()
 	if err != nil {
-		wasmResult(c, wasmstore.ErrInvalid)
+		invalid()
 		return
 	}
-	part, err := rd.NextPart()
-	if err != nil || part.FormName() != "file" || !strings.EqualFold(filepath.Ext(part.FileName()), ".ldplugin") {
-		wasmResult(c, wasmstore.ErrInvalid)
-		return
+	files := map[string][]byte{}
+	var ext string
+	for {
+		part, e := rd.NextRawPart()
+		if e == io.EOF {
+			break
+		}
+		var maxErr *http.MaxBytesError
+		if errors.As(e, &maxErr) {
+			tooBig()
+			return
+		}
+		if e != nil || len(files) >= 4 || part.Header.Get("Content-Transfer-Encoding") != "" {
+			invalid()
+			return
+		}
+		k := part.FormName()
+		if _, dup := files[k]; dup {
+			invalid()
+			return
+		}
+		limit := 0
+		switch k {
+		case "file":
+			ext = strings.ToLower(filepath.Ext(part.FileName()))
+			switch ext {
+			case ".ldplugin":
+				limit = wasmplugin.MaxPackageSize
+			case ".wasm":
+				limit = wasmplugin.MaxWASMSize
+			default:
+				invalid()
+				return
+			}
+		case "manifest":
+			limit = wasmplugin.MaxManifestSize
+		case "admin_schema", "user_schema":
+			limit = wasmplugin.MaxConfigSize
+		default:
+			invalid()
+			return
+		}
+		b, e := io.ReadAll(io.LimitReader(part, int64(limit)+1))
+		if errors.As(e, &maxErr) || len(b) > limit {
+			tooBig()
+			return
+		}
+		if e != nil || len(b) == 0 {
+			invalid()
+			return
+		}
+		files[k] = b
 	}
-	raw, err := io.ReadAll(io.LimitReader(part, wasmplugin.MaxPackageSize+1))
-	if err != nil || len(raw) > wasmplugin.MaxPackageSize {
-		c.JSON(413, gin.H{"error": "插件包不能超过 4 MiB"})
-		return
-	}
-	if _, err := rd.NextPart(); err != io.EOF {
-		wasmResult(c, wasmstore.ErrInvalid)
+	raw := files["file"]
+	switch ext {
+	case ".wasm":
+		raw, err = wasmplugin.PackRaw(raw, files["manifest"], files["admin_schema"], files["user_schema"])
+		if err != nil {
+			invalid()
+			return
+		}
+	case ".ldplugin":
+		if len(files) != 1 {
+			invalid()
+			return
+		}
+	default:
+		invalid()
 		return
 	}
 	id, digest, err := wasmstore.Install(h.db.WithContext(c.Request.Context()), raw)
@@ -303,6 +392,19 @@ func RegisterAdminWasmRoutes(admin *gin.RouterGroup, db *gorm.DB, cfg *config.Co
 	g := admin.Group("/wasm-plugins", wasmNoStore)
 	g.GET("", func(c *gin.Context) { h.list(c, 0, true) })
 	g.POST("", func(c *gin.Context) { wasmLimited(c, func() { h.upload(c) }) })
+	g.PUT("/:id/icon", func(c *gin.Context) {
+		icon, ok := readPluginIcon(c)
+		if !ok {
+			return
+		}
+		if err := h.tx(c, func(tx *gorm.DB) error {
+			return wasmstore.SetIcon(tx, c.Param("id"), c.GetHeader("X-Plugin-Digest"), icon)
+		}); err != nil {
+			wasmResult(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"id": c.Param("id"), "icon_override": icon.Value()})
+	})
 	g.PUT("/:id/config", func(c *gin.Context) { wasmLimited(c, func() { h.save(c, "admin", 0) }) })
 	g.PUT("/:id/state", func(c *gin.Context) {
 		wasmLimited(c, func() {

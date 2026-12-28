@@ -27,6 +27,7 @@ import (
 )
 
 var (
+	ErrModule   = errors.New("WASM 文件未通过 Lezi ABI 或沙箱限制校验")
 	ErrMissing  = errors.New("该插件或配置不可用")
 	ErrInvalid  = errors.New("插件包或配置不符合此版本的规范")
 	ErrConflict = errors.New("该操作与当前插件状态冲突")
@@ -45,6 +46,7 @@ type PackageRecord struct {
 	ID              string    `gorm:"primaryKey;size:64" json:"-"`
 	Digest          string    `json:"-"`
 	Bundle          []byte    `json:"-"`
+	IconOverride    string    `json:"-"`
 	Manifest        string    `json:"-"`
 	AdminSchema     string    `json:"-"`
 	UserSchema      string    `json:"-"`
@@ -69,6 +71,7 @@ func (PersonalRecord) TableName() string { return "wasm_plugin_personal_configs"
 // List metadata is captured from the checked package at install. Lists never
 // select the bundle or ciphertext. Empty lists encode as [], not null.
 type View struct {
+	IconOverride     string          `json:"icon_override,omitempty"`
 	Manifest         json.RawMessage `json:"manifest"`
 	Digest           string          `json:"digest"`
 	AdminSchema      json.RawMessage `json:"admin_schema,omitempty"`
@@ -83,12 +86,15 @@ type View struct {
 
 const maxInstalled = 128
 
+// Keep the original worst-case registry byte budget across all installed packages.
+const maxRegistryBytes = 512 << 20
+
 var (
 	pluginID  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 	hostLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	// Include package loading, validation and execution in the admission
 	// budget; a slow guest cannot queue unlimited builds or allocate a copy of
-	// a four-MiB archive for every waiting request.
+	// a bounded archive for every waiting request.
 	slots = make(chan struct{}, 4)
 )
 
@@ -106,18 +112,18 @@ func validID(id string) bool  { return pluginID.MatchString(id) && id != "local"
 
 func List(db *gorm.DB, user uint, administrative, canEncrypt bool) ([]View, error) {
 	type summary struct {
-		Manifest, Digest, AdminSchema, UserSchema string
-		Enabled, UserEnabled, Configured          bool
+		Manifest, Digest, AdminSchema, UserSchema, IconOverride string
+		Enabled, UserEnabled, Configured                        bool
 	}
 	q := db.Table("wasm_plugin_packages AS p")
 	if administrative {
-		q = q.Select("p.manifest, p.digest, p.admin_schema, p.user_schema, p.enabled, p.user_enabled, (p.encrypted_config <> '') AS configured")
+		q = q.Select("p.icon_override, p.manifest, p.digest, p.admin_schema, p.user_schema, p.enabled, p.user_enabled, (p.encrypted_config <> '') AS configured")
 	} else {
 		if user == 0 {
 			return nil, ErrMissing
 		}
 		q = q.Joins("LEFT JOIN wasm_plugin_personal_configs AS c ON c.plugin_id = p.id AND c.user_id = ?", user).
-			Select("p.manifest, p.digest, p.user_schema, p.user_enabled, (c.plugin_id IS NOT NULL) AS configured").
+			Select("p.icon_override, p.manifest, p.digest, p.user_schema, p.user_enabled, (c.plugin_id IS NOT NULL) AS configured").
 			Where("p.user_enabled OR c.plugin_id IS NOT NULL OR EXISTS (SELECT 1 FROM wasm_plugin_host_consents AS hc WHERE hc.plugin_id = p.id AND hc.user_id = ?) OR EXISTS (SELECT 1 FROM wasm_plugin_host_values AS hv WHERE hv.plugin_id = p.id AND hv.scope = ? AND hv.actor_id = ?)", user, "user", user)
 	}
 	var rows []summary
@@ -132,7 +138,7 @@ func List(db *gorm.DB, user uint, administrative, canEncrypt bool) ([]View, erro
 		if !json.Valid([]byte(r.Manifest)) || (hasSchema(r.UserSchema) && !json.Valid([]byte(r.UserSchema))) || (administrative && !json.Valid([]byte(r.AdminSchema))) {
 			return nil, ErrInvalid
 		}
-		v := View{Manifest: json.RawMessage(r.Manifest), Digest: r.Digest, Enabled: r.Enabled, UserEnabled: r.UserEnabled, Configured: r.Configured}
+		v := View{IconOverride: r.IconOverride, Manifest: json.RawMessage(r.Manifest), Digest: r.Digest, Enabled: r.Enabled, UserEnabled: r.UserEnabled, Configured: r.Configured}
 		if hasSchema(r.UserSchema) {
 			v.UserSchema = json.RawMessage(r.UserSchema)
 		}
@@ -170,6 +176,34 @@ func List(db *gorm.DB, user uint, administrative, canEncrypt bool) ([]View, erro
 	return out, nil
 }
 
+// Display metadata is never part of the module digest or its grants.
+func SetIcon(tx *gorm.DB, id, hash string, icon plugins.DisplayIcon) error {
+	var r PackageRecord
+	if !validID(id) || len(hash) != 64 {
+		return ErrInvalid
+	}
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "digest", "manifest").Where("id = ?", id).Take(&r).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrMissing
+	}
+	if err != nil {
+		return err
+	}
+	if r.Digest != hash {
+		return ErrConflict
+	}
+	var m wasmplugin.Manifest
+	if json.Unmarshal([]byte(r.Manifest), &m) != nil {
+		return ErrInvalid
+	}
+	for _, capability := range m.Capabilities {
+		if capability == "dns.nameservers" {
+			return tx.Model(&r).UpdateColumn("icon_override", icon.Value()).Error
+		}
+	}
+	return ErrInvalid
+}
+
 // Install must be called behind Acquire; it never executes guest instructions.
 func Install(db *gorm.DB, data []byte) (string, string, error) {
 	if len(data) == 0 || len(data) > wasmplugin.MaxPackageSize {
@@ -178,6 +212,9 @@ func Install(db *gorm.DB, data []byte) (string, string, error) {
 	p, err := wasmplugin.ParsePackage(data)
 	if errors.Is(err, wasmplugin.ErrBusy) {
 		return "", "", ErrBusy
+	}
+	if errors.Is(err, wasmplugin.ErrModule) {
+		return "", "", ErrModule
 	}
 	if err != nil || !validID(p.Manifest.ID) {
 		return "", "", ErrInvalid
@@ -195,11 +232,11 @@ func Install(db *gorm.DB, data []byte) (string, string, error) {
 				return err
 			}
 		}
-		var n int64
-		if err := tx.Model(&PackageRecord{}).Count(&n).Error; err != nil {
+		var total struct{ Packages, Bytes int64 }
+		if err := tx.Model(&PackageRecord{}).Select("count(*) AS packages, coalesce(sum(length(bundle)), 0) AS bytes").Scan(&total).Error; err != nil {
 			return err
 		}
-		if n >= maxInstalled {
+		if total.Packages >= maxInstalled || total.Bytes+int64(len(data)) > maxRegistryBytes {
 			return ErrConflict
 		}
 		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&r)
@@ -238,6 +275,7 @@ var checked struct {
 	sync.Mutex
 	items map[string]*wasmplugin.Package
 	fifo  []string
+	bytes int
 }
 
 func verified(r *PackageRecord) (*wasmplugin.Package, error) {
@@ -268,10 +306,17 @@ func verified(r *PackageRecord) (*wasmplugin.Package, error) {
 	if old := checked.items[r.Digest]; old != nil {
 		return old, nil
 	}
-	if len(checked.fifo) >= 4 {
+	const cacheBytes = 8 << 20 // the previous 4 × 2 MiB module-byte budget
+	size := p.ResidentModuleBytes()
+	if size > cacheBytes {
+		return p, nil
+	}
+	for len(checked.fifo) > 0 && (len(checked.fifo) >= 4 || checked.bytes+size > cacheBytes) {
+		checked.bytes -= checked.items[checked.fifo[0]].ResidentModuleBytes()
 		delete(checked.items, checked.fifo[0])
 		checked.fifo = checked.fifo[1:]
 	}
+	checked.bytes += size
 	checked.items[r.Digest] = p
 	checked.fifo = append(checked.fifo, r.Digest)
 	return p, nil

@@ -11,7 +11,7 @@ interface SiteConfig {
   payment_configured?: boolean
   oauth?: { github?: boolean; google?: boolean; nodeloc?: boolean }
   login_plugins?: { id: string; name: string; icon?: string }[]
-  nameserver_plugins?: { id: string; name: string; nameservers: string[] }[]
+  nameserver_plugins?: { id: string; name: string; icon?: string; nameservers: string[] }[]
   default_nameservers?: string[]
   fossbilling?: { enabled: boolean; url: string }
 }

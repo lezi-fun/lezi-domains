@@ -85,7 +85,7 @@ func PersonalList(db *gorm.DB, cfg *config.Config, user uint) ([]Plugin, error) 
 		byID[r.PluginID] = r
 	}
 	var rows []Record
-	if err := db.Select("id", "manifest", "user_enabled").Where("user_enabled OR id IN (?)", db.Model(&UserConfig{}).Select("plugin_id").Where("user_id = ?", user)).Order("id").Find(&rows).Error; err != nil {
+	if err := db.Select("id", "manifest", "user_enabled", "icon_override").Where("user_enabled OR id IN (?)", db.Model(&UserConfig{}).Select("plugin_id").Where("user_id = ?", user)).Order("id").Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := []Plugin{}
@@ -98,6 +98,7 @@ func PersonalList(db *gorm.DB, cfg *config.Config, user uint) ([]Plugin, error) 
 		if err != nil {
 			return nil, err
 		}
+		p.IconOverride = r.IconOverride
 		out = append(out, p)
 	}
 	return out, nil

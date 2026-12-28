@@ -29,6 +29,20 @@ npm start
 将原来指向静态站点的根路径改为反向代理。下面的 Nginx 片段放在已有的 HTTPS 站点配置内，保留已有证书配置。若上游单独代理 `/api/`，也要在该路径关闭缓冲，以便授权回调在完成前显示进度。
 
 ```nginx
+# 只给管理员插件安装端点较大的请求体，不放宽全站上限。
+location = /api/admin/wasm-plugins {
+    client_max_body_size 33m;
+    client_body_timeout 120s;
+    proxy_pass http://127.0.0.1:3001;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_request_buffering off;
+    proxy_read_timeout 135s;
+    proxy_cache off;
+}
+
 location / {
     proxy_pass http://127.0.0.1:3001;
     proxy_http_version 1.1;
@@ -86,6 +100,15 @@ FEOK_WASM_BROWSER_E2E=1 FEOK_PREVIEW_ORIGIN=http://127.0.0.1:3001 \
 ```
 
 该测试只接受回环地址，使用临时 SQLite、真实插件路由及 wazero、本地模拟 PowerDNS；验证预览零写入、明确确认后只提交一次，不访问线上或真实服务商。
+
+大文件和图标的端到端验证：构建时将 `FEOK_API_ORIGIN` 设为 `http://127.0.0.1:18000`（默认值），仅启动前端，不启动 API；测试会在该端口启动临时 Go 服务。随后在仓库根目录运行：
+
+```bash
+FEOK_UPLOAD_BROWSER_E2E=1 FEOK_PREVIEW_ORIGIN=http://127.0.0.1:3001 \
+  go test ./internal/handler -run '^TestPluginUploadBrowserE2E$' -count=1 -v
+```
+
+此测试经真实 Next 上传入口安装大于 11 MiB 的裸模块和整包，运行 TinyGo 示例，并在登录页和会员 NS 菜单验证图标保存与恢复。
 
 ## 搜索收录与分享
 

@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	MaxPackageSize = 4 << 20
-	MaxWASMSize    = 2 << 20
-	manifestLimit  = 16 << 10
+	MaxPackageSize  = 32 << 20
+	MaxWASMSize     = 16 << 20
+	MaxManifestSize = 16 << 10
 )
 
 type Manifest struct {
@@ -41,12 +41,16 @@ type Package struct {
 	capabilities []string
 }
 
+// ResidentModuleBytes measures the retained sanitized wasm buffer. It excludes
+// bounded metadata and does not include discarded debug/custom sections.
+func (p *Package) ResidentModuleBytes() int { return cap(p.wasm) }
+
 var slugRE = regexp.MustCompile("^[a-z][a-z0-9-]{0,19}$")
 var versionRE = regexp.MustCompile("^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$")
 var allowedIcon = map[string]bool{"globe": true, "network": true, "server": true, "cloud": true, "shield": true, "key": true, "layers": true, "orbit": true, "puzzle": true, "code": true, "fingerprint": true, "workflow": true}
 
 func parseManifest(b []byte) (m Manifest, user bool, err error) {
-	v, ok := readJSON(b, manifestLimit)
+	v, ok := readJSON(b, MaxManifestSize)
 	d, _ := v.(map[string]any)
 	if !ok || !only(d, "schema_version", "id", "name", "description", "version", "runtime", "entrypoint", "host_api", "capabilities", "permissions", "config", "icon") {
 		return m, false, ErrPackage
@@ -82,7 +86,7 @@ func parseManifest(b []byte) (m Manifest, user bool, err error) {
 func fileLimit(name string) int {
 	switch name {
 	case "manifest.json":
-		return manifestLimit
+		return MaxManifestSize
 	case "plugin.wasm":
 		return MaxWASMSize
 	case "config.schema.json", "user-config.schema.json", "README.md", "LICENSE", "locales/zh-CN.json", "locales/en-US.json":

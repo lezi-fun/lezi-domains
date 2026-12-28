@@ -63,6 +63,12 @@ go run ./plugins/wasmplugin/cmd/ldplugin verify "$build_dir/zone-policy.ldplugin
 ## 隔离与边界
 
 - 每次调用均为全新 wazero 解释器实例；不提供 WASI、套接字、文件、原始密钥、环境变量、时钟或数据库访问。2.0 及不申请宿主权限的 2.1 包没有宿主导入。授权后的 2.1 包只可通过单一类型化接口使用清单列出的能力，不能直接写入 DNS、操作账户或付款。
-- 包 ≤4 MiB、WASM ≤2 MiB、每种配置或 schema ≤32 KiB、输出 ≤4 KiB。声明表、函数、局部变量、数据、控制嵌套、指令数和 JSON 深度另有上限；不接收 start section。
+- 包 ≤32 MiB、其中的 WASM 或裸 WASM ≤16 MiB、每种配置或 schema ≤32 KiB、输出 ≤4 KiB。声明表、函数、局部变量、数据、控制嵌套、指令数和 JSON 深度另有上限；不接收 start section。
 - 单实例线性内存至多 8 MiB，纯计算调用（含初始化）最多 250 ms，有宿主权限时所有代码和宿主调用合计最多 2.5 s；每个服务进程最多 4 个并发的包检查/运行，达到上限立即返回繁忙。此限制不是对 Go 进程所有内存的配额，不等同于操作系统隔离。
 - 安装先检查包和 ABI，不执行 guest。安装前请核对来源及散列；隔离限制不证明输出的 NS 归你所有，也不能替你迁移记录或 DS。试验应使用独立、可丢弃的测试域名。
+
+## 从管理界面直接上传 .wasm
+
+在「插件中心 → 上传插件」选择本地 WebAssembly 文件。单文件模块仍须实现上文的 Lezi ABI；不支持 WASI 或任意可执行文件。简单模式中明确填写名称、唯一 ID、版本和用途；该方式声明空配置、无个人作用域及无宿主权限。不从二进制或文件名推断权限。对于需要配置、个人作用域或宿主导入的模块，选择「开发者清单」，提供原始 `manifest.json`（≤16 KiB）、`config.schema.json` 与清单声明的 `user-config.schema.json`（各 ≤32 KiB）。
+
+`POST /api/admin/wasm-plugins` 使用 multipart。包仅需一个 `file`；裸模块用 `file`、`manifest`、`admin_schema`，按需附 `user_schema`。各字段只能出现一次。后端按 SDK 的固定顺序、时间戳封装，调用与 .ldplugin 相同的校验和安装流程。返回的 digest 是**最终归档**的 SHA-256，不是 .wasm 文件的哈希；与仅含相同清单/结构及模块且字节完全相同的 SDK 包一致，添加 README 等文件会改变 digest。建议发布者分发可核对摘要的完整包。旧包不变；上传本身不执行、不开启、不授权。每进程最多同时接收一个大文件；注册表最多 128 个包且合计不超过 512 MiB。

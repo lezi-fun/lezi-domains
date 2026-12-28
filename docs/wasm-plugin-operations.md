@@ -17,7 +17,7 @@ JSON v1 继续选择受信任的内置 Go 驱动。可执行插件使用单独�
 
 | 操作 | 请求 | 说明 |
 | --- | --- | --- |
-| 列出 / 安装 | `GET /admin/wasm-plugins`；`POST /admin/wasm-plugins` | 上传仅一个名为 `file` 的 multipart 文件，最大 4 MiB，成功 201 返回 ID、SHA-256 摘要。 |
+| 列出 / 安装 | `GET /admin/wasm-plugins`；`POST /admin/wasm-plugins` | 完整包上限 32 MiB，裸 WASM 上限 16 MiB。[直接上传](plugin-sdk.md#从管理界面直接上传-wasm) 需明确的清单与结构。成功 201 返回 ID 和包的 SHA-256。 |
 | 保存站点配置 | `PUT /admin/wasm-plugins/:id/config` | `{"config":{...}}`；整份替换，不会向页面读回明文。 |
 | 单独设置开关 | `PUT /admin/wasm-plugins/:id/state` | 提交 `enabled`、`user_enabled` 其中一个或两者。前者需要可用的站点配置；后者需要包内个人 schema。 |
 | 站点试算 / 已启用的站点计算 | `POST /admin/wasm-plugins/:id/test` 或 `.../:id/resolve` | `{"domain":"demo.example.net"}`。都仅限管理员，均无 DNS 写入。 |

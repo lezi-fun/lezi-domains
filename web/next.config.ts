@@ -20,7 +20,7 @@ const config: NextConfig = {
   output: 'standalone',
   // Keep route responses and static asset requests on the same build.
   deploymentId,
-  env: { NEXT_PUBLIC_FEOK_UI_VERSION: deploymentId },
+  env: { NEXT_PUBLIC_FEOK_UI_VERSION: deploymentId, FEOK_UPLOAD_API_ORIGIN: api },
   turbopack: { root: process.cwd() },
   poweredByHeader: false,
   devIndicators: false,
@@ -46,7 +46,9 @@ const config: NextConfig = {
   async rewrites() {
     return {
       beforeFiles: [
-        { source: '/api/:path*', destination: `${api}/api/:path*` },
+        // Leave only the exact install/list route to its bounded streaming
+        // handler. Do not raise Next's replay buffer for all API requests.
+        { source: '/api/:path((?!admin/wasm-plugins/?$).*)', destination: `${api}/api/:path*` },
         { source: '/health', destination: `${api}/health` },
       ],
       afterFiles: [],

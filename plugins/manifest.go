@@ -15,7 +15,8 @@ import (
 	"unicode/utf8"
 )
 
-const MaxManifestSize = 16 << 10
+const MaxManifestSize = 64 << 10
+const MaxSettingsSize = 16 << 10
 const (
 	ZerexaV1      = "zerexa-v1"
 	NoxcV2        = "noxc-v2"
@@ -131,7 +132,7 @@ func validText(s string, limit int) bool {
 func Parse(data []byte) (Manifest, error) {
 	var m Manifest
 	if len(data) > MaxManifestSize || !utf8.Valid(data) {
-		return m, errors.New("插件需要是 16 KiB 以内的 UTF-8 JSON 文件")
+		return m, errors.New("插件需要是 64 KiB 以内的 UTF-8 JSON 文件")
 	}
 	// Decode each field once. The default struct decoder silently accepts
 	// duplicate keys, case variants and unknown fields.

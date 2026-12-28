@@ -12,8 +12,9 @@ import WasmPluginFields, {configFromForm, schemaFields} from './WasmPluginFields
 import {HostPermissions, HostApproval, HostTask} from './WasmHost'
 import {permissionsFor, approvedFor, dnsPickerEligible} from './wasmPermissions'
 
-export const packageMax = 4 * 1024 * 1024
+import PluginIconEditor from './PluginIconEditor'
 export function wasmFailure(err,t,write=false) {
+  if(err.response?.data?.code==='wasm_abi') return t('该 WASM 不符合 Lezi 插件 ABI 或沙箱限制。请核对编译目标、导入和导出。','This module does not match the Lezi plugin ABI or sandbox limits. Check the target, imports and exports.')
   switch (err.response?.status) {
     case 400: case 415: case 422: return t('插件包、配置或参数未通过验证。','The package, settings or request did not pass validation.')
     case 401: return t('登录已失效，请重新登录。','Your session expired. Sign in again.')
@@ -176,13 +177,13 @@ function WasmWorkspace({personal,path,model}) {
       <p>{t('独立安装的 WebAssembly 模块，与内置驱动分开管理。','Independently installed WebAssembly modules, separate from built-in drivers.')}</p></div></header>
     {failed ? <div className="plugin-notice" role="alert">{t('暂时无法读取沙箱模块。内置插件不受影响。','Sandbox modules are unavailable. Built-in plugins are unaffected.')} <button className="text-button" onClick={()=>load()}>{t('重试','Retry')}</button></div>
       : !data ? <p role="status">{t('正在读取模块…','Loading modules…')}</p>
-      : !data.plugins.length ? <p className="wasm-empty">{personal?t('暂无开放的个人沙箱扩展。','No personal sandbox extensions available.'):t('还没有模块。用「上传插件」选择 .ldplugin 文件，安装后默认暂停。','No modules yet. Choose a .ldplugin in Upload plugin. New modules start paused.')}</p>
+      : !data.plugins.length ? <p className="wasm-empty">{personal?t('暂无开放的个人沙箱扩展。','No personal sandbox extensions available.'):t('还没有模块。用「上传插件」选择插件包或 WASM 文件，安装后默认暂停。','No modules yet. Choose a package or WASM module in Upload plugin. New modules start paused.')}</p>
       : <div className="plugin-grid">{data.plugins.map(p=>{
         const m=p.manifest
         const permission=permissionsFor(m), approved=approvedFor(p,personal)
         const schema=personal?p.user_schema:p.admin_schema
         return <article className="y-panel plugin-card wasm-card" data-kind="wasm" data-driver="wasm" key={m.id} aria-label={m.name}>
-          <header><span className="plugin-logo" aria-hidden><PluginIcon symbol={m.icon} driver="wasm" size={23}/></span>
+          <header><span className="plugin-logo" aria-hidden><PluginIcon symbol={p.icon_override || m.icon} driver="wasm" size={23}/></span>
             <div><h2>{m.name}</h2><span className="plugin-version">WASM · v{m.version}</span></div>
             {!personal && <button type="button" role="switch" aria-label={m.name+' '+t('站点接入','site access')} aria-checked={!!p.enabled}
               disabled={busy || (!p.enabled && (!p.configured || !data.can_encrypt))} onClick={()=>toggle(p,false)}><span>{p.enabled?t('已启用','Enabled'):t('已暂停','Paused')}</span><i/></button>}
@@ -209,6 +210,7 @@ function WasmWorkspace({personal,path,model}) {
           {personal && !p.user_enabled && <p>{t('个人使用已暂停，仍可移除自己的配置。','Personal access is paused. You may still remove your settings.')}</p>}
           {!data.can_encrypt && <p>{t('服务器配置密钥不可用，暂时不能保存参数。','Server encryption is unavailable; settings cannot be saved.')}</p>}
           <footer>
+            {!personal && permission?.dns && <PluginIconEditor plugin={p} path={path} reload={load} wasm/>}
             {schema && (!personal || p.user_enabled) && <button className="button button-quiet" disabled={busy || !data.can_encrypt} onClick={()=>setModal({p,op:'config'})}><Settings2 size={16}/>{t('配置插件','Configure')}</button>}
             {!personal && p.configured && permission?.dns && <button className="button button-quiet" disabled={busy || !data.can_encrypt || !approved} onClick={()=>setModal({p,op:'test'})}><FlaskConical size={16}/>{t('试运行','Test run')}</button>}
             {personal && dnsPickerEligible(p) && <PluginConnection plugin={p} wasm/>}

@@ -25,12 +25,26 @@ psql() { "$B/psql" -X -qAt -v ON_ERROR_STOP=1 "$@"; }
 for _ in $(seq 1 80); do if psql -c 'select 1' >/dev/null 2>&1; then break; fi; sleep .15; done
 psql -c 'select version()'
 for f in "$base"/migrations/[0-9]*.up.sql; do
-    name=$(basename "$f"); [[ ${name%%_*} > 000046 ]] && continue
+    name=$(basename "$f"); [[ ${name%%_*} > 000047 ]] && continue
     psql -1 -f "$f" > "$work/migrate.log" 2>&1 || { echo "Failed: $name"; tail -8 "$work/migrate.log"; exit 2; }
 done
 [ "$(psql -c "select count(*) from pg_tables where schemaname='public' and tablename in ('wasm_plugin_packages','wasm_plugin_personal_configs','external_domains','external_domain_claims','member_dns_keys','wasm_plugin_host_grants','wasm_plugin_host_consents','wasm_plugin_host_values')")" = 8 ]
 uid=$(psql -c "insert into users(username,email,password_hash,invite_code) values('stage2fixture','cumulative@example.test','not-a-login','test-cumulative') returning id")
 zoneid=$(psql -c "insert into external_domains(user_id,name,state,marker) values ($uid,'stage2-fixture.net','ready','fixture-only') returning id")
+# Migration 47: a larger package is accepted, the new upper bound still
+# holds, and downgrade refuses both larger bundles and independent icons.
+psql -c "insert into wasm_plugin_packages(id,digest,bundle,manifest,admin_schema) values('size-proof',repeat('7',64),decode(repeat('ab',4194305),'hex'),'{}','{}')"
+if psql -f "$base/migrations/000047_plugin_upload_icons.down.sql" > "$work/large.log" 2>&1; then echo 'oversize data lost'; exit 11; fi
+grep -q 'before rolling back 000047' "$work/large.log"
+if psql -c "update wasm_plugin_packages set bundle=decode(repeat('ab',33554433),'hex') where id='size-proof'" > "$work/size.log" 2>&1; then echo 'database size limit missing'; exit 12; fi
+[ "$(psql -c "select octet_length(bundle) from wasm_plugin_packages where id='size-proof'")" = 4194305 ]
+psql -c "delete from wasm_plugin_packages where id='size-proof'; update domain_plugins set icon_override='shield' where id='zerexa'"
+if psql -f "$base/migrations/000047_plugin_upload_icons.down.sql" > "$work/icon.log" 2>&1; then echo 'custom icon lost'; exit 13; fi
+grep -q 'before rolling back 000047' "$work/icon.log"
+psql -c "update domain_plugins set icon_override='' where id='zerexa'"
+psql -f "$base/migrations/000047_plugin_upload_icons.down.sql"
+if psql -c "insert into wasm_plugin_packages(id,digest,bundle,manifest,admin_schema) values('old-limit',repeat('7',64),decode(repeat('ab',4194305),'hex'),'{}','{}')" > "$work/old-limit.log" 2>&1; then echo 'original limit not restored'; exit 14; fi
+psql -f "$base/migrations/000047_plugin_upload_icons.up.sql"
 # Race a genuine new install against an unsuspecting autocommit downgrade.
 psql -c "begin; insert into wasm_plugin_packages(id,digest,bundle,manifest,admin_schema) values ('fixture',repeat('0',64),decode('00','hex'),'{}','{}'); select pg_sleep(1.2); commit" > "$work/installed.log" & install=$!
 for _ in $(seq 1 35); do
@@ -65,10 +79,12 @@ psql -c "begin; insert into external_domains(user_id,name,state,marker) values($
 for _ in $(seq 1 35); do [ "$(psql -c 'select count(*) from pg_locks where locktype=$$advisory$$ and granted')" != 0 ] && break; sleep .04; done
 if psql -c "insert into root_domains(domain,nameservers) values('child.stage2-race.net','[]')" > "$work/race.log" 2>&1; then echo 'overlap accepted'; exit 5; fi
 wait "$holder"; grep -q 'DNS namespace already reserved' "$work/race.log"
+# Drop 47 first; upgraded data has been cleared by the fixture.
+psql -f "$base/migrations/000047_plugin_upload_icons.down.sql"
 # No GUC/transaction wrapper here: guards and their drops must also work through autocommit clients.
 psql -c 'delete from wasm_plugin_host_consents; delete from wasm_plugin_host_values; delete from wasm_plugin_host_grants'; psql -f "$base/migrations/000046_wasm_host.down.sql"
 psql -c 'update member_dns_keys set revoked_at=now()'; psql -f "$base/migrations/000045_member_dns_api.down.sql"
 psql -c 'delete from external_domains'; psql -f "$base/migrations/000044_external_domains.down.sql"
 psql -c 'delete from wasm_plugin_personal_configs; delete from wasm_plugin_packages'; psql -f "$base/migrations/000043_wasm_plugins.down.sql"
 [ "$(psql -c "select count(*) from pg_tables where schemaname='public' and tablename in ('wasm_plugin_packages','wasm_plugin_personal_configs','external_domains','external_domain_claims','member_dns_keys','wasm_plugin_host_grants','wasm_plugin_host_consents','wasm_plugin_host_values')")" = 0 ]
-echo 'PASS: migrations through 000046; 4 downgrade guards; exact digest FK, concurrent grant/install/downgrade and namespace reservations; reverse clean downgrade.'
+echo 'PASS: migrations through 000047; size and icon downgrade guards; exact digest FK, concurrent grant/install/downgrade and namespace reservations; reverse clean downgrade.'
