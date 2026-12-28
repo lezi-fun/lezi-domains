@@ -3,6 +3,7 @@ package handler
 import (
 	"archive/zip"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -110,7 +111,7 @@ func TestPluginUploadBrowserE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, marker, err := wasmstore.Install(db, seed)
+	_, marker, err := wasmstore.Install(db, seed, fmt.Sprintf("%x", sha256.Sum256(seed)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +159,11 @@ func TestPluginUploadBrowserE2E(t *testing.T) {
 		if e := os.WriteFile(filepath.Join(tmp, name), b, 0600); e != nil {
 			t.Fatal(e)
 		}
+	}
+	review, reviewFiles := importFixture(t, "review-browser")
+	write("review.ldplugin", review)
+	for _, name := range []string{"plugin.wasm", "manifest.json", "config.schema.json", "user-config.schema.json"} {
+		write("risk-"+name, reviewFiles[name])
 	}
 	write("big-module.wasm", large)
 	archive, err := wasmplugin.PackRaw(large, files["manifest.json"], files["config.schema.json"], files["user-config.schema.json"])

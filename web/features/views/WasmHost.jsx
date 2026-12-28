@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useId, useRef, useState } from 'react'
-import { Globe2, HardDrive, ShieldCheck, LockKeyhole, Play, LoaderCircle, Check, Eye, X } from 'lucide-react'
+import { Globe2, TriangleAlert, HardDrive, ShieldCheck, LockKeyhole, Play, LoaderCircle, Check, Eye, X } from 'lucide-react'
 import { ChoiceSelect } from '@/components/choice-select'
 import { ResourcePending } from '@/components/resource-pending'
 import { useUi } from '@/components/providers'
@@ -14,6 +14,7 @@ export function HostPermissions({p,personal=false}) {
   if (!permissions.host) return <p className="wasm-no-host"><ShieldCheck size={16}/>{t('无宿主权限请求','No host permissions requested')}</p>
   return <ul className="host-permission-list">
     {!!permissions.network.length && <li><Globe2 aria-hidden="true" size={18}/><div><strong>{t('指定 HTTPS 主机','Selected HTTPS hosts')}</strong><p>{t('允许模块向所列主机发起 HTTPS 读取请求。模块读取的数据可能随请求发送给这些主机。','The module may issue HTTPS read requests to these hosts. Data visible to the module may be sent to them.')}</p><ul className="host-list">{permissions.network.map(h=><li key={h}><code>{h}</code></li>)}</ul></div></li>}
+    {!!permissions.writes.length && <li className="host-write-warning"><TriangleAlert aria-hidden="true" size={18}/><div><strong>{t('向外部服务发送写请求','Send write requests to external services')}</strong><p>{t('点击运行后，模块可向下列确切地址发送不超过 2 KiB 的 JSON，或发出删除请求。实际内容取决于插件代码。外部数据可能被新增、修改或删除，无法由本站撤回。','On Run, the module can send up to 2 KiB of JSON or request deletion at the exact endpoints below. Its code chooses the data. External changes cannot be undone here.')}</p><ul className="host-write-rules">{permissions.writes.map(rule=><li key={rule.url}><span>{rule.methods.map(m=><b key={m}>{m}</b>)}</span><code dir="ltr">{rule.url}</code></li>)}</ul></div></li>}
     {permissions.storage && <li><HardDrive aria-hidden="true" size={18}/><div><strong>{t('独立持久化存储','Isolated persistent storage')}</strong><p>{personal?t('只有本账号的插件空间；任务可读写，DNS 预览及试运行不写入。','Your account’s plugin space only; tasks may read and write. DNS previews and test runs cannot write.'):t('按插件及站点 / 用户空间隔离。任务可读写，DNS 预览及试运行不写入。','Isolated by plugin and site / personal scope. Tasks may read and write. DNS previews and test runs cannot write.')}</p></div></li>}
     {permissions.domain && <li><Eye aria-hidden="true" size={18}/><div><strong>{t('读取选定域名','Read selected domain')}</strong><p>{t('仅运行时选定且属于当前账号的有效域名；仅名称、类型及有效状态。不读取 DNS 记录或授权修改。','Only the active domain selected for this run and owned by your account, only its name, kind and active status. No record access or DNS writes.')}</p></div></li>}
   </ul>
@@ -95,14 +96,14 @@ export function HostTask({p,personal,path,close,wasmFailure}) {
     const ctrl=new AbortController();request.current=ctrl
     try {
       const {data}=await axios.post(path+'/'+encodeURIComponent(p.manifest.id)+'/run',{
-        digest:p.digest,...(selected?{domain_kind:selected.kind,domain_id:selected.id}:{})},{signal:ctrl.signal,timeout:60000})
+        digest:p.digest,...(permissions.writes.length?{confirm_external_write:true}:{}),...(selected?{domain_kind:selected.kind,domain_id:selected.id}:{})},{signal:ctrl.signal,timeout:60000})
       if (ctrl.signal.aborted) return
       if(typeof data?.message!=='string' || Array.from(data.message).length>512)throw Error('invalid result')
       setResult(data.message)
     }catch(e){
       if(ctrl.signal.aborted)return
       const status=e.response?.status
-       if(!status || (status>=500 && status!==503)){
+       if(!status || e.response?.data?.code==='external_write_unconfirmed' || (status>=500 && status!==503)){
         setUncertain(true);setError(t('运行结果未确认。若任务使用存储或网络，可能已经产生影响；请关闭并核对后再运行。','Execution result is unknown. A task with storage or network permissions may have had effects. Close and check before running again.'))
       } else {
         if(status===403 || status===409){setUncertain(true);setError(t('权限或插件文件已变化，请关闭并刷新插件列表。','Permissions or the plugin package changed. Close and refresh the plugin list.'))}
@@ -113,7 +114,7 @@ export function HostTask({p,personal,path,close,wasmFailure}) {
   const options=[{value:'none',label:t('不提供域名上下文','No domain context')},...(choices||[]).map(z=>({...z,label:z.label+(z.kind==='external'?t(' · 外部域名',' · External'):t(' · 注册域名',' · Registered'))}))]
   const change=id=>{setSelection(id);setResult(null);setError('')}
   return <HostPanel title={t('运行任务','Run task')+' · '+p.manifest.name} close={close} busy={busy} onSubmit={run}
-    footer={<button type="submit" className="button button-primary" disabled={!valid || busy || uncertain || (permissions?.domain && choices===null) || (selection!=='none' && !selected)}>{busy?<LoaderCircle className="animate-spin" size={16}/>:<Play size={16}/>} {t('运行任务','Run task')}</button>}>
+    footer={<button type="submit" className="button button-primary" disabled={!valid || busy || uncertain || (permissions?.domain && choices===null) || (selection!=='none' && !selected)}>{busy?<LoaderCircle className="animate-spin" size={16}/>:<Play size={16}/>} {permissions?.writes.length?t('确认运行外部写入任务','Run with external writes'):t('运行任务','Run task')}</button>}>
     <p>{t('仅点击运行按钮才执行任务。任务使用已保存的配置和获准权限，不会向页面注入代码。','A task executes only when you click Run. It uses saved configuration and approved permissions and cannot inject code into the page.')}</p>
     <HostPermissions p={p} personal={personal}/>
     {permissions?.domain && <div className="y-field">

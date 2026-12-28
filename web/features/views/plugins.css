@@ -178,8 +178,8 @@
 .host-list code,.host-scope code { overflow-wrap:anywhere; font-size:12px; color:var(--accent); }
 .host-scope { background:var(--raised); padding:13px; border-radius:12px; display:grid; gap:4px; }
 .host-scope small,.host-scope span { font-size:12px;color:var(--muted); }
-.host-modal .host-check { display:flex; align-items:flex-start; gap:9px; font-size:13px; cursor:pointer; }
-.host-modal .host-check input { width:18px; height:18px; flex:0 0 18px; margin-top:2px; accent-color:var(--accent); }
+:is(.host-modal,.import-review) .host-check { display:flex; align-items:flex-start; gap:9px; font-size:13px; cursor:pointer; }
+:is(.host-modal,.import-review) .host-check input { width:18px; height:18px; flex:0 0 18px; margin-top:2px; accent-color:var(--accent); }
 .wasm-no-host { display:flex; align-items:center; gap:7px; font-size:13px; color:var(--muted); }
 .host-result { background:var(--raised); padding:12px; border-radius:12px; }
 .host-result strong { display:flex; gap:7px; align-items:center; color:var(--positive); font-size:14px; }
@@ -203,3 +203,22 @@
 .symbol-palette small {font-size:10px;line-height:1.2}
 .choice-icon-label {display:inline-flex;align-items:center;gap:8px;min-width:0}
 .choice-icon-label svg,.choice-icon-label img {flex-shrink:0}
+
+/* Exact grants stay readable and inside the dialog even on narrow screens. */
+.plugin-modal.import-review{width:min(600px,calc(100% - 24px))}
+.import-review .host-check input{padding:0}
+.import-review footer .button:disabled{opacity:.52}
+.import-review .review-kicker{display:inline-flex;align-items:center;gap:.4rem;color:var(--muted);font-size:.75rem;letter-spacing:.04em}
+.review-summary{display:flex;align-items:flex-start;gap:.75rem;padding:.85rem 1rem;border-radius:1rem;background:color-mix(in srgb,currentColor 5%,transparent)}
+.review-summary>svg,.host-write-warning>svg{flex-shrink:0;color:light-dark(#966324,#eaba75)}
+.review-summary p,.review-details p{margin:.3rem 0 0}
+.review-details{min-width:0;overflow-wrap:anywhere}
+.review-details>div{margin:.35rem 0}
+.review-details>div code{display:inline-block;margin-inline-end:.35rem}
+.review-details>small{display:block;color:var(--muted);margin-top:.7rem}
+.review-digest{display:block;word-break:break-all;font-size:.74rem}
+.host-write-rules{list-style:none;margin:.45rem 0;padding:0}
+.host-write-rules li{display:grid;gap:.25rem;margin:.55rem 0;min-width:0}
+.host-write-rules b{font:600 .7rem ui-monospace,monospace;padding:.12rem .38rem;margin-inline-end:.25rem;border:1px solid currentColor;border-radius:.4rem}
+.host-write-rules code{overflow-wrap:anywhere;white-space:normal;unicode-bidi:isolate}
+.import-review .host-permission-list li>div{min-width:0}

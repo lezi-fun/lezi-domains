@@ -3,8 +3,10 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -194,7 +196,7 @@ func TestPluginIconAuthorizationAndImmutability(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	id, hash, e := wasmstore.Install(db, raw)
+	id, hash, e := wasmstore.Install(db, raw, fmt.Sprintf("%x", sha256.Sum256(raw)))
 	if e != nil {
 		t.Fatal(e)
 	}

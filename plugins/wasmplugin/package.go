@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"regexp"
+	"slices"
 	"time"
 	"unicode/utf8"
 )
@@ -63,8 +64,8 @@ func parseManifest(b []byte) (m Manifest, user bool, err error) {
 	}
 	if val, exists := d["permissions"]; exists {
 		var valid bool
-		m.Permissions, valid = parsePermissions(val, hostedVersion(m.HostAPI))
-		if !valid {
+		m.Permissions, valid = parsePermissions(val, m.HostAPI)
+		if !valid || (len(m.Permissions.HTTPWrite) != 0 && !slices.Contains(m.Capabilities, "plugin.task")) {
 			return m, false, ErrPackage
 		}
 	}

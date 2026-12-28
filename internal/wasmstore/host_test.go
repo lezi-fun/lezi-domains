@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -186,5 +187,95 @@ func TestHostBrokerUsesOnlyExactApprovedContext(t *testing.T) {
 		if exactParams(json.RawMessage(bad), map[string]*string{"key": &k}) {
 			t.Fatal("bad param accepted", bad)
 		}
+	}
+}
+
+func TestWriteGuestNeedsCurrentSiteGrantAndMemberConsent(t *testing.T) {
+	db, e := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	sql, _ := db.DB()
+	defer sql.Close()
+	if e = db.AutoMigrate(&PackageRecord{}, &PersonalRecord{}, &HostGrant{}, &HostConsent{}, &HostValue{}); e != nil {
+		t.Fatal(e)
+	}
+	b, e := os.ReadFile("../../plugins/wasmplugin/testdata/host/qa-http-notice.ldplugin")
+	if e != nil {
+		t.Fatal(e)
+	}
+	hash := digest(b)
+	id, _, e := Install(db, b, hash)
+	if e != nil {
+		t.Fatal(e)
+	}
+	cfg := &config.Config{PluginEncryptionKey: strings.Repeat("synthetic", 6)}
+	yes := true
+	if e = SetState(db, cfg, id, nil, &yes); e != nil {
+		t.Fatal(e)
+	}
+	if _, err := Run(context.Background(), db, cfg, id, hash, "user", 10, nil, false); !errors.Is(err, ErrDenied) {
+		t.Fatal("missing explicit write confirmation", err)
+	}
+	row, e := locked(db, id, "UPDATE")
+	if e != nil {
+		t.Fatal(e)
+	}
+	pkg, e := verified(row)
+	if e != nil {
+		t.Fatal(e)
+	}
+	hits := 0
+	run := func(scope string, actor uint, want bool) {
+		t.Helper()
+		h, err := newHostInvocation(db, cfg, row, pkg, scope, "run", actor, nil)
+		if !want {
+			if !errors.Is(err, ErrDenied) || h != nil {
+				t.Fatal(scope, actor, err)
+			}
+			return
+		}
+		if err != nil || h == nil {
+			t.Fatal(err)
+		}
+		h.write = func(_ context.Context, per wasmplugin.Permissions, method string, inp json.RawMessage) (json.RawMessage, error) {
+			resource, _, ok := per.ValidateHTTPWrite(method, inp)
+			if !ok || method != "POST" || resource != "https://api.example.com/v1/notices" {
+				t.Fatal(method, resource)
+			}
+			hits++
+			return []byte(`{"status":204,"body":null}`), nil
+		}
+		_, err = wasmplugin.InvokeWithHost(context.Background(), pkg, scope, "run", []byte("{}"), []byte("{}"), h.call)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("user", 10, false)
+	run("admin", 11, false)
+	if e = SetHostGrant(db, id, hash, "user", true); e != nil {
+		t.Fatal(e)
+	}
+	run("user", 10, false)
+	if e = SetHostConsent(db, id, hash, 10, true); e != nil {
+		t.Fatal(e)
+	}
+	run("user", 10, true)
+	run("user", 11, false)
+	run("admin", 10, false)
+	if e = SetHostConsent(db, id, hash, 10, false); e != nil {
+		t.Fatal(e)
+	}
+	run("user", 10, false)
+	if e = SetHostGrant(db, id, hash, "admin", true); e != nil {
+		t.Fatal(e)
+	}
+	run("admin", 11, true)
+	if e = SetHostGrant(db, id, hash, "admin", false); e != nil {
+		t.Fatal(e)
+	}
+	run("admin", 11, false)
+	if hits != 2 {
+		t.Fatal(hits)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -204,8 +205,33 @@ func SetIcon(tx *gorm.DB, id, hash string, icon plugins.DisplayIcon) error {
 	return ErrInvalid
 }
 
-// Install must be called behind Acquire; it never executes guest instructions.
-func Install(db *gorm.DB, data []byte) (string, string, error) {
+// ImportReview is produced only from the validated package bytes. No settings
+// values, package bytes, registry rows, grants or execution are created here.
+type ImportReview struct {
+	Manifest    wasmplugin.Manifest `json:"manifest"`
+	Digest      string              `json:"digest"`
+	AdminFields []string            `json:"admin_fields"`
+	UserFields  []string            `json:"user_fields"`
+	Personal    bool                `json:"personal"`
+}
+
+func (*ImportReview) Error() string { return "plugin permissions must be reviewed before import" }
+func configFieldNames(raw json.RawMessage) []string {
+	var schema struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	_ = json.Unmarshal(raw, &schema) // already schema-validated by ParsePackage
+	out := make([]string, 0, len(schema.Properties))
+	for k := range schema.Properties {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Install must be called behind Acquire. A privileged installation explicitly
+// acknowledges the digest of the exact (canonical-packed for raw WASM) bytes.
+func Install(db *gorm.DB, data []byte, acknowledgement ...string) (string, string, error) {
 	if len(data) == 0 || len(data) > wasmplugin.MaxPackageSize {
 		return "", "", ErrInvalid
 	}
@@ -219,11 +245,25 @@ func Install(db *gorm.DB, data []byte) (string, string, error) {
 	if err != nil || !validID(p.Manifest.ID) {
 		return "", "", ErrInvalid
 	}
+	hash := digest(data)
+	var approved string
+	if len(acknowledgement) > 1 {
+		return "", "", ErrInvalid
+	}
+	if len(acknowledgement) == 1 {
+		approved = acknowledgement[0]
+	}
+	if approved != "" && approved != hash {
+		return "", "", ErrConflict
+	}
+	if p.HostPermissions().Any() && approved == "" {
+		return "", "", &ImportReview{p.Manifest, hash, configFieldNames(p.AdminSchema), configFieldNames(p.UserSchema), p.UserSchema != nil}
+	}
 	manifest, err := json.Marshal(p.Manifest)
 	if err != nil {
 		return "", "", ErrInvalid
 	}
-	r := PackageRecord{ID: p.Manifest.ID, Digest: digest(data), Bundle: data, Manifest: string(manifest), AdminSchema: string(p.AdminSchema), UserSchema: string(p.UserSchema)}
+	r := PackageRecord{ID: p.Manifest.ID, Digest: hash, Bundle: data, Manifest: string(manifest), AdminSchema: string(p.AdminSchema), UserSchema: string(p.UserSchema)}
 	err = db.Transaction(func(tx *gorm.DB) error {
 		// Serialize the registry size check across replicas; never overwrite an
 		// artifact, its operator grants, or a personal configuration.
@@ -542,7 +582,7 @@ func invocationConfig(tx *gorm.DB, cfg *config.Config, r *PackageRecord, p *wasm
 	return data, nil
 }
 
-func Run(ctx context.Context, tx *gorm.DB, cfg *config.Config, id, hash, scope string, actor uint, zone *ZoneContext) (string, error) {
+func Run(ctx context.Context, tx *gorm.DB, cfg *config.Config, id, hash, scope string, actor uint, zone *ZoneContext, confirmExternalWrite bool) (string, error) {
 	if actor == 0 || (scope != "admin" && scope != "user") || (zone != nil && !zone.valid()) {
 		return "", ErrInvalid
 	}
@@ -565,6 +605,12 @@ func Run(ctx context.Context, tx *gorm.DB, cfg *config.Config, id, hash, scope s
 	if !p.HasCapability("plugin.task") {
 		return "", ErrInvalid
 	}
+	// Visibility, enabled/config state and both scope checks still apply. This
+	// additional bit distinguishes an explicit write-capable manual run from
+	// compatible 2.1 scripts that just post a digest to a previously read-only task.
+	if len(p.HostPermissions().HTTPWrite) > 0 && !confirmExternalWrite {
+		return "", ErrDenied
+	}
 	data, err := invocationConfig(tx, cfg, r, p, scope, actor, false)
 	if err != nil {
 		return "", err
@@ -583,12 +629,18 @@ func Run(ctx context.Context, tx *gorm.DB, cfg *config.Config, id, hash, scope s
 	}
 	var message string
 	if len(output) > 4096 || !exactParams(output, map[string]*string{"message": &message}) || len(message) > 2048 {
+		if h != nil && h.writeAttempted {
+			return "", ErrExternalUnknown
+		}
 		return "", ErrTask
 	}
 	if h == nil {
 		return "", ErrDenied
 	}
 	if err := h.commit(ctx); err != nil {
+		if h.writeAttempted {
+			return "", ErrExternalUnknown
+		}
 		return "", err
 	}
 	return message, nil

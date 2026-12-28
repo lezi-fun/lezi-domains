@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"opendomain/internal/netguard"
+	"opendomain/plugins/wasmplugin"
 )
 
 const (
@@ -49,6 +50,28 @@ var outboundSlots = make(chan struct{}, 8)
 func Get(ctx context.Context, approved []string, request json.RawMessage) (json.RawMessage, error) {
 	d := net.Dialer{Timeout: 750 * time.Millisecond}
 	return httpPolicy{lookup: net.DefaultResolver.LookupNetIP, dial: d.DialContext}.get(ctx, approved, request)
+}
+
+// Write is only for a manual task with explicit per-resource, per-method grants.
+func Write(ctx context.Context, permissions wasmplugin.Permissions, verb string, raw json.RawMessage) (json.RawMessage, error) {
+	d := net.Dialer{Timeout: 750 * time.Millisecond}
+	return (httpPolicy{lookup: net.DefaultResolver.LookupNetIP, dial: d.DialContext}).write(ctx, permissions, verb, raw)
+}
+func (p httpPolicy) write(parent context.Context, permissions wasmplugin.Permissions, verb string, raw json.RawMessage) (json.RawMessage, error) {
+	resource, body, ok := permissions.ValidateHTTPWrite(verb, raw)
+	if !ok {
+		return nil, errHTTP
+	}
+	parsed, err := url.Parse(resource)
+	if err != nil {
+		return nil, errHTTP
+	}
+	r, _ := json.Marshal(map[string]string{"url": resource})
+	u, ok := requestedURL(r, []string{parsed.Host})
+	if !ok {
+		return nil, errHTTP
+	}
+	return p.send(parent, u, verb, body)
 }
 
 type httpPolicy struct {
@@ -229,7 +252,13 @@ func (p httpPolicy) external(ips []netip.Addr) bool {
 
 func (p httpPolicy) get(parent context.Context, allow []string, raw []byte) (json.RawMessage, error) {
 	u, ok := requestedURL(raw, allow)
-	if !ok || parent == nil || parent.Err() != nil {
+	if !ok {
+		return nil, errHTTP
+	}
+	return p.send(parent, u, http.MethodGet, nil)
+}
+func (p httpPolicy) send(parent context.Context, u *url.URL, verb string, payload []byte) (json.RawMessage, error) {
+	if parent == nil || parent.Err() != nil {
 		return nil, errHTTP
 	}
 	select {
@@ -277,9 +306,16 @@ func (p httpPolicy) get(parent context.Context, allow []string, raw []byte) (jso
 		},
 	}
 	defer tr.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	var in io.Reader
+	if payload != nil {
+		in = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, verb, u.String(), in)
 	if err != nil {
 		return nil, errHTTP
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "LeziDomains-PluginHost/1")

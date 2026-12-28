@@ -93,7 +93,7 @@ function Settings({p,personal,path,busy,close,change}) {
     <p className="wasm-eyebrow">{personal?t('个人参数','Personal settings'):t('站点参数','Site settings')} · {p.manifest.id}</p>
     {p.configured && <p className="plugin-warning">{t('保存会替换整份配置。原值不会回显；请重新填写需要保留的参数。','Saving replaces all settings. Existing values are not displayed; re-enter any values to keep.')}</p>}
     <p>{t('插件能读取这些参数，计算出的域名服务器可能公开。不要输入密码、密钥或其他敏感信息。','The module can read these values; nameservers may be public. Never enter passwords, tokens or private data.')}</p>
-    {request?.network.length>0 && <p className="plugin-warning">{t('这些参数可能由模块发送至已批准的 HTTPS 主机。','The module may send these settings to approved HTTPS hosts.')}</p>}
+    {(request?.network.length>0 || request?.writes.length>0) && <p className="plugin-warning">{t('这些参数可能由模块发送至已批准的 HTTPS 主机。','The module may send these settings to approved HTTPS hosts.')}</p>}
     <WasmPluginFields schema={schema} busy={busy}/>
     {error && <p role="alert">{error}</p>}
   </Panel>

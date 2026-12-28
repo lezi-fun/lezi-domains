@@ -435,6 +435,7 @@ func TestReproducibleHostRouteFixtures(t *testing.T) {
 		id, cap, request, result string
 		perms                    map[string]any
 	}{
+		{"qa-http-notice", "plugin.task", `{"method":"http.post","params":{"url":"https://api.example.com/v1/notices","body":{"status":"ready"}}}`, `{"message":"notice dispatched"}`, map[string]any{"http_write": []any{map[string]any{"url": "https://api.example.com/v1/notices", "methods": []string{"POST"}}}}},
 		{"qa-dns-read", "dns.nameservers", `{"method":"domain.read","params":{}}`, `{"nameservers":["ns1.example.net","ns2.example.net"]}`, map[string]any{"domain_read": true}},
 		{"qa-reject-write", "dns.nameservers", `{"method":"storage.set","params":{"key":"visited","value":"rejected"}}`, `{"nameservers":["ns1.example.net","ns2.example.net"]}`, map[string]any{"storage": true}},
 		{"qa-task-rollback", "plugin.task", `{"method":"storage.set","params":{"key":"visited","value":"rollback"}}`, `{"unexpected":"not a task result"}`, map[string]any{"storage": true}},
@@ -454,6 +455,9 @@ func TestReproducibleHostRouteFixtures(t *testing.T) {
 						t.Fatal(err)
 					}
 					m["id"] = tc.id
+					if tc.perms["http_write"] != nil {
+						m["host_api"] = "2.2.0"
+					}
 					m["name"] = "Integration fixture"
 					m["capabilities"] = []string{tc.cap}
 					m["permissions"] = tc.perms

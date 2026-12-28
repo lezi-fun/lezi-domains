@@ -29,7 +29,7 @@ async function main(){
   }
   await role('operator');await go('/admin/plugins')
   await button(page,'上传插件').click();await dlg.locator('input[type=file]').setInputFiles(sample)
-  await button(dlg,'安装插件').click();await card.waitFor();assert.equal(await count(),0)
+  await button(dlg,'安装插件').click();await dlg.getByRole('heading',{name:'核对插件权限'}).waitFor();await dlg.getByRole('checkbox').check();await button(dlg,'确认安装').click();await card.waitFor();assert.equal(await count(),0)
   await configure();await card.getByRole('switch').click();await page.getByRole('alertdialog').getByRole('button',{name:'确认',exact:true}).click()
   await page.waitForFunction(()=>document.querySelector('.wasm-card [role=switch]').getAttribute('aria-checked')==='true')
   assert(await button(card,'运行任务').isDisabled());assert.equal(await count(),0)

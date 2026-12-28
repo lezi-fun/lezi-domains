@@ -4,11 +4,12 @@ export function permissionsFor(manifest) {
   const capabilities = manifest?.capabilities
   const flags = manifest?.permissions === undefined ? {} : manifest.permissions
   const legacy=['2.0.0','^2.0.0'].includes(manifest?.host_api)
-  if (!legacy && !['2.1.0','^2.1.0'].includes(manifest?.host_api)) return null
+  const writeAPI=['2.2.0','^2.2.0'].includes(manifest?.host_api)
+  if (!legacy && !writeAPI && !['2.1.0','^2.1.0'].includes(manifest?.host_api)) return null
   if (!Array.isArray(capabilities) || !capabilities.length || capabilities.length>2 || new Set(capabilities).size!==capabilities.length ||
       capabilities.some(c=>!['plugin.task','dns.nameservers'].includes(c)) ||
       !flags || typeof flags!=='object' || Array.isArray(flags) ||
-      Object.keys(flags).some(k=>!['network','storage','domain_read','secrets'].includes(k)) ||
+      Object.keys(flags).some(k=>!['network','http_write','storage','domain_read','secrets'].includes(k)) ||
       ['storage','domain_read','secrets'].some(k=>flags[k]!==undefined && typeof flags[k]!=='boolean') ||
       flags.secrets===true) return null
   const network=flags.network === undefined ? [] : flags.network
@@ -16,10 +17,23 @@ export function permissionsFor(manifest) {
        h.split('.').some(l=>!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l)) ||
        /\.(localhost|localdomain|local|home|internal|intranet|lan|test|invalid|example|onion|arpa|svc|alt|corp|private|[0-9]+|0x[0-9a-f]+)$/.test(h)) ||
       new Set(network).size!==network.length) return null
+  const writes=flags.http_write===undefined?[]:flags.http_write
+  if(flags.http_write!==undefined && (!writeAPI || !capabilities.includes('plugin.task') ||
+    !Array.isArray(writes) || !writes.length || writes.length>8 ||
+    writes.some(rule=>{
+      if(!rule || typeof rule!=='object' || Object.keys(rule).some(k=>!['url','methods'].includes(k)) ||
+        typeof rule.url!=='string'||rule.url.length>1024||!Array.isArray(rule.methods)||!rule.methods.length||rule.methods.length>4||
+        new Set(rule.methods).size!==rule.methods.length||rule.methods.some(m=>!['POST','PUT','PATCH','DELETE'].includes(m)))return true
+      try{
+        const u=new URL(rule.url)
+        return u.protocol!=='https:'||u.origin+u.pathname!==rule.url||u.username||u.password||u.port||
+          !u.hostname.includes('.')||!/^\/(?:[a-zA-Z0-9._~-]+(?:\/[a-zA-Z0-9._~-]+)*)?$/.test(u.pathname)
+      }catch{return true}
+    })||new Set(writes.map(r=>r.url)).size!==writes.length))return null
   const storage=flags.storage===true, domain=flags.domain_read===true
   if (legacy && (capabilities.length!==1 || capabilities[0]!=='dns.nameservers' || network.length || storage || domain)) return null
-  return {task:capabilities.includes('plugin.task'),dns:capabilities.includes('dns.nameservers'), network,storage,domain,
-    requested:!!(network.length || storage || domain || capabilities.includes('plugin.task')), host:!!(network.length || storage || domain)}
+  return {task:capabilities.includes('plugin.task'),dns:capabilities.includes('dns.nameservers'), network,writes,storage,domain,
+    requested:!!(network.length || writes.length || storage || domain || capabilities.includes('plugin.task')), host:!!(network.length || writes.length || storage || domain)}
 }
 export function approvedFor(plugin,personal) {
   const p=permissionsFor(plugin?.manifest)

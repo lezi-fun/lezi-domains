@@ -28,14 +28,24 @@ const (
 // Permissions are requested, never granted, by the package. Empty network
 // lists permit no destinations. Secrets is reserved: true is rejected.
 type Permissions struct {
-	Network    []string `json:"network,omitempty"`
-	Storage    bool     `json:"storage"`
-	DomainRead bool     `json:"domain_read"`
-	Secrets    bool     `json:"secrets"`
+	HTTPWrite  []HTTPWriteRule `json:"http_write,omitempty"`
+	Network    []string        `json:"network,omitempty"`
+	Storage    bool            `json:"storage"`
+	DomainRead bool            `json:"domain_read"`
+	Secrets    bool            `json:"secrets"`
 }
 
-func (p Permissions) Any() bool          { return len(p.Network) != 0 || p.Storage || p.DomainRead }
-func (p Permissions) clone() Permissions { p.Network = append([]string(nil), p.Network...); return p }
+func (p Permissions) Any() bool {
+	return len(p.HTTPWrite) != 0 || len(p.Network) != 0 || p.Storage || p.DomainRead
+}
+func (p Permissions) clone() Permissions {
+	p.Network = append([]string(nil), p.Network...)
+	p.HTTPWrite = append([]HTTPWriteRule(nil), p.HTTPWrite...)
+	for i := range p.HTTPWrite {
+		p.HTTPWrite[i].Methods = append([]string(nil), p.HTTPWrite[i].Methods...)
+	}
+	return p
+}
 
 func (p *Package) HostPermissions() Permissions {
 	if p == nil {
@@ -55,7 +65,7 @@ func (p *Package) HasCapability(name string) bool {
 	return false
 }
 
-func hostedVersion(v string) bool { return v == "2.1.0" || v == "^2.1.0" }
+func hostedVersion(v string) bool { return v == "2.1.0" || v == "^2.1.0" || writeVersion(v) }
 func validCapabilities(version string, caps []string) bool {
 	if !hostedVersion(version) {
 		return (version == "2.0.0" || version == "^2.0.0") && len(caps) == 1 && caps[0] == "dns.nameservers"
@@ -88,11 +98,19 @@ func exactPublicHost(s string) bool {
 	}
 	return !numericTLD.MatchString(s[strings.LastIndexByte(s, '.')+1:])
 }
-func parsePermissions(val any, hosted bool) (Permissions, bool) {
+func parsePermissions(val any, version string) (Permissions, bool) {
 	p := Permissions{}
+	hosted := hostedVersion(version)
 	m, _ := val.(map[string]any)
-	if !only(m, "network", "storage", "domain_read", "secrets") {
+	if !only(m, "network", "storage", "domain_read", "secrets", "http_write") {
 		return p, false
+	}
+	if v, ok := m["http_write"]; ok {
+		rules, valid := parseWrites(v)
+		if !writeVersion(version) || !valid {
+			return p, false
+		}
+		p.HTTPWrite = rules
 	}
 	if _, ok := m["domain_read"]; ok && !hosted {
 		return p, false
@@ -131,16 +149,17 @@ func parsePermissions(val any, hosted bool) (Permissions, bool) {
 
 // HostCall is a trusted, context-aware broker. It must independently recheck
 // the approved package version and principal, bind all data to the invocation,
-// pin/validate HTTP destinations, and stage writes until successful completion.
+// pin/validate HTTP destinations, and stage local storage until successful completion.
+// A confirmed external write is not transactional; do not automatically retry it.
 // A callback must stop on ctx.Done(); Go cannot preempt a blocking host syscall.
 type HostCall func(ctx context.Context, scope, action, method string, params json.RawMessage) (json.RawMessage, error)
 
 type hostBridge struct {
-	call                  HostCall
-	perms                 Permissions
-	scope, action, domain string
-	active, failed        bool
-	count                 int
+	call                      HostCall
+	perms                     Permissions
+	scope, action, domain     string
+	active, failed, sentWrite bool
+	count                     int
 }
 
 func (h *hostBridge) permits(method string, p map[string]any) bool {
@@ -160,6 +179,12 @@ func (h *hostBridge) permits(method string, p map[string]any) bool {
 		return h.action == "run" && only(p, "key", "value") && ok && len(v) <= maxStoreValue && utf8.ValidString(v)
 	case "domain.read":
 		return h.perms.DomainRead && h.domain != "" && len(p) == 0
+	case "http.post", "http.put", "http.patch", "http.delete":
+		if h.action != "run" || h.sentWrite {
+			return false
+		}
+		_, _, ok := h.perms.writeParams(strings.ToUpper(strings.TrimPrefix(method, "http.")), p)
+		return ok
 	case "http.get":
 		raw, ok := p["url"].(string)
 		if !only(p, "url") || !ok || len(raw) > 2048 || strings.ContainsAny(raw, "#\\") {
@@ -204,7 +229,7 @@ func (h *hostBridge) validResult(method string, raw []byte) bool {
 		kind, _ := m["kind"].(string)
 		status, _ := m["status"].(string)
 		return only(m, "domain", "kind", "status") && ok && d == h.domain && safeText(kind, 40) && safeText(status, 40)
-	case "http.get":
+	case "http.get", "http.post", "http.put", "http.patch", "http.delete":
 		code, ok := integer(m["status"])
 		_, has := m["body"]
 		if !only(m, "status", "body") || !ok || !has {
@@ -257,6 +282,9 @@ func (h *hostBridge) dispatch(ctx context.Context, guest api.Module, in, n, out,
 	params, e := json.Marshal(p)
 	if e != nil {
 		return
+	}
+	if method == "http.post" || method == "http.put" || method == "http.patch" || method == "http.delete" {
+		h.sentWrite = true
 	}
 	r, e := h.call(ctx, h.scope, h.action, method, params)
 	if e != nil || ctx.Err() != nil || !h.validResult(method, r) {

@@ -1,10 +1,12 @@
 'use client'
 
 import {useEffect,useRef,useState} from 'react'
-import {FileUp,LoaderCircle,ShieldCheck,Upload,X} from 'lucide-react'
+import {FileUp,LoaderCircle,ShieldCheck,TriangleAlert,Upload,X} from 'lucide-react'
 import {useUi} from '@/components/providers'
 import {ChoiceSelect} from '@/components/choice-select'
 import axios from '../utils/axios'
+import {HostPermissions} from './WasmHost'
+import {permissionsFor} from './wasmPermissions'
 
 const KiB=1024, MiB=KiB*KiB
 const cap=(n,upper,legacy)=>Number.isSafeInteger(n)&&n>0?Math.min(n,upper):legacy
@@ -12,7 +14,9 @@ const displaySize=n=>n>=MiB?Number((n/MiB).toFixed(2))+' MiB':n>=KiB?Number((n/K
 const emptySchema={type:'object',properties:{},additionalProperties:false}
 export default function PluginUpload({path,wasmPath,wasm,nativeLimit,busy,error,onClose,onSave}) {
   const {t}=useUi()
-  const ref=useRef(null)
+  const ref=useRef(null), safeFocus=useRef(null),guard=useRef(false)
+  const [review,setReview]=useState(null),[ack,setAck]=useState(false)
+  useEffect(()=>{if(review)safeFocus.current?.focus()},[review])
   const [file,setFile]=useState(null),[advanced,setAdvanced]=useState(false)
   const [id,setId]=useState(''),[name,setName]=useState(''),[version,setVersion]=useState('1.0.0'),[ability,setAbility]=useState('')
   const [side,setSide]=useState({}),[pct,setPct]=useState(null)
@@ -29,12 +33,12 @@ export default function PluginUpload({path,wasmPath,wasm,nativeLimit,busy,error,
   const ready=!!file&&!issue&&(!raw||(advanced?!!(side.manifest&&side.admin_schema):/^[a-z][a-z0-9-]{0,19}$/.test(id)&&id!=='local'&&!!name.trim()&&/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version)&&!!ability))
   useEffect(()=>{const el=ref.current;el.showModal();return()=>el.close()},[])
   function choose(f){
-    setFile(f);setSide({});setPct(null);setAdvanced(false);setAbility('');setVersion('1.0.0')
+    setReview(null);setAck(false);setFile(f);setSide({});setPct(null);setAdvanced(false);setAbility('');setVersion('1.0.0')
     const stem=(f?.name||'').replace(/\.[^.]+$/,'')
     setName(stem.slice(0,80));setId(stem.toLowerCase().replace(/[^a-z0-9-]/g,'-').slice(0,20))
   }
   function submit(e){
-    e.preventDefault();if(!ready||busy)return
+    e.preventDefault();if(!ready||busy||guard.current||(review&&!ack))return;guard.current=true
     const data=new FormData();data.append('file',file)
     if(raw&&advanced) for(const [k,v] of Object.entries(side)) {if(v)data.append(k,v)}
     if(raw&&!advanced) {
@@ -42,8 +46,40 @@ export default function PluginUpload({path,wasmPath,wasm,nativeLimit,busy,error,
       data.set('admin_schema',JSON.stringify(emptySchema))
     }
     setPct(0)
-    onSave(()=>axios.post(binary?wasmPath:path,data,{timeout:135000,onUploadProgress:e=>{if(e.total)setPct(Math.min(100,Math.floor(e.loaded/e.total*100)))}}),binary)
+    if(binary){
+      // Older APIs reject this explicit mode rather than silently installing a
+      // privileged package without showing its requested access.
+      data.set('import_action',review?'confirm-review':'check-or-install')
+      if(review)data.set('review_digest',review.digest)
+    }
+    Promise.resolve(onSave(async()=>{
+      try{return await axios.post(binary?wasmPath:path,data,{timeout:135000,onUploadProgress:e=>{if(e.total)setPct(Math.min(100,Math.floor(e.loaded/e.total*100)))}})}
+      catch(err){
+        const response=err.response?.data, r=response?.review, p=permissionsFor(r?.manifest)
+        if(binary && !review && err.response?.status===428 && response?.code==='plugin_import_review' &&
+          r && /^[a-f0-9]{64}$/.test(r.digest) && p?.host && typeof r.personal==='boolean' &&
+          [r.admin_fields,r.user_fields].every(xs=>Array.isArray(xs)&&xs.every(x=>typeof x==='string'))){
+          setReview(r);setAck(false);setPct(null);return {reviewPending:true}
+        }
+        throw err
+      }
+    },binary)).finally(()=>{guard.current=false})
   }
+  if(review)return <dialog ref={ref} className="plugin-modal upload-plugin import-review" aria-labelledby="risk-title" onCancel={e=>{e.preventDefault();if(!busy)onClose()}}>
+    <form onSubmit={submit}>
+      <header><div><small className="review-kicker"><ShieldCheck size={14}/>{t('导入前审核','Pre-install review')}</small><h2 id="risk-title">{t('核对插件权限','Review plugin access')}</h2></div><button type="button" className="icon-button" disabled={busy} aria-label={t('关闭','Close')} onClick={onClose}><X size={18}/></button></header>
+      <div className="review-summary"><TriangleAlert size={20} aria-hidden="true"/><div><strong>{review.manifest.name} · {review.manifest.version}</strong><p>{t('此插件申请访问额外资源。仅在信任作者且理解以下用途时继续。取消不会安装。','This plugin requests additional access. Continue only if you trust its author and understand the scope. Canceling installs nothing.')}</p></div></div>
+      <HostPermissions p={review}/>
+      <section className="review-details"><strong>{t('可见数据与范围','Data and scope')}</strong><p>{review.personal?t('支持站点和个人配置，两个范围分开授权；个人还须单独同意。','Site and personal scopes require separate grants. Each person must also consent.'):t('仅站点配置；此插件不提供个人配置。','Site scope only; this plugin has no personal configuration.')}</p>
+        {[['admin_fields',t('站点参数','Site fields')],...(review.personal?[['user_fields',t('个人参数','Personal fields')]]:[])].map(([k,label])=><div key={k}>{label}：{review[k].length?review[k].map(key=><code key={key}>{key}</code>):t('无','None')}</div>)}
+        <small>SHA-256</small><code className="review-digest" dir="ltr">{review.digest}</code>
+      </section>
+      <p className="plugin-note"><ShieldCheck size={17}/>{t('确认仅安装此文件，默认暂停；不会运行插件、访问外部服务或替用户授予权限。','Confirmation installs this file paused. It does not execute the plugin, contact an external service or grant access for anyone.')}</p>
+      <label className="host-check"><input type="checkbox" checked={ack} disabled={busy} onChange={e=>setAck(e.target.checked)}/><span>{t('我已核对访问范围，理解可能的影响。','I reviewed the access scope and understand the potential effects.')}</span></label>
+      {error && <p role="alert">{error}</p>}
+      <footer><button type="button" className="button button-quiet" ref={safeFocus} disabled={busy} onClick={onClose}>{t('取消安装','Cancel installation')}</button><button type="submit" className="button button-primary" disabled={!ack||busy}>{busy?<LoaderCircle size={16} className="animate-spin"/>:<ShieldCheck size={16}/>} {t('确认安装','Confirm installation')}</button></footer>
+    </form>
+  </dialog>
   const titles={manifest:'manifest.json',admin_schema:'config.schema.json',user_schema:'user-config.schema.json'}
   return <dialog ref={ref} className="plugin-modal upload-plugin" aria-labelledby="upload-title" onCancel={e=>{e.preventDefault();if(!busy)onClose()}}>
     <form onSubmit={submit}>

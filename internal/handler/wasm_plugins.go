@@ -35,6 +35,8 @@ func wasmResult(c *gin.Context, err error) {
 		c.JSON(404, gin.H{"error": wasmstore.ErrMissing.Error()})
 	case errors.Is(err, wasmstore.ErrDenied):
 		c.JSON(403, gin.H{"error": wasmstore.ErrDenied.Error()})
+	case errors.Is(err, wasmstore.ErrExternalUnknown):
+		c.JSON(502, gin.H{"error": wasmstore.ErrExternalUnknown.Error(), "code": "external_write_unconfirmed"})
 	case errors.Is(err, wasmstore.ErrConflict):
 		c.JSON(409, gin.H{"error": wasmstore.ErrConflict.Error()})
 	case errors.Is(err, wasmstore.ErrKey):
@@ -82,7 +84,7 @@ func (h wasmEndpoints) list(c *gin.Context, uid uint, admin bool) {
 	}
 	result := gin.H{"plugins": list, "can_encrypt": plugins.CanEncrypt(h.cfg)}
 	if admin {
-		result["upload_limits"] = gin.H{"package_bytes": wasmplugin.MaxPackageSize, "wasm_bytes": wasmplugin.MaxWASMSize, "manifest_bytes": wasmplugin.MaxManifestSize, "schema_bytes": wasmplugin.MaxConfigSize, "raw_wasm": true}
+		result["upload_limits"] = gin.H{"package_bytes": wasmplugin.MaxPackageSize, "wasm_bytes": wasmplugin.MaxWASMSize, "manifest_bytes": wasmplugin.MaxManifestSize, "schema_bytes": wasmplugin.MaxConfigSize, "raw_wasm": true, "import_review": true}
 	}
 	c.JSON(200, result)
 }
@@ -168,7 +170,7 @@ func (h wasmEndpoints) upload(c *gin.Context) {
 			tooBig()
 			return
 		}
-		if e != nil || len(files) >= 4 || part.Header.Get("Content-Transfer-Encoding") != "" {
+		if e != nil || len(files) >= 6 || part.Header.Get("Content-Transfer-Encoding") != "" {
 			invalid()
 			return
 		}
@@ -190,6 +192,10 @@ func (h wasmEndpoints) upload(c *gin.Context) {
 				invalid()
 				return
 			}
+		case "import_action":
+			limit = 32
+		case "review_digest":
+			limit = 64
 		case "manifest":
 			limit = wasmplugin.MaxManifestSize
 		case "admin_schema", "user_schema":
@@ -209,6 +215,24 @@ func (h wasmEndpoints) upload(c *gin.Context) {
 		}
 		files[k] = b
 	}
+	var ack string
+	action, explicit := files["import_action"]
+	if explicit && string(action) != "check-or-install" && string(action) != "confirm-review" {
+		invalid()
+		return
+	}
+	if b, exists := files["review_digest"]; exists {
+		if string(action) != "confirm-review" || len(b) != 64 || strings.Trim(string(b), "0123456789abcdef") != "" {
+			invalid()
+			return
+		}
+		ack = string(b)
+	} else if string(action) == "confirm-review" {
+		invalid()
+		return
+	}
+	delete(files, "import_action")
+	delete(files, "review_digest")
 	raw := files["file"]
 	switch ext {
 	case ".wasm":
@@ -226,7 +250,12 @@ func (h wasmEndpoints) upload(c *gin.Context) {
 		invalid()
 		return
 	}
-	id, digest, err := wasmstore.Install(h.db.WithContext(c.Request.Context()), raw)
+	id, digest, err := wasmstore.Install(h.db.WithContext(c.Request.Context()), raw, ack)
+	var review *wasmstore.ImportReview
+	if errors.As(err, &review) {
+		c.JSON(http.StatusPreconditionRequired, gin.H{"code": "plugin_import_review", "review": review})
+		return
+	}
 	if err != nil {
 		wasmResult(c, err)
 		return
@@ -355,8 +384,9 @@ func ownedWasmZone(tx *gorm.DB, uid uint, kind string, id uint) (*wasmstore.Zone
 }
 func (h wasmEndpoints) run(c *gin.Context, scope string, uid uint) {
 	var hash, kind string
+	var confirmWrite bool
 	var id *uint
-	if !wasmBody(c, map[string]any{"digest": &hash, "domain_kind": &kind, "domain_id": &id}) {
+	if !wasmBody(c, map[string]any{"digest": &hash, "domain_kind": &kind, "domain_id": &id, "confirm_external_write": &confirmWrite}) {
 		return
 	}
 	if len(hash) != 64 || (id == nil) != (kind == "") || (id != nil && *id == 0) {
@@ -373,7 +403,7 @@ func (h wasmEndpoints) run(c *gin.Context, scope string, uid uint) {
 		if err != nil {
 			return err
 		}
-		message, err = wasmstore.Run(tx.Statement.Context, tx, h.cfg, c.Param("id"), hash, scope, uid, zone)
+		message, err = wasmstore.Run(tx.Statement.Context, tx, h.cfg, c.Param("id"), hash, scope, uid, zone, confirmWrite)
 		return err
 	})
 	if err != nil {

@@ -24,6 +24,8 @@ import (
 	"opendomain/plugins/wasmplugin"
 )
 
+var ErrExternalUnknown = errors.New("外部服务可能已处理请求，请先核对，不要自动重试")
+
 var ErrDenied = errors.New("插件所需宿主权限尚未批准，或个人授权已撤回")
 
 type HostGrant struct {
@@ -68,7 +70,7 @@ func (z *ZoneContext) valid() bool {
 
 func requiresHostReview(m wasmplugin.Manifest) bool {
 	p := m.Permissions
-	if len(p.Network) != 0 || p.Storage || p.DomainRead || p.Secrets {
+	if p.Any() || p.Secrets {
 		return true
 	}
 	for _, c := range m.Capabilities {
@@ -81,7 +83,7 @@ func requiresHostReview(m wasmplugin.Manifest) bool {
 
 func needsHostReview(p *wasmplugin.Package) bool {
 	perms := p.HostPermissions()
-	return p.HasCapability("plugin.task") || len(perms.Network) != 0 || perms.Storage || perms.DomainRead || perms.Secrets
+	return p.HasCapability("plugin.task") || perms.Any() || perms.Secrets
 }
 func hasGrant(tx *gorm.DB, id, hash, scope string) (bool, error) {
 	var n int64
@@ -255,6 +257,8 @@ type hostInvocation struct {
 	values                  map[string]HostValue
 	staged                  map[string]string
 	failed                  error
+	writeAttempted          bool
+	write                   func(context.Context, wasmplugin.Permissions, string, json.RawMessage) (json.RawMessage, error)
 	fetch                   func(context.Context, []string, json.RawMessage) (json.RawMessage, error)
 }
 
@@ -288,7 +292,7 @@ func newHostInvocation(tx *gorm.DB, cfg *config.Config, r *PackageRecord, p *was
 	if perms.Secrets {
 		return nil, ErrDenied
 	}
-	return &hostInvocation{tx: tx, cfg: cfg, id: r.ID, hash: r.Digest, scope: scope, action: action, actor: actor, zone: z, perms: perms, staged: make(map[string]string), fetch: wasmhost.Get}, nil
+	return &hostInvocation{tx: tx, cfg: cfg, id: r.ID, hash: r.Digest, scope: scope, action: action, actor: actor, zone: z, perms: perms, staged: make(map[string]string), write: wasmhost.Write, fetch: wasmhost.Get}, nil
 }
 
 const MaxStorageEntries = 32
@@ -441,6 +445,16 @@ func (h *hostInvocation) call(ctx context.Context, scope, action, method string,
 	}
 	var key, value string
 	switch method {
+	case "http.post", "http.put", "http.patch", "http.delete":
+		verb := strings.ToUpper(strings.TrimPrefix(method, "http."))
+		if h.action != "run" || h.writeAttempted || h.write == nil {
+			return nil, ErrDenied
+		}
+		if _, _, ok := h.perms.ValidateHTTPWrite(verb, params); !ok {
+			return nil, ErrDenied
+		}
+		h.writeAttempted = true
+		return h.write(ctx, h.perms, verb, params)
 	case "http.get":
 		if len(h.perms.Network) == 0 {
 			return nil, ErrDenied
@@ -503,6 +517,9 @@ func execute(ctx context.Context, tx *gorm.DB, cfg *config.Config, r *PackageRec
 		if h.failed != nil && err == nil {
 			err = h.failed
 		}
+	}
+	if err != nil && h != nil && h.writeAttempted {
+		return nil, nil, ErrExternalUnknown
 	}
 	if errors.Is(err, wasmplugin.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
 		return nil, nil, ErrBusy

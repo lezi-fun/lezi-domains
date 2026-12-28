@@ -1,4 +1,4 @@
-# WASM 宿主接口 2.1：让独立插件调用平台服务
+# WASM 宿主接口 2.1 / 2.2：让独立插件调用平台服务
 
 例如，一个「工作区检查」插件可以读取**本次选中的域名**是否活跃，并记住当前用户上一次检查的标记。它不需要数据库密码、用户 ID 或供应商 API Key。可直接使用[独立编译的 TinyGo 源码](../plugins/wasmplugin/examples/workspace-check/main.go)、[清单](../plugins/wasmplugin/examples/workspace-check/manifest.json)和[预构建包](../plugins/wasmplugin/examples/workspace-check/dist/workspace-check.ldplugin)。
 
@@ -39,6 +39,32 @@ go run ./plugins/wasmplugin/cmd/ldplugin demo-task "$pkg" admin "$tmpdir/config.
 - `dns.nameservers`：`resolve_nameservers` 的输入是 `{"domain":"demo.example.net"}`；结果仍严格是 2–8 个合法且不重复的主机名。预览和确认均不允许调用 `storage.set`。委派仍由站点在用户确认后复核所有权、有效状态和当前 NS 结果；该动作不赋予插件 DNS 写权限。
 - `plugin.task`：`run` 的输入是 `{}`，或调用方绑定并授权的 `{"domain":"demo.example.net"}`。结果严格为 `{"message":"已完成"}`，不超过 512 个 Unicode 字符，不可含 HTML 标记、换行、控制字符或其他字段；作为纯文本展示。包可同时声明这两种能力，但一次仅执行一个动作。
 
+## 2.2：限定外部写入
+
+仅 `host_api: "2.2.0"`（或 `"^2.2.0"`）且含 `plugin.task` 才接受 `http_write`。作为清单片段：
+
+```json
+{
+  "host_api": "2.2.0",
+  "capabilities": ["plugin.task"],
+  "permissions": {
+    "http_write": [
+      {"url":"https://notify.example.net/v1/events","methods":["POST"]},
+      {"url":"https://notify.example.net/v1/status","methods":["PUT","PATCH","DELETE"]}
+    ]
+  }
+}
+```
+
+每条规则绑定一个**完整固定 URL 和大写方法集合**，最多 8 个不重复 URL。只允许标准 HTTPS 端口（不写端口）、规范路径（必须有 `/`）；不支持查询、通配、片段、百分号编码、动态路径或自定义请求头。不从旧 `network` GET 名单继承写权限，反之亦然。选择专用的受信 API，不要批准通用代理。站点和个人权限仍分别审核；每位成员还需单独同意。
+
+| guest 方法 | 参数 | 用途 |
+| --- | --- | --- |
+| `http.post` / `http.put` / `http.patch` | `{"url":"https://notify.example.net/v1/events","body":{"status":"ready"}}` | 匹配对应方法和地址；传入 JSON 对象，编码后最多 2 KiB。 |
+| `http.delete` | `{"url":"https://notify.example.net/v1/status"}` | 仅精确 DELETE 规则；不能携带请求体。 |
+
+写操作复用 GET 的 TLS、解析/地址固定、并发和响应限制，不带平台凭据，也不接受响应头或重定向。**每次显式手动任务最多一次外部写入**。试运行、计算 NS、安装、授权或启用时均不发送写请求。手动运行 HTTP 接口除摘要外须传 `confirm_external_write: true`；界面上对应「确认运行外部写入任务」。外部服务可在响应丢失、超时、guest 陷阱或本地事务失败前已经处理写入。本站不自动重试、不承诺撤回或跨系统恰好一次；出现结果未确认，先向提供方核对再决定是否重试。
+
 ## 唯一可导入的函数
 
 ```text
@@ -57,7 +83,7 @@ module: lezi_host_v2   name: call
 
 存储键为 1–64 个 ASCII 字母、数字、点、短横线或下划线，首字符必须是字母或数字。单值不超过 2 KiB 的 UTF-8 文本。存储由宿主根据已安装版本和调用者隔离，不接受 guest 指定的命名空间。不要写入密码或私钥。
 
-HTTP 仅限明确批准的公开 HTTPS 目的地。URL 不含用户名、密码、显式端口或片段；不允许传入请求头、Cookie、任意方法或请求体。即使目标位于名单中，宿主仍须验证 DNS 结果和实际连接地址，不连接私网、元数据服务或返回的跳转地址。不要把敏感信息放入 URL、查询字符串、配置或数据字段。**允许网络就意味着目的域名可能看到插件发送的数据**，包括它有权读取的输入；GET 也不能保证第三方服务器没有副作用。调用失败不会撤回已经发出的外部请求。
+HTTP 仅限明确批准的公开 HTTPS 目的地。URL 不含用户名、密码、显式端口或片段；不允许传入认证信息、自定义请求头或 Cookie；GET 没有请求体。即使目标位于名单中，宿主仍须验证 DNS 结果和实际连接地址，不连接私网、元数据服务或返回的跳转地址。不要把敏感信息放入 URL、查询字符串、配置或数据字段。**允许网络就意味着目的域名可能看到插件发送的数据**，包括它有权读取的输入；GET 也不能保证第三方服务器没有副作用。调用失败不会撤回已经发出的外部请求。
 
 ## 资源限制和宿主职责
 

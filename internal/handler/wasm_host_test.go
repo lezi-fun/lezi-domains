@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -90,6 +91,12 @@ func TestHostedWasmApprovalConsentAndOwnedStorage(t *testing.T) {
 			t.Fatal(e)
 		}
 		if _, e = f.Write(archive); e != nil {
+			t.Fatal(e)
+		}
+		if e = m.WriteField("import_action", "confirm-review"); e != nil {
+			t.Fatal(e)
+		}
+		if e = m.WriteField("review_digest", fmt.Sprintf("%x", sha256.Sum256(archive))); e != nil {
 			t.Fatal(e)
 		}
 		if e = m.Close(); e != nil {
@@ -302,6 +309,12 @@ func TestHostedWasmConfirmedDNSAndRollback(t *testing.T) {
 			t.Fatal(e)
 		}
 		if _, e = f.Write(raw); e != nil {
+			t.Fatal(e)
+		}
+		if e = m.WriteField("import_action", "confirm-review"); e != nil {
+			t.Fatal(e)
+		}
+		if e = m.WriteField("review_digest", fmt.Sprintf("%x", sha256.Sum256(raw))); e != nil {
 			t.Fatal(e)
 		}
 		if e = m.Close(); e != nil {

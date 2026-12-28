@@ -28,6 +28,52 @@ async function main(){
   const go=p=>page.goto(new URL(p,origin).href,{waitUntil:'domcontentloaded'})
   const dlg=page.locator('dialog.plugin-modal[open]'),btn=(p,n)=>p.getByRole('button',{name:n,exact:true}),card=n=>page.getByRole('article',{name:n,exact:true})
   await go('/admin/plugins')
+  const reviewUpload=async()=>{await btn(page,'上传插件').click();await dlg.locator('input[name=file]').setInputFiles(join(dir,'review.ldplugin'));await btn(dlg,'安装插件').click();await dlg.getByRole('heading',{name:'核对插件权限'}).waitFor()}
+  const installedReview=async()=>(await (await page.request.get(registry,{headers:header})).json()).plugins.find(p=>p.manifest.id==='review-browser')
+  const fileDigest=require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync(join(dir,'review.ldplugin'))).digest('hex')
+  for (const width of [320,1440]){
+   await page.setViewportSize({width,height:850});await reviewUpload()
+   await dlg.getByText('https://notify.example.net/v1/check',{exact:true}).waitFor()
+   await dlg.getByText('https://notify.example.net/v1/entry',{exact:true}).waitFor()
+   for (const method of ['POST','PATCH','DELETE'])await dlg.getByText(method,{exact:true}).waitFor()
+   await dlg.getByText(fileDigest,{exact:true}).waitFor()
+   await dlg.getByText('label',{exact:true}).waitFor()
+   assert(await btn(dlg,'确认安装').isDisabled());assert(!await installedReview())
+   assert(await dlg.evaluate(el=>el.scrollWidth<=el.clientWidth+2))
+   assert(await dlg.getByRole('checkbox').isEnabled())
+   const boxes=await dlg.locator('label.host-check').evaluate(el=>[el.firstElementChild,el.lastElementChild].map(n=>n.getBoundingClientRect()).map(r=>({x:r.x,y:r.y,w:r.width})))
+   assert(boxes[0].w>=16&&boxes[0].w<30&&boxes[1].x>boxes[0].x&&Math.abs(boxes[0].y-boxes[1].y)<6,'consent checkbox and accessible label stay on one row')
+   if(width===1440&&process.env.FEOK_UPLOAD_SCREEN_FILE){
+    await page.setViewportSize({width,height:1100});await dlg.evaluate(e=>e.scrollTop=0)
+    await page.screenshot({path:process.env.FEOK_UPLOAD_SCREEN_FILE,animations:'disabled'})
+   }
+   if(width===320){await dlg.getByRole('checkbox').check();await page.keyboard.press('Escape')}
+   else await btn(dlg,'取消安装').click()
+   await dlg.waitFor({state:'hidden'});assert(!await installedReview())
+  }
+  await page.setViewportSize({width:390,height:844})
+  await btn(page,'上传插件').click();await dlg.locator('input[name=file]').setInputFiles(join(dir,'risk-plugin.wasm'))
+  await btn(dlg,'开发者清单').click()
+  for(const [k,f] of [['manifest','manifest.json'],['admin_schema','config.schema.json'],['user_schema','user-config.schema.json']])await dlg.locator('[name='+k+']').setInputFiles(join(dir,'risk-'+f))
+  await btn(dlg,'安装插件').click();await dlg.getByRole('heading',{name:'核对插件权限'}).waitFor()
+  await dlg.getByText(fileDigest,{exact:true}).waitFor();assert(!await installedReview())
+  await dlg.getByRole('checkbox').check();await btn(dlg,'确认安装').click();await card('Notify review').waitFor()
+  const reviewed=await installedReview();assert.equal(reviewed.digest,fileDigest);assert.equal(reviewed.enabled,false);assert.equal(reviewed.user_enabled,false);assert(!reviewed.host_admin_granted && !reviewed.host_user_granted)
+  const riskCard=card('Notify review'), riskPath=registry+'/review-browser'
+  await btn(riskCard,'配置插件').click();await btn(dlg,'保存配置').click();await dlg.waitFor({state:'hidden'})
+  await riskCard.getByRole('switch').click();await btn(page.getByRole('alertdialog'),'确认').click()
+  await page.waitForFunction(()=>document.querySelector('article[aria-label="Notify review"] [role="switch"]')?.getAttribute('aria-checked')==='true')
+  assert(await btn(riskCard,'运行任务').isDisabled())
+  await riskCard.getByRole('button',{name:/审核站点权限/}).click();await dlg.getByText('https://notify.example.net/v1/check',{exact:true}).waitFor()
+  await dlg.getByRole('checkbox').check();await btn(dlg,'批准所列全部权限').click();await dlg.waitFor({state:'hidden'})
+  assert.equal((await page.request.post(riskPath+'/run',{headers:header,data:{digest:fileDigest}})).status(),403)
+  await btn(riskCard,'运行任务').click()
+  const once=page.waitForRequest(req=>req.url()===riskPath+'/run'&&req.method()==='POST')
+  await btn(dlg,'确认运行外部写入任务').click();assert.equal((await once).postDataJSON().confirm_external_write,true)
+  await dlg.getByText('First check completed. A private marker was saved.',{exact:true}).waitFor();await btn(dlg,'关闭').last().click()
+  // The demo guest stores one private marker and does not itself contact a provider.
+  console.log('Import risk review verified on 320 and 1440: exact URLs, methods, fields, digest, no writes on cancellation; raw WASM confirmed independently at 390 and installed paused.')
+
   await btn(page,'上传插件').click()
   const pick=dlg.locator('input[name=file]')
   await pick.setInputFiles({name:'too-big.wasm',mimeType:'application/wasm',buffer:Buffer.alloc(16*1024*1024+1)})

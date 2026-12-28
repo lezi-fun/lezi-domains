@@ -116,6 +116,7 @@ export default function PluginCenter({ personal = false }) {
     setError('')
     try {
       const result = await action()
+      if (result?.reviewPending) { setError(''); return }
       const id = result.data?.id
       setEditor(null)
       if (wasmInstall) {
