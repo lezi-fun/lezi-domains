@@ -20,23 +20,25 @@ const (
 )
 
 type Manifest struct {
-	SchemaVersion int         `json:"schema_version"`
-	ID            string      `json:"id"`
-	Name          string      `json:"name"`
-	Version       string      `json:"version"`
-	Runtime       string      `json:"runtime"`
-	HostAPI       string      `json:"host_api"`
-	Entrypoint    string      `json:"entrypoint"`
-	Capabilities  []string    `json:"capabilities"`
-	Icon          string      `json:"icon,omitempty"`
-	Description   string      `json:"description,omitempty"`
-	Permissions   Permissions `json:"permissions"`
+	SchemaVersion int             `json:"schema_version"`
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Version       string          `json:"version"`
+	Runtime       string          `json:"runtime"`
+	HostAPI       string          `json:"host_api"`
+	Entrypoint    string          `json:"entrypoint"`
+	Capabilities  []string        `json:"capabilities"`
+	Icon          string          `json:"icon,omitempty"`
+	Description   string          `json:"description,omitempty"`
+	Permissions   Permissions     `json:"permissions"`
+	DomainInput   json.RawMessage `json:"domain_input,omitempty"`
 }
 type Package struct {
 	Manifest                Manifest
 	AdminSchema, UserSchema json.RawMessage
 	wasm                    []byte
 	admin, user             *configSchema
+	domainInput             *configSchema
 	// Runtime grants never use the public (display-only, mutable) Manifest.
 	permissions  Permissions
 	capabilities []string
@@ -53,7 +55,7 @@ var allowedIcon = map[string]bool{"globe": true, "network": true, "server": true
 func parseManifest(b []byte) (m Manifest, user bool, err error) {
 	v, ok := readJSON(b, MaxManifestSize)
 	d, _ := v.(map[string]any)
-	if !ok || !only(d, "schema_version", "id", "name", "description", "version", "runtime", "entrypoint", "host_api", "capabilities", "permissions", "config", "icon") {
+	if !ok || !only(d, "schema_version", "id", "name", "description", "version", "runtime", "entrypoint", "host_api", "capabilities", "permissions", "config", "icon", "domain_input") {
 		return m, false, ErrPackage
 	}
 	if e := json.Unmarshal(b, &m); e != nil || m.SchemaVersion != 2 || !slugRE.MatchString(m.ID) || !safeText(m.Name, 80) || !versionRE.MatchString(m.Version) || m.Runtime != "wasm" || m.Entrypoint != "plugin.wasm" || !validCapabilities(m.HostAPI, m.Capabilities) || !optionalText(d, "description", 320) {
@@ -67,6 +69,16 @@ func parseManifest(b []byte) (m Manifest, user bool, err error) {
 		m.Permissions, valid = parsePermissions(val, m.HostAPI)
 		if !valid || (len(m.Permissions.HTTPWrite) != 0 && !slices.Contains(m.Capabilities, "plugin.task")) {
 			return m, false, ErrPackage
+		}
+	}
+	if _, present := d["domain_input"]; present {
+		// Checkout is an unowned candidate, so no host calls may inspect it.
+		if m.Permissions.Any() || !slices.Contains(m.Capabilities, "dns.nameservers") || len(m.Capabilities) != 1 ||
+			m.DomainInput == nil {
+			return m, false, ErrPackage
+		}
+		if _, err := parseSchema(m.DomainInput); err != nil {
+			return m, false, err
 		}
 	}
 	cfg, _ := d["config"].(map[string]any)
@@ -197,5 +209,12 @@ func ParsePackage(raw []byte) (*Package, error) {
 	if !ok || validateWASMPolicy(ctx, module, m.Permissions.Any()) != nil {
 		return nil, ErrModule
 	}
-	return &Package{Manifest: m, AdminSchema: files["config.schema.json"], UserSchema: u, admin: a, user: us, wasm: module, permissions: m.Permissions.clone(), capabilities: append([]string(nil), m.Capabilities...)}, nil
+	var domainInput *configSchema
+	if len(m.DomainInput) > 0 {
+		domainInput, e = parseSchema(m.DomainInput)
+		if e != nil || !hasUser {
+			return nil, ErrSchema
+		}
+	}
+	return &Package{domainInput: domainInput, Manifest: m, AdminSchema: files["config.schema.json"], UserSchema: u, admin: a, user: us, wasm: module, permissions: m.Permissions.clone(), capabilities: append([]string(nil), m.Capabilities...)}, nil
 }

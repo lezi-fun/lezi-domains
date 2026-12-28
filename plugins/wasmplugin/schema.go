@@ -2,6 +2,7 @@ package wasmplugin
 
 import (
 	"encoding/json"
+	"net/netip"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -12,7 +13,7 @@ const MaxConfigSize = 32 << 10
 var fieldKey = regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9_-]{0,47}$")
 
 type scalar struct {
-	typ          string
+	typ, format  string
 	lower, upper int64
 	enum         []any
 }
@@ -56,7 +57,14 @@ func scalarRules(m map[string]any) (scalar, bool) {
 	}
 	switch t {
 	case "string":
-		keys = append(keys, "minLength", "maxLength")
+		keys = append(keys, "minLength", "maxLength", "format")
+		if x, exists := m["format"]; exists {
+			f, _ := x.(string)
+			if f != "ipv4" && f != "ipv6" && f != "hostname" {
+				return s, false
+			}
+			s.format = f
+		}
 		a, ok := bound(m, "minLength", 0, 0, 1024)
 		b, ok2 := bound(m, "maxLength", 1024, 0, 1024)
 		if !ok || !ok2 || a > b {
@@ -102,7 +110,18 @@ func (s scalar) unrestricted(v any) bool {
 			return false
 		}
 		n := int64(utf8.RuneCountInString(x))
-		return n >= s.lower && n <= s.upper
+		if n < s.lower || n > s.upper {
+			return false
+		}
+		switch s.format {
+		case "ipv4", "ipv6":
+			ip, err := netip.ParseAddr(x)
+			return err == nil && ip.Zone() == "" && ((s.format == "ipv4" && ip.Is4()) || (s.format == "ipv6" && ip.Is6() && !ip.Is4In6()))
+		case "hostname":
+			_, ok := hostname(x)
+			return ok
+		}
+		return true
 	case "integer":
 		n, ok := integer(v)
 		return ok && n >= s.lower && n <= s.upper
@@ -248,4 +267,44 @@ func (p *Package) ValidateConfig(scope string, raw []byte) error {
 		}
 	}
 	return ErrConfig
+}
+
+// DomainInput normalizes typed address/host fields after exact schema
+// validation. It cannot be used to widen any permission, scope or authority.
+func (p *Package) NormalizeDomainInput(raw []byte) (any, error) {
+	if p == nil || p.domainInput == nil || !p.domainInput.valid(raw) {
+		return nil, ErrConfig
+	}
+	v, _ := readJSON(raw, MaxConfigSize)
+	m := v.(map[string]any)
+	canonical := func(s scalar, value any) any {
+		if s.enum != nil {
+			return value
+		}
+		x, ok := value.(string)
+		if !ok {
+			return value
+		}
+		switch s.format {
+		case "ipv4", "ipv6":
+			ip, _ := netip.ParseAddr(x)
+			return ip.String()
+		case "hostname":
+			host, _ := hostname(x)
+			return host
+		}
+		return value
+	}
+	for k, x := range m {
+		f := p.domainInput.fields[k]
+		if f.item != nil {
+			a := x.([]any)
+			for i, v := range a {
+				a[i] = canonical(*f.item, v)
+			}
+		} else {
+			m[k] = canonical(f.scalar, x)
+		}
+	}
+	return m, nil
 }

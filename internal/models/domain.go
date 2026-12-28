@@ -90,9 +90,10 @@ type DomainSearchRequest struct {
 
 // DomainRegisterRequest 域名注册请求
 type DomainRegisterRequest struct {
-	Subdomain    string  `json:"subdomain" binding:"required,min=3,max=63"`
-	RootDomainID uint    `json:"root_domain_id" binding:"required"`
-	CouponCode   *string `json:"coupon_code,omitempty"`
+	Subdomain    string              `json:"subdomain" binding:"required,min=3,max=63"`
+	RootDomainID uint                `json:"root_domain_id" binding:"required"`
+	CouponCode   *string             `json:"coupon_code,omitempty"`
+	InitialNS    *InitialNSSelection `json:"initial_ns,omitempty"`
 }
 
 // AdminCreateDomainRequest 管理员为指定用户创建域名请求

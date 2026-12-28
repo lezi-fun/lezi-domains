@@ -276,14 +276,15 @@ func (h wasmEndpoints) adminResolve(c *gin.Context, test bool) {
 		return
 	}
 	var domain string
-	if !wasmBody(c, map[string]any{"domain": &domain}) {
+	var fields json.RawMessage
+	if !wasmBody(c, map[string]any{"domain": &domain, "domain_input": &fields}) {
 		return
 	}
 	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
 	var ns []string
 	err := h.tx(c, func(tx *gorm.DB) error {
 		var err error
-		ns, err = wasmstore.ResolveBound(tx.Statement.Context, tx, h.cfg, c.Param("id"), "admin", actor, domain, test, nil)
+		ns, err = wasmstore.ResolveBound(tx.Statement.Context, tx, h.cfg, c.Param("id"), "admin", actor, domain, test, nil, fields)
 		return err
 	})
 	if err != nil {
@@ -304,6 +305,10 @@ func (h wasmEndpoints) userResolve(c *gin.Context, uid uint) {
 	}
 	var d models.Domain
 	var ns []string
+	var fields json.RawMessage
+	if c.Request.Method == "POST" && !wasmBody(c, map[string]any{"domain_input": &fields}) {
+		return
+	}
 	err = h.tx(c, func(tx *gorm.DB) error {
 		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "full_domain").Where("user_id = ? AND id = ? AND status = ?", uid, n, "active").Take(&d).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -312,7 +317,7 @@ func (h wasmEndpoints) userResolve(c *gin.Context, uid uint) {
 		if err != nil {
 			return err
 		}
-		ns, err = wasmstore.ResolveBound(tx.Statement.Context, tx, h.cfg, c.Param("id"), "user", uid, d.FullDomain, false, &wasmstore.ZoneContext{Domain: d.FullDomain, Kind: "registered", Status: "active"})
+		ns, err = wasmstore.ResolveBound(tx.Statement.Context, tx, h.cfg, c.Param("id"), "user", uid, d.FullDomain, false, &wasmstore.ZoneContext{Domain: d.FullDomain, Kind: "registered", Status: "active"}, fields)
 		return err
 	})
 	if err != nil {
@@ -485,6 +490,7 @@ func RegisterUserWasmRoutes(user *gin.RouterGroup, db *gorm.DB, cfg *config.Conf
 		wasmResult(c, h.tx(c, func(tx *gorm.DB) error { return wasmstore.RemovePersonal(tx, c.Param("id"), uid) }))
 	}, false))
 	g.GET("/:id/domains/:domain/nameservers", withUser(h.userResolve, true))
+	g.POST("/:id/domains/:domain/nameservers", withUser(h.userResolve, true))
 	g.PUT("/:id/host-consent", withUser(h.consent, true))
 	g.POST("/:id/run", withUser(func(c *gin.Context, uid uint) { h.run(c, "user", uid) }, true))
 }

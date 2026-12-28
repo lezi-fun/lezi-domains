@@ -530,12 +530,12 @@ func InvokeWithHost(ctx context.Context, p *Package, scope, action string, confi
 	if e := p.ValidateConfig(scope, config); e != nil {
 		return nil, e
 	}
-	v, ok := readJSON(input, 1024)
+	v, ok := readJSON(input, MaxConfigSize+1024)
 	m, _ := v.(map[string]any)
-	if !ok || !only(m, "domain") {
+	if !ok || !only(m, "domain", "domain_input") {
 		return nil, ErrRequest
 	}
-	clean := map[string]string{}
+	clean := map[string]any{}
 	if value, present := m["domain"]; present || dns {
 		d, ok := value.(string)
 		domain, valid := hostname(d)
@@ -544,13 +544,27 @@ func InvokeWithHost(ctx context.Context, p *Package, scope, action string, confi
 		}
 		clean["domain"] = domain
 	}
+	if values, present := m["domain_input"]; present || (dns && p.domainInput != nil) {
+		if !dns || p.domainInput == nil || !present {
+			return nil, ErrRequest
+		}
+		raw, err := json.Marshal(values)
+		if err != nil {
+			return nil, ErrConfig
+		}
+		normalized, err := p.NormalizeDomainInput(raw)
+		if err != nil {
+			return nil, err
+		}
+		clean["domain_input"] = normalized
+	}
 	cv, _ := readJSON(config, MaxConfigSize) // Emit a canonical compact envelope.
 	req, e := json.Marshal(struct {
-		Action string            `json:"action"`
-		Config any               `json:"config"`
-		Input  map[string]string `json:"input"`
+		Action string         `json:"action"`
+		Config any            `json:"config"`
+		Input  map[string]any `json:"input"`
 	}{action, cv, clean})
-	if e != nil || len(req) > MaxConfigSize+1024 {
+	if e != nil || len(req) > 2*MaxConfigSize+1024 {
 		return nil, ErrConfig
 	}
 	if !takeSlot() {
@@ -571,7 +585,8 @@ func InvokeWithHost(ctx context.Context, p *Package, scope, action string, confi
 	}
 	var calls *hostBridge
 	if p.permissions.Any() {
-		calls = &hostBridge{call: host, perms: p.permissions, scope: scope, action: action, domain: clean["domain"]}
+		domain, _ := clean["domain"].(string)
+		calls = &hostBridge{call: host, perms: p.permissions, scope: scope, action: action, domain: domain}
 		_, e = r.NewHostModuleBuilder(hostModule).NewFunctionBuilder().WithFunc(calls.dispatch).Export(hostImport).Instantiate(ctx)
 		if e != nil {
 			return nil, ErrExecution

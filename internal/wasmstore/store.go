@@ -515,7 +515,7 @@ func ValidHost(s string) bool {
 func Resolve(ctx context.Context, tx *gorm.DB, cfg *config.Config, id, scope string, user uint, domain string, test bool) ([]string, error) {
 	return ResolveBound(ctx, tx, cfg, id, scope, user, domain, test, nil)
 }
-func ResolveBound(ctx context.Context, tx *gorm.DB, cfg *config.Config, id, scope string, actor uint, domain string, test bool, zone *ZoneContext) ([]string, error) {
+func ResolveBound(ctx context.Context, tx *gorm.DB, cfg *config.Config, id, scope string, actor uint, domain string, test bool, zone *ZoneContext, values ...json.RawMessage) ([]string, error) {
 	if !ValidHost(domain) || (scope != "admin" && (scope != "user" || actor == 0 || test)) || (zone != nil && (!zone.valid() || zone.Domain != domain)) {
 		return nil, ErrInvalid
 	}
@@ -540,7 +540,17 @@ func ResolveBound(ctx context.Context, tx *gorm.DB, cfg *config.Config, id, scop
 	if err != nil {
 		return nil, err
 	}
-	input, _ := json.Marshal(map[string]string{"domain": domain})
+	fields := map[string]any{"domain": domain}
+	if len(values) > 1 {
+		return nil, ErrInvalid
+	}
+	if len(values) == 1 && len(values[0]) > 0 {
+		fields["domain_input"] = values[0]
+	}
+	input, err := json.Marshal(fields)
+	if err != nil {
+		return nil, ErrInvalid
+	}
 	output, _, err := execute(ctx, tx, cfg, r, p, scope, "resolve_nameservers", actor, zone, data, input)
 	if err != nil {
 		return nil, err

@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"time"
 )
 
@@ -11,9 +12,10 @@ type Order struct {
 	UserID      uint   `gorm:"not null;index" json:"user_id"`
 
 	// Domain information
-	Subdomain    string `gorm:"size:63;not null" json:"subdomain"`
-	RootDomainID uint   `gorm:"not null;index" json:"root_domain_id"`
-	FullDomain   string `gorm:"size:255;not null" json:"full_domain"`
+	Subdomain          string `gorm:"size:63;not null" json:"subdomain"`
+	RootDomainID       uint   `gorm:"not null;index" json:"root_domain_id"`
+	FullDomain         string `gorm:"size:255;not null" json:"full_domain"`
+	InitialNameservers string `gorm:"type:text;not null;default:''" json:"-"`
 
 	// Pricing details
 	Years          int     `gorm:"not null" json:"years"`
@@ -51,13 +53,23 @@ func (Order) TableName() string {
 	return "orders"
 }
 
+// InitialNSSelection is transient. Only the normalized, explicitly confirmed NS
+// snapshot is retained on a paid order; plugin field values never enter order logs.
+type InitialNSSelection struct {
+	ID          string          `json:"id"`
+	Digest      string          `json:"digest"`
+	Input       json.RawMessage `json:"input,omitempty"`
+	Nameservers []string        `json:"nameservers"`
+}
+
 // OrderCreateRequest 创建订单请求
 type OrderCreateRequest struct {
-	Subdomain    string  `json:"subdomain" binding:"required,min=3,max=63"`
-	RootDomainID uint    `json:"root_domain_id" binding:"required"`
-	Years        int     `json:"years" binding:"omitempty,min=0,max=10"`
-	IsLifetime   bool    `json:"is_lifetime"`
-	CouponCode   *string `json:"coupon_code"`
+	Subdomain    string              `json:"subdomain" binding:"required,min=3,max=63"`
+	RootDomainID uint                `json:"root_domain_id" binding:"required"`
+	Years        int                 `json:"years" binding:"omitempty,min=0,max=10"`
+	IsLifetime   bool                `json:"is_lifetime"`
+	CouponCode   *string             `json:"coupon_code"`
+	InitialNS    *InitialNSSelection `json:"initial_ns,omitempty"`
 }
 
 // OrderCalculateRequest 计算价格请求

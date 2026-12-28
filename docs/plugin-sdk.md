@@ -72,3 +72,73 @@ go run ./plugins/wasmplugin/cmd/ldplugin verify "$build_dir/zone-policy.ldplugin
 在「插件中心 → 上传插件」选择本地 WebAssembly 文件。单文件模块仍须实现上文的 Lezi ABI；不支持 WASI 或任意可执行文件。简单模式中明确填写名称、唯一 ID、版本和用途；该方式声明空配置、无个人作用域及无宿主权限。不从二进制或文件名推断权限。对于需要配置、个人作用域或宿主导入的模块，选择「开发者清单」，提供原始 `manifest.json`（≤16 KiB）、`config.schema.json` 与清单声明的 `user-config.schema.json`（各 ≤32 KiB）。
 
 `POST /api/admin/wasm-plugins` 使用 multipart。包仅需一个 `file`；裸模块用 `file`、`manifest`、`admin_schema`，按需附 `user_schema`。各字段只能出现一次。后端按 SDK 的固定顺序、时间戳封装，调用与 .ldplugin 相同的校验和安装流程。返回的 digest 是**最终归档**的 SHA-256，不是 .wasm 文件的哈希；与仅含相同清单/结构及模块且字节完全相同的 SDK 包一致，添加 README 等文件会改变 digest。建议发布者分发可核对摘要的完整包。旧包不变；上传本身不执行、不开启、不授权。每进程最多同时接收一个大文件；注册表最多 128 个包且合计不超过 512 MiB。
+
+### Per-domain inputs (NS adapters and checkout)
+
+The site owns all UI, billing, identity and DNS delegation. A pure WASM
+`dns.nameservers` adapter with a personal configuration schema may declare an
+optional **inline** `domain_input` JSON Schema inside manifest.json (not a
+frontend bundle or user-profile settings). E.g.:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "pool": {"type":"string","title":"Hosting pool","enum":["blue","green"]},
+    "apex_ipv4": {"type":"string","title":"Apex IPv4","format":"ipv4"},
+    "apex_ipv6": {"type":"string","title":"Apex IPv6","format":"ipv6"},
+    "alias_target": {"type":"string","title":"Service hostname","format":"hostname"},
+    "verification_text": {"type":"string","title":"TXT value","minLength":1,"maxLength":255}
+  },
+  "required": ["pool","apex_ipv4"],
+  "additionalProperties": false
+}
+```
+
+Use this object as the value of `manifest.domain_input`. Schema fields must be
+bounded and non-secret, as with existing configuration. The supported scalar
+formats `ipv4`, `ipv6`, and `hostname` are validated on the host; address and
+hostname input values are canonicalized in the domain-specific envelope. Generic
+TTL/integer, boolean, string enum, strings and flat lists are supported. Titles
+and descriptions are plain text only. Required strings should explicitly set
+`minLength: 1` to disallow blank inputs. This declaration is supported by
+existing pure ABI 2.x envelopes (older servers reject the unknown manifest
+member); it does not enable additional capabilities.
+
+For this schema, the host invokes:
+
+```json
+{
+  "action": "resolve_nameservers",
+  "config": {},
+  "input": {
+    "domain":"buyer.site.test",
+    "domain_input":{"pool":"green","apex_ipv4":"192.0.2.9"}
+  }
+}
+```
+
+The module returns the ordinary normalized nameserver list, and **never writes
+DNS or provisions a provider zone** as a consequence of this call. The example
+record fields are provider-specific inputs, not instructions to create DNS
+records. Do not expose secrets in these fields. The current checkout path only
+invokes import-free, personally configured pure NS modules for candidates under
+supported locally managed parents. Legacy external registrars retain their
+authoritative registration workflows. Hosted network/storage/domain-read
+modules and task capabilities are deliberately excluded from pre-order
+computation; no unowned candidate becomes an authorized domain resource.
+Existing owned-domain NS selection and admin test run use the same declared
+fields and backend schema validation.
+
+The server re-computes candidate NS against the same buyer, plugin digest, input
+and domain during order creation. A changed result fails with a fresh preview
+required. A result equal to platform NS is rejected; explicitly choose site
+default NS instead (those are a managed service whose names can rotate).
+The confirmed custom NS list is persisted in the order, never the transient
+field values or plugin settings. After a successful payment, registration
+uses the persisted DNS snapshot without re-instantiating the guest; rotating
+or disabling a plugin only blocks **new** computation, not a buyer's already
+explicitly confirmed independent DNS choice. Pending orders cannot silently
+fall back to default NS. A root-provider policy change may require operator
+resolution before fulfillment; do not automatically re-charge. The existing
+DNS sync/reconciliation path remains responsible for actual local NS changes.

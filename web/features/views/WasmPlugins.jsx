@@ -116,7 +116,10 @@ function TestRun({p,path,close}) {
     const controller=new AbortController()
     request.current=controller
     try {
-      const {data}=await axios.post(path+'/'+encodeURIComponent(p.manifest.id)+'/test',{domain:domain.trim()},{signal:controller.signal})
+      const schema=p.manifest.domain_input
+      const fields=schema?configFromForm(schema,new FormData(e.currentTarget)):undefined
+      if(schema&&!fields){setError(t('请填写有效参数','Complete the required fields'));return}
+      const {data}=await axios.post(path+'/'+encodeURIComponent(p.manifest.id)+'/test',{domain:domain.trim(),...(schema?{domain_input:fields}:{})},{signal:controller.signal})
       if (!Array.isArray(data?.nameservers) || data.nameservers.length<2 || data.nameservers.length>8 ||
           data.nameservers.some(n=>typeof n!=='string') || typeof data.domain!=='string') throw Error('unexpected response')
       if (!controller.signal.aborted) setOutput(data)
@@ -129,6 +132,7 @@ function TestRun({p,path,close}) {
     {permission?.network.length>0&&<p className="plugin-warning">{t('会允许访问此次模块已获批准的 HTTPS 主机。','This allows access to this module’s approved HTTPS hosts.')}</p>}
     <label>{t('测试域名','Test domain')}<input required maxLength={253} spellCheck={false} autoCapitalize="none" autoComplete="off" placeholder="demo.example.org" disabled={busy}
       value={domain} onChange={e=>{setDomain(e.target.value);setOutput(null);setError('')}}/></label>
+    {p.manifest.domain_input&&<WasmPluginFields schema={p.manifest.domain_input} busy={busy} onEdit={()=>setOutput(null)}/>}
     {output && <div className="plugin-servers" role="status"><strong><Globe2 size={16}/>{output.domain}</strong>{output.nameservers.map(ns=><code key={ns}>{ns}</code>)}</div>}
     {error && <p role="alert">{error}</p>}
   </Panel>

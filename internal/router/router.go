@@ -217,6 +217,7 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 			orders := protected.Group("/orders")
 			{
 				orders.POST("/calculate", orderHandler.CalculatePrice)
+				orders.POST("/nameserver-preview", orderHandler.PreviewNameservers)
 				orders.POST("", orderHandler.CreateOrder)
 				orders.GET("", orderHandler.ListMyOrders)
 				orders.GET("/:id", orderHandler.GetOrder)
