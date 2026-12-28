@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Braces, FlaskConical, Globe2, LoaderCircle, LockKeyhole, Play, Settings2, ShieldCheck, Trash2, UserRound, X } from 'lucide-react'
+import { ResourcePending } from '@/components/resource-pending'
 import { useUi } from '@/components/providers'
 import { PluginIcon } from '@/components/plugin-icon'
 import { confirmDialog } from '../confirm'
@@ -176,7 +177,7 @@ function WasmWorkspace({personal,path,model}) {
     <header className="wasm-section-title"><span className="wasm-emblem"><Braces size={20}/></span><div><h2 id={title}>{t('沙箱扩展','Sandbox extensions')}</h2>
       <p>{t('独立安装的 WebAssembly 模块，与内置驱动分开管理。','Independently installed WebAssembly modules, separate from built-in drivers.')}</p></div></header>
     {failed ? <div className="plugin-notice" role="alert">{t('暂时无法读取沙箱模块。内置插件不受影响。','Sandbox modules are unavailable. Built-in plugins are unaffected.')} <button className="text-button" onClick={()=>load()}>{t('重试','Retry')}</button></div>
-      : !data ? <p role="status">{t('正在读取模块…','Loading modules…')}</p>
+      : !data ? <ResourcePending kind="modules" label={t('正在读取沙箱扩展','Loading sandbox extensions')}/>
       : !data.plugins.length ? <p className="wasm-empty">{personal?t('暂无开放的个人沙箱扩展。','No personal sandbox extensions available.'):t('还没有模块。用「上传插件」选择插件包或 WASM 文件，安装后默认暂停。','No modules yet. Choose a package or WASM module in Upload plugin. New modules start paused.')}</p>
       : <div className="plugin-grid">{data.plugins.map(p=>{
         const m=p.manifest

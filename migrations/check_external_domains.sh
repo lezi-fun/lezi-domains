@@ -37,6 +37,13 @@ if ps -c "INSERT INTO external_domains(user_id,name,state,marker) VALUES(1,'Not-
 ps -c "INSERT INTO root_domains(domain) VALUES('another.net')"
 if ps -c "INSERT INTO external_domains(user_id,name,state,marker) VALUES(2,'another.net','preparing','fixture')" 2>"$tmp/conflict"; then exit 1; fi
 grep -q 'DNS namespace already reserved' "$tmp/conflict"
+# Delegated siblings may coexist. Neither direction of parent/child overlap
+# may be reserved, even when independent accounts both verified a TXT.
+ps -c "INSERT INTO external_domains(user_id,name,state,marker) VALUES(1,'mail.member-fixture.net','ready','mail'),(2,'dev.member-fixture.net','ready','dev')"
+for conflict in member-fixture.net deep.mail.member-fixture.net; do
+  if ps -c "INSERT INTO external_domains(user_id,name,state,marker) VALUES(2,'$conflict','preparing','other')" 2>"$tmp/child"; then echo "nested zone accepted" >&2; exit 1; fi
+  grep -q 'DNS namespace already reserved' "$tmp/child"
+done
 if ps -c 'DELETE FROM users WHERE id=1' 2>"$tmp/restrict"; then exit 1; fi
 if ps --single-transaction -f "$base/000045_external_domains.down.sql" 2>"$tmp/rollback"; then exit 1; fi
 grep -q 'retire external zones before rollback' "$tmp/rollback"

@@ -52,7 +52,7 @@ if (origin.protocol !== 'http:' || !['127.0.0.1','localhost'].includes(origin.ho
       await page.waitForFunction(()=>[...document.querySelectorAll('label')].some(x=>x.textContent.includes('外部域名')&&x.querySelector('input')?.checked))
       assert.equal(adminWrites,1);await page.goto(origin.origin+'/dashboard')
       await page.getByRole('link',{name:'接入外部域名'}).click()
-      await page.getByPlaceholder('example.net').fill(claim.name);await btn('获取验证记录').click()
+      await page.getByRole('textbox',{name:'域名或子域名',exact:true}).fill(claim.name);await btn('获取验证记录').click()
       await page.getByText(claim.txt_name).waitFor();assert.equal(confirmCount,0)
       await btn('验证并扫描 DNS').click()
       await page.getByText(/检测到 DS/).waitFor();await page.getByText(/检测到通配符/).waitFor();assert.equal(await btn(/确认导入/).isDisabled(),true)
@@ -66,7 +66,7 @@ if (origin.protocol !== 'http:' || !['127.0.0.1','localhost'].includes(origin.ho
       assert.equal(writeCount,2);await btn('确认删除').click();await row().waitFor({state:'detached'});assert.equal(writeCount,3)
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),true)
       enabled=false;await page.goto(origin.origin+'/dashboard');await page.getByRole('link',{name:'管理外部域名'}).click()
-      await page.getByText(/新域名接入已关闭/).waitFor();await btn('管理解析').waitFor();assert.equal(await page.getByPlaceholder('example.net').count(),0)
+      await page.getByText(/新域名接入已关闭/).waitFor();await btn('管理解析').waitFor();assert.equal(await page.getByRole('textbox',{name:'域名或子域名',exact:true}).count(),0)
       assert.deepEqual(errors,[]);await ctx.close();console.log('external DNS admin/member/verified import/record CRUD/disabled gate, viewport '+width+': PASS')
     }
   } finally {await browser.close()}

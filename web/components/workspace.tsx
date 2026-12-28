@@ -3,9 +3,10 @@
 import { SharedText, useDomainPreview } from '@/components/shared-element'
 import Link from '@/components/route-link'
 import { useRouter } from 'next/navigation'
-import { Activity, ArrowUpRight, ChevronRight, Gauge, Globe2, Plus } from 'lucide-react'
+import { Activity, Gauge, Globe2, Plus } from 'lucide-react'
 import { useEffect, type ReactNode } from 'react'
 import { LifetimeLabel } from './lifetime-label'
+import { WorkspaceDirection } from './workspace-direction'
 import { WorkspaceLoading } from './workspace-loading'
 import { errorText, isLifetime, type Domain } from '@/lib/api'
 import { useJson } from '@/lib/client'
@@ -85,7 +86,7 @@ export function Dashboard() {
     {(loading || domains.length > 0) && <section className="panel stack recent-domains">
       <div className="section-heading">
         <h2>{t('最近的域名', 'Recent domains')}</h2>
-        <Link href="/domains">{t('查看全部', 'View all')} <ArrowUpRight size={14} aria-hidden /></Link>
+        <Link href="/domains" className="ws-forward"><span>{t('查看全部', 'View all')}</span><WorkspaceDirection/></Link>
       </div>
       {loading && !domains.length && <div className="pending-rows" role="status" aria-label={t('正在加载域名', 'Loading domains')} />}
       {domains.slice(0, 5).map(domain => <Link className="recent-domain" key={domain.id} href={'/domains?d=' + domain.id}>
@@ -94,7 +95,7 @@ export function Dashboard() {
           <SharedText name={`domain-${domain.id}`}>{domain.full_domain}</SharedText>
         </strong>
         {isLifetime(domain) && <LifetimeLabel />}<DomainState status={domain.status} />
-        <ChevronRight size={16} className="muted" aria-hidden />
+        <WorkspaceDirection/>
       </Link>)}
     </section>}
     {data && !domains.length && <EmptyDomains />}

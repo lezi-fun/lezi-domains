@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 	"opendomain/pkg/powerdns"
 )
@@ -56,22 +57,59 @@ func extHash(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 func extName(s string) (string, bool) {
-	s = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), "."))
+	// Keep the entire requested zone, never reduce a child to its registrable parent.
+	// Normalize once so TXT challenges, reservations and authoritative zones all
+	// refer to the same ASCII DNS name (including internationalized labels).
+	s, err := idna.Lookup.ToASCII(strings.TrimSpace(s))
+	if err != nil {
+		return "", false
+	}
+	s = strings.ToLower(strings.TrimSuffix(s, "."))
 	if len(s) > 220 || net.ParseIP(s) != nil || !nameserverHostnameRe.MatchString(s) {
 		return "", false
 	}
 	suffix, icann := publicsuffix.PublicSuffix(s)
 	apex, err := publicsuffix.EffectiveTLDPlusOne(s)
-	// Outside private suffixes accept the exact registrable domain only. Also
-	// reject special-use domains, unknown TLDs and bare public suffixes.
-	if err != nil || !icann || s == suffix || s != apex {
+	// A tenant URL under a private PSL suffix is not evidence of a delegatable
+	// zone. Keep the existing exclusion of private/unknown and special-use suffixes.
+	if err != nil || !icann || s == suffix || strings.HasSuffix(s, ".arpa") || strings.HasSuffix(s, ".onion") {
 		return "", false
 	}
-	switch s {
+	// Bound the ancestor-zone metadata checks at confirmation time.
+	if strings.Count(s, ".")-strings.Count(apex, ".") > 12 {
+		return "", false
+	}
+	switch apex {
 	case "example.com", "example.net", "example.org":
 		return "", false
 	}
 	return s, true
+}
+
+// The UI must not infer this from the number of labels (e.g. example.co.uk).
+func extDelegation(name string) string {
+	if apex, err := publicsuffix.EffectiveTLDPlusOne(name); err == nil && apex != name {
+		return "parent_dns"
+	}
+	return "registrar"
+}
+
+// Ancestors below the public suffix, nearest first. Do not consult unrelated zones.
+func extParents(name string) []string {
+	apex, err := publicsuffix.EffectiveTLDPlusOne(name)
+	if err != nil {
+		return nil
+	}
+	var parents []string
+	for name != apex {
+		_, rest, ok := strings.Cut(name, ".")
+		if !ok {
+			break
+		}
+		parents = append(parents, rest)
+		name = rest
+	}
+	return parents
 }
 func extOwner(s, zone string) (string, bool) {
 	s = strings.ToLower(strings.TrimSpace(s))
@@ -394,6 +432,11 @@ func extDiscover(parent context.Context, q extLookup, z string) (externalPreview
 		switch rel {
 		case "@":
 			ts = []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA, dnsmessage.TypeMX, dnsmessage.TypeTXT, extCAA, extDS}
+			if extDelegation(z) == "parent_dns" {
+				// Unlike a registered apex, a name becoming a child zone may
+				// currently be a CNAME. Report it; never flatten the target.
+				ts = append(ts, dnsmessage.TypeCNAME)
+			}
 		case wild:
 			ts = append(ts, dnsmessage.TypeTXT)
 		case "_dmarc":
@@ -439,6 +482,14 @@ func extDiscover(parent context.Context, q extLookup, z string) (externalPreview
 				wildcard[j.t] = true
 			}
 			bad["partial_query"] = true
+			continue
+		}
+		if j.rel == "@" && j.t == dnsmessage.TypeCNAME {
+			for _, r := range a.rs {
+				if extMatches(r, n, dnsmessage.TypeCNAME) {
+					bad["child_alias"] = true
+				}
+			}
 			continue
 		}
 		if j.t == extDS {
@@ -504,7 +555,9 @@ func extDiscover(parent context.Context, q extLookup, z string) (externalPreview
 		}
 		aliases[r.Name] = r.Type
 	}
-	p.Records = slices.DeleteFunc(p.Records, func(r ExternalRRset) bool { return conflict[r.Name] })
+	p.Records = slices.DeleteFunc(p.Records, func(r ExternalRRset) bool {
+		return conflict[r.Name] || (bad["child_alias"] && r.Name == "@")
+	})
 	if len(conflict) > 0 {
 		bad["conflict"] = true
 	}

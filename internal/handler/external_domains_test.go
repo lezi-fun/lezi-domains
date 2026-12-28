@@ -118,15 +118,21 @@ type extRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f extRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func TestExternalWireAndValidation(t *testing.T) {
-	for _, s := range []string{"com", "co.uk", "127.0.0.1", "localhost", "https://foo.com", "x.internal", "child.sample.net", "user.github.io", "abc.com/path", "user@abc.net", "example.net", "-bad.net"} {
+	for _, s := range []string{"com", "co.uk", "127.0.0.1", "localhost", "https://foo.com", "x.internal", "sample.github.io", "test.example.org", "x.home.arpa", "ns.in-addr.arpa", "lab.ip6.arpa", "a.onion", "bad..name.net", "_child.site.net", "*.zone.net", "user.github.io", strings.Repeat("a.", 13) + "label.net", "abc.com/path", "user@abc.net", "example.net", "-bad.net"} {
 		if _, ok := extName(s); ok {
 			t.Errorf("invalid zone allowed: %s", s)
 		}
 	}
-	for _, s := range []string{"research-demo.co.uk", " DOMAIN-FIXTURE.NET. "} {
+	for _, s := range []string{"research-demo.co.uk", " DOMAIN-FIXTURE.NET. ", "child.sample.net", "dev.team.research-demo.co.uk", "test.lezi.chat"} {
 		if _, ok := extName(s); !ok {
 			t.Errorf("valid rejected: %s", s)
 		}
+	}
+	if got, ok := extName("书店.BÜCHER.de."); !ok || got != "xn--1jqq80b.xn--bcher-kva.de" {
+		t.Fatalf("IDN canonical name: %q %v", got, ok)
+	}
+	if extDelegation("research-demo.co.uk") != "registrar" || extDelegation("lab.research-demo.co.uk") != "parent_dns" {
+		t.Fatal("incorrect delegation location for multi-label public suffix")
 	}
 	text := "quote \" or slash \\ and byte " + string([]byte{255})
 	if v, ok := extChars(extQuote(text) + ` "abc"`); !ok || len(v) != 2 || v[0] != text {
@@ -177,6 +183,11 @@ func TestExternalWireAndValidation(t *testing.T) {
 	}
 }
 func TestExternalOnboardingAndRRsetHTTP(t *testing.T) {
+	for _, zoneName := range []string{"domain-fixture.net", "team.domain-fixture.co.uk"} {
+		t.Run(zoneName, func(t *testing.T) { testExternalWorkflow(t, zoneName) })
+	}
+}
+func testExternalWorkflow(t *testing.T, zoneName string) {
 	db := newTestDB(t)
 	if e := db.AutoMigrate(&models.RootDomain{}, &models.Domain{}, &models.ExternalDomain{}, &models.ExternalDomainClaim{}, &models.SystemSetting{}); e != nil {
 		t.Fatal(e)
@@ -200,13 +211,16 @@ func TestExternalOnboardingAndRRsetHTTP(t *testing.T) {
 	h.lookup = func(ctx context.Context, n string, typ dnsmessage.Type) ([]dnsmessage.Resource, error) {
 		lock.Lock()
 		defer lock.Unlock()
-		if strings.HasPrefix(n, "_lezi-verify.") && typ == dnsmessage.TypeTXT && tok != "" {
+		if n != zoneName && !strings.HasSuffix(n, "."+zoneName) {
+			t.Errorf("lookup outside requested zone: %s", n)
+		}
+		if n == "_lezi-verify."+zoneName && typ == dnsmessage.TypeTXT && tok != "" {
 			return []dnsmessage.Resource{extTestAnswer(n, typ, &dnsmessage.TXTResource{TXT: []string{tok}})}, nil
 		}
-		if n == "domain-fixture.net" && typ == dnsmessage.TypeA {
+		if n == zoneName && typ == dnsmessage.TypeA {
 			return []dnsmessage.Resource{extTestAnswer(n, typ, &dnsmessage.AResource{A: [4]byte{192, 0, 2, 34}})}, nil
 		}
-		if n == "domain-fixture.net" && typ == extDS {
+		if n == zoneName && typ == extDS {
 			return []dnsmessage.Resource{extTestAnswer(n, typ, &dnsmessage.UnknownResource{Type: typ, Data: []byte{1}})}, nil
 		}
 		return nil, nil
@@ -219,7 +233,7 @@ func TestExternalOnboardingAndRRsetHTTP(t *testing.T) {
 		}
 		return body
 	}
-	start := gin.H{"name": "domain-fixture.net"}
+	start := gin.H{"name": zoneName}
 	call(u.ID, "POST", "/claims", start, 403)
 	s := models.SystemSetting{SettingKey: extSetting, SettingValue: "true"}
 	if e := db.Create(&s).Error; e != nil {
@@ -230,8 +244,16 @@ func TestExternalOnboardingAndRRsetHTTP(t *testing.T) {
 		t.Fatal(e)
 	}
 	call(u.ID, "POST", "/claims", gin.H{"name": root.Domain}, 409)
+	call(u.ID, "POST", "/claims", gin.H{"name": "dev." + root.Domain}, 409)
 	call(u.ID, "POST", "/claims", gin.H{"name": "co.uk"}, 400)
+	if parents := extParents(zoneName); len(parents) > 0 {
+		// An unverified parent claim must not reserve its subtree across accounts.
+		call(other.ID, "POST", "/claims", gin.H{"name": parents[0]}, 201)
+	}
 	q := call(u.ID, "POST", "/claims", start, 201)
+	if q["txt_name"] != "_lezi-verify."+zoneName || q["delegation_target"] != extDelegation(zoneName) {
+		t.Fatal("incorrect claim scope", q)
+	}
 	id := uint(q["id"].(float64))
 	path := fmt.Sprintf("/claims/%d", id)
 	call(other.ID, "POST", path+"/preview", nil, 404)
@@ -256,7 +278,7 @@ func TestExternalOnboardingAndRRsetHTTP(t *testing.T) {
 	if len(recs) != 1 {
 		t.Fatal(recs)
 	}
-	body := gin.H{"revision": prev["revision"], "selected": []string{recs[0].(map[string]any)["revision"].(string)}, "confirm_name": "domain-fixture.net"}
+	body := gin.H{"revision": prev["revision"], "selected": []string{recs[0].(map[string]any)["revision"].(string)}, "confirm_name": zoneName}
 	expiredProof := tok
 	tok = "mismatch"
 	call(u.ID, "POST", path+"/confirm", body, 409)
@@ -265,6 +287,16 @@ func TestExternalOnboardingAndRRsetHTTP(t *testing.T) {
 	}
 	tok = expiredProof
 	reset()
+	if parents := extParents(zoneName); len(parents) > 0 {
+		parent := parents[0] + "."
+		pd.zones[parent] = powerdns.Zone{Name: parent, Account: "fixture-independent-parent"}
+		call(u.ID, "POST", path+"/confirm", body, 409)
+		if pd.writes != 0 {
+			t.Fatal("parent overlap changed an authority")
+		}
+		delete(pd.zones, parent)
+		reset()
+	}
 	// Simulate accepted PATCH with missing data on read-back: preserve pending ownership,
 	// never report success, never create a second zone on retry.
 	pd.dropPatch = true
@@ -283,6 +315,12 @@ func TestExternalOnboardingAndRRsetHTTP(t *testing.T) {
 	if v["delegation_changed"] != false || pd.creates != 1 {
 		t.Fatal(v, pd.creates)
 	}
+	call(other.ID, "POST", "/claims", gin.H{"name": "deep." + zoneName}, 409)
+	if extDelegation(zoneName) == "parent_dns" {
+		_, parent, _ := strings.Cut(zoneName, ".")
+		call(other.ID, "POST", "/claims", gin.H{"name": parent}, 409)
+		call(other.ID, "POST", "/claims", gin.H{"name": "sibling." + parent}, 201)
+	}
 	var count int64
 	db.Model(&models.Domain{}).Count(&count)
 	if count != 0 {
@@ -292,6 +330,9 @@ func TestExternalOnboardingAndRRsetHTTP(t *testing.T) {
 	// Guidance must use the zone itself, not possibly changed deployment defaults.
 	cfg.DNS.DefaultNS1 = "changed-fixture.net"
 	projection := call(u.ID, "GET", setPath, nil, 200)
+	if projection["domain"].(map[string]any)["delegation_target"] != extDelegation(zoneName) {
+		t.Fatal("delegation guidance", projection)
+	}
 	if projection["nameservers"].([]any)[0] != "ns1.edge.net" {
 		t.Fatal("unverified guidance", projection)
 	}
@@ -326,7 +367,7 @@ func TestExternalOnboardingAndRRsetHTTP(t *testing.T) {
 		}
 	}
 	call(u.ID, "DELETE", setPath, set, 204)
-	zz := pd.zones["domain-fixture.net."]
+	zz := pd.zones[zoneName+"."]
 	zz.Account = "another-owner"
 	pd.zones[zz.Name] = zz
 	before := pd.writes
@@ -361,5 +402,38 @@ func TestExternalProviderCancellationIsPerRequest(t *testing.T) {
 	}
 	if _, err := base.pdns.GetZoneInfo("fixture.example.net"); err != nil || hits.Load() != 1 {
 		t.Fatalf("another request's provider handle was mutated: %v, hits=%d", err, hits.Load())
+	}
+}
+
+// A TXT from the parent, sibling or CNAME target does not prove the submitted child.
+func TestExternalChildProofAndAliasDiscovery(t *testing.T) {
+	const child = "test.lezi.chat"
+	const token = "lezi-domain=fixture"
+	q := func(ctx context.Context, name string, typ dnsmessage.Type) ([]dnsmessage.Resource, error) {
+		if name != "_lezi-verify."+child || typ != dnsmessage.TypeTXT {
+			t.Fatalf("unexpected proof: %s %v", name, typ)
+		}
+		var records []dnsmessage.Resource
+		for _, wrong := range []string{"_lezi-verify.lezi.chat", "_lezi-verify.other.lezi.chat", "target.test"} {
+			records = append(records, extTestAnswer(wrong, typ, &dnsmessage.TXTResource{TXT: []string{token}}))
+		}
+		return records, nil
+	}
+	if extProve(context.Background(), q, child, token) {
+		t.Fatal("unrelated proof accepted")
+	}
+	var calls atomic.Int32
+	p, e := extDiscover(context.Background(), func(ctx context.Context, name string, typ dnsmessage.Type) ([]dnsmessage.Resource, error) {
+		calls.Add(1)
+		if name != child && !strings.HasSuffix(name, "."+child) {
+			t.Errorf("out of scope: %s", name)
+		}
+		if name == child && typ == dnsmessage.TypeCNAME {
+			return []dnsmessage.Resource{extTestAnswer(name, typ, &dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("synthetic-target.net.")})}, nil
+		}
+		return nil, nil
+	}, child)
+	if e != nil || len(p.Records) != 0 || len(p.Warnings) != 1 || p.Warnings[0] != "child_alias" || calls.Load() != 28 {
+		t.Fatal(p, e, calls.Load())
 	}
 }

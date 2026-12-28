@@ -42,7 +42,7 @@ export function isLifetime(domain: Pick<Domain, 'expires_at' | 'is_lifetime'>) {
 export const sessionExpired = 'feok-session-expired'
 
 export class ApiError extends Error {
-  constructor(public status: number, public data: { error?: string; requires_payment?: boolean }) {
+  constructor(public status: number, public data: { error?: string; code?: string; requires_payment?: boolean }) {
     super(data.error || `HTTP ${status}`)
   }
 }

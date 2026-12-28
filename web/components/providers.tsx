@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { api, ApiError, sessionExpired, type Locale, type User } from '@/lib/api'
 import { useJson } from '@/lib/client'
 
@@ -88,9 +88,11 @@ export function Providers({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  // Resource reads keyed on locale must not restart on a theme/config change.
+  const t = useCallback((zh: string,en: string) => language === 'zh-CN' ? zh : en,[language])
   const value: Ui = {
     language,
-    t: (zh, en) => language === 'zh-CN' ? zh : en,
+    t,
     setLanguage(locale) {
       localStorage.setItem('locale', locale)
       document.documentElement.lang = locale

@@ -1,0 +1,25 @@
+.resource-pending {
+  display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center;
+  gap: .75rem 1rem; padding: clamp(1rem,3vw,1.55rem);
+  border: 1px solid var(--glass-edge,var(--line)); border-radius: var(--radius);
+  color: var(--ink); background: linear-gradient(120deg,color-mix(in srgb,var(--accent) 7%,transparent),transparent 65%),var(--glass-strong,var(--surface));
+}
+.resource-pending-copy strong {font-weight:600; font-size: .98rem}
+.resource-pending-copy p {color:var(--muted);font-size:.86rem;line-height:1.55;margin:.18rem 0 0}
+.resource-signal {
+  display: grid; place-items: center; position:relative; width:2.75rem; height:2.75rem;
+  border-radius: 50%; background:color-mix(in srgb,var(--accent) 10%,var(--surface)); color:var(--accent);
+}
+.resource-signal::after {content:"";position:absolute;inset:0;border:1.5px solid var(--line-strong);border-top-color:var(--accent);border-radius:inherit}
+.resource-ghosts {grid-column:1/-1;display:grid;gap:.55rem;margin-top:.35rem}
+.resource-ghosts i {display:block;width:100%;height:.65rem;border-radius:10px;background:color-mix(in srgb,var(--muted) 14%,transparent)}
+.resource-ghosts i:nth-child(2){width:85%}.resource-ghosts i:last-child{width:62%}
+.resource-pending--zones .resource-ghosts i:first-child{height:2.75rem;border-radius:.75rem;background:var(--bg);border:1px solid var(--line)}
+.resource-pending--zones{min-height:13.6rem}
+.resource-pending--scan,.resource-pending--context,.resource-pending--records{padding:1rem;border-radius:.9rem}
+.resource-pending--scan .resource-signal,.resource-pending--context .resource-signal,.resource-pending--records .resource-signal {width:2.25rem;height:2.25rem}
+@media (prefers-reduced-motion:no-preference) {
+  .resource-signal::after {animation:resource-orbit 1.45s linear infinite}
+  .resource-ghosts {animation:resource-breathe 1.8s ease-in-out infinite alternate}
+  @keyframes resource-orbit {to{transform:rotate(1turn)}} @keyframes resource-breathe {from{opacity:.6}to{opacity:1}}
+}

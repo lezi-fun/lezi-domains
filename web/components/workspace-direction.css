@@ -1,0 +1,17 @@
+.ws-back, .ws-forward {
+  display:inline-flex; width:fit-content; max-width:100%; min-height:44px; align-items:center; gap:.52rem;
+  padding: .2rem .45rem .2rem .15rem; border:0; border-radius:.65rem;
+  background:transparent; color:var(--muted); text-decoration:none; font-size:.85rem; font-weight:600; line-height:1.25;
+}
+.ws-back:hover,.ws-forward:hover,.ws-back:focus-visible,.ws-forward:focus-visible{color:var(--ink);text-decoration:none}
+.ws-direction {display:inline-grid;place-items:center;flex:none;width:1.55rem;height:1.55rem;border-radius:50%;
+  color:var(--muted);background:color-mix(in srgb,var(--accent) 7%,var(--surface));border:1px solid var(--line)}
+.ws-direction svg {display:block}
+.ws-direction--back {color:var(--accent);width:1.75rem;height:1.75rem}
+:where(.ws-back,.ws-forward,.recent-domain,.ext-row):is(:hover,:focus-visible) .ws-direction {color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+@media(hover:hover) and (prefers-reduced-motion:no-preference){
+  .ws-direction svg{transition:transform .18s ease}
+  :where(.ws-forward,.recent-domain,.ext-row):hover .ws-direction svg{transform:translateX(1px)}
+  .ws-forward:hover .ws-direction svg {translate:none}
+  .ws-back:hover .ws-direction--back svg{transform:translateX(-2px)}
+}

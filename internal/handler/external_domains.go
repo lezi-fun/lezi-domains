@@ -117,7 +117,7 @@ func (h *ExternalDomainHandler) nameservers() ([]string, error) {
 	return ns, nil
 }
 func extReserved(tx *gorm.DB, n string) error {
-	// Go check also works in SQLite tests. PostgreSQL migration 44 serializes
+	// Go check also works in SQLite tests. PostgreSQL migration 45 serializes
 	// concurrent INSERTs on both namespaces via two DB triggers.
 	var cnt int64
 	if e := tx.Model(&models.RootDomain{}).Where("lower(rtrim(domain,'.')) = ? OR ? LIKE '%.' || replace(replace(replace(lower(rtrim(domain,'.')), '!', '!!'),'%', '!%'),'_', '!_') ESCAPE '!' OR lower(rtrim(domain,'.')) LIKE ?", n, n, "%."+n).Count(&cnt).Error; e != nil {
@@ -126,10 +126,26 @@ func extReserved(tx *gorm.DB, n string) error {
 	if cnt != 0 {
 		return extFail(409, "该域名与站点管理的后缀重叠。")
 	}
+	// A verified child must never shadow another hosted parent (or vice
+	// versa). Sibling zones do not overlap. The existing PostgreSQL trigger
+	// repeats this check under its namespace lock at INSERT to cover races.
+	if e := tx.Model(&models.ExternalDomain{}).Where("name IN ? OR name LIKE ?", extParents(n), "%."+n).Count(&cnt).Error; e != nil {
+		return e
+	}
+	if cnt != 0 {
+		return extFail(409, "该域名与已托管的区域重叠，请检查父域或子域的托管设置。")
+	}
 	return nil
 }
+
+type extZoneView struct {
+	models.ExternalDomain
+	DelegationTarget string `json:"delegation_target"`
+}
+
+func extZoneDTO(z models.ExternalDomain) extZoneView { return extZoneView{z, extDelegation(z.Name)} }
 func extClaimDTO(x models.ExternalDomainClaim) gin.H {
-	return gin.H{"id": x.ID, "name": x.Name, "txt_name": "_lezi-verify." + x.Name, "txt_value": x.Token, "expires_at": x.ExpiresAt}
+	return gin.H{"id": x.ID, "name": x.Name, "delegation_target": extDelegation(x.Name), "txt_name": "_lezi-verify." + x.Name, "txt_value": x.Token, "expires_at": x.ExpiresAt}
 }
 func (h *ExternalDomainHandler) List(c *gin.Context) {
 	uid, ok := extActor(c)
@@ -143,13 +159,17 @@ func (h *ExternalDomainHandler) List(c *gin.Context) {
 		extRespond(c, errors.New("database"))
 		return
 	}
+	zoneRows := make([]extZoneView, 0, len(zones))
+	for _, z := range zones {
+		zoneRows = append(zoneRows, extZoneDTO(z))
+	}
 	rows := []gin.H{}
 	for _, q := range claims {
 		rows = append(rows, extClaimDTO(q))
 	}
 	ns, _ := h.nameservers()
 	c.Header("Cache-Control", "private, no-store")
-	c.JSON(200, gin.H{"enabled": h.allowed(db), "domains": zones, "claims": rows, "nameservers": ns})
+	c.JSON(200, gin.H{"enabled": h.allowed(db), "domains": zoneRows, "claims": rows, "nameservers": ns})
 }
 func (h *ExternalDomainHandler) Start(c *gin.Context) {
 	uid, ok := extActor(c)
@@ -164,7 +184,7 @@ func (h *ExternalDomainHandler) Start(c *gin.Context) {
 	}
 	name, ok := extName(arg.Name)
 	if !ok {
-		c.JSON(400, gin.H{"error": "请输入公开可注册的根域名（国际域名使用 Punycode）。"})
+		c.JSON(400, gin.H{"code": "invalid_dns_zone", "error": "请输入你拥有的公开域名或子域名，不要包含网址、通配符或公共后缀。"})
 		return
 	}
 	if _, e := h.nameservers(); e != nil {
@@ -424,6 +444,16 @@ func (h *ExternalDomainHandler) Confirm(c *gin.Context) {
 		} else if !powerdns.IsNotFound(e) {
 			return extFail(502, "无法核对权威服务器中的区域。")
 		}
+		// An out-of-band authoritative parent need not have a database row.
+		// Provisioning a child there could silently mask its existing data.
+		// Check only metadata for this zone's ancestors, never list all zones.
+		for _, parent := range extParents(q.Name) {
+			if _, err := h.pdns.GetZoneInfo(parent); err == nil {
+				return extFail(409, "上级权威区已在本站托管，请联系管理员核对委派。")
+			} else if !powerdns.IsNotFound(err) {
+				return extFail(502, "未能核对上级权威区，请稍后重试。")
+			}
+		}
 		z = models.ExternalDomain{UserID: uid, Name: q.Name, State: "preparing", Marker: "feok-ext-" + marker, ImportPlan: string(plan)}
 		if e = tx.Create(&z).Error; e != nil {
 			return extFail(409, "域名已被占用或命名空间冲突。")
@@ -466,7 +496,7 @@ func (h *ExternalDomainHandler) Confirm(c *gin.Context) {
 		return
 	}
 	z.State = "ready"
-	c.JSON(200, gin.H{"domain": z, "nameservers": ns, "delegation_changed": false})
+	c.JSON(200, gin.H{"domain": extZoneDTO(z), "nameservers": ns, "delegation_changed": false})
 }
 func extCheckZone(v *powerdns.Zone, z models.ExternalDomain) bool {
 	return v != nil && strings.EqualFold(strings.TrimSuffix(v.Name, "."), z.Name) && v.Account == z.Marker && z.Marker != ""
@@ -630,7 +660,7 @@ func (h *ExternalDomainHandler) ListRecords(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "private, no-store")
-	c.JSON(200, gin.H{"records": records, "domain": domain, "protected_sets": hidden, "nameservers": ns})
+	c.JSON(200, gin.H{"records": records, "domain": extZoneDTO(domain), "protected_sets": hidden, "nameservers": ns})
 }
 func (h *ExternalDomainHandler) CreateRRset(c *gin.Context) { h.changeRecord(c, "create") }
 func (h *ExternalDomainHandler) UpdateRRset(c *gin.Context) { h.changeRecord(c, "update") }

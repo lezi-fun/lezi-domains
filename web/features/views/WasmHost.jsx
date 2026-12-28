@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Globe2, HardDrive, ShieldCheck, LockKeyhole, Play, LoaderCircle, Check, Eye, X } from 'lucide-react'
 import { ChoiceSelect } from '@/components/choice-select'
+import { ResourcePending } from '@/components/resource-pending'
 import { useUi } from '@/components/providers'
 import axios from '../utils/axios'
 import { permissionsFor } from './wasmPermissions'
@@ -117,7 +118,7 @@ export function HostTask({p,personal,path,close,wasmFailure}) {
     <HostPermissions p={p} personal={personal}/>
     {permissions?.domain && <div className="y-field">
       <label htmlFor="host-domain-choice">{t('域名上下文（可选）','Domain context (optional)')}</label>
-      {choices===null?<p role="status"><LoaderCircle size={16} className="animate-spin"/>{t('正在读取你的域名…','Loading your domains…')}</p>:<ChoiceSelect id="host-domain-choice" value={selection} options={options} onValueChange={change} disabled={busy||uncertain}/>}
+      {choices===null?<ResourcePending kind="context" label={t('正在读取可用域名','Loading eligible domains')}/>:<ChoiceSelect id="host-domain-choice" value={selection} options={options} onValueChange={change} disabled={busy||uncertain}/>}
       <small>{t('不选择时模块无法读取域名。只有你拥有的有效域名可作为此次输入，即使是管理员。','Without a selection, the module cannot read a domain. Only active domains you own can be passed, even for an administrator.')}</small>
       {zoneFailure&&<p role="status">{t('部分域名列表未能读取；未确认的域名不会显示。','Some domain lists were unavailable; unverified domains are omitted.')}</p>}
     </div>}

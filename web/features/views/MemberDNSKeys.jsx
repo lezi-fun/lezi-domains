@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Code2, Copy, EyeOff, Globe2, KeyRound, Loader2, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
+import { ResourcePending } from '@/components/resource-pending'
 import { ChoiceSelect } from '@/components/choice-select'
 import { useUi } from '@/components/providers'
 import api from '../utils/axios'
@@ -70,7 +71,7 @@ function Panel() {
       {scopes.includes('records:delete')&&<p className="keys-infobox">{t('已勾选删除权限：持有此密钥的脚本可以删除上述域名的可管理记录。','Delete is enabled. This key may remove supported records in the selected domain.')}</p>}
       <label htmlFor="key-expiry">{t('有效期','Expires after')}</label><ChoiceSelect id="key-expiry" value={days} options={[7,30,90,365].map(n=>({value:String(n),label:n+t(' 天',' days')}))} onValueChange={setDays} disabled={busy}/>
       <button className="button button-primary" disabled={busy||!name.trim()||!selected||!scopes.length}>{busy?<Loader2 className="animate-spin" size={16}/>:<KeyRound size={16}/>} {t('生成一次性显示的密钥','Generate one-time key')}</button></form>}
-    {!data&&!error&&<p role="status"><Loader2 className="animate-spin" size={16}/>{t('正在读取密钥…','Loading keys…')}</p>}
+    {!data&&!error&&<ResourcePending kind="keys" label={t('正在读取密钥','Loading API keys')} hint={t('正在获取可授权的域名和已有密钥列表。','Fetching eligible domains and your existing keys.')}/>}
     {data&&!data.zones.length&&<p className="keys-infobox"><Globe2 size={17}/>{t('暂无可授权的托管域名。需要本人名下、有效且由本站负责解析的域名。','No eligible hosted domains. An active domain using this site’s DNS is required.')}</p>}
     {data&&<div className="keys-card"><h2>{t('我的密钥','My keys')}</h2>{!data.keys.length&&<p>{t('还没有个人密钥。创建时只勾选脚本需要的权限。','No personal keys yet. Select only the actions your script needs.')}</p>}
       {data.keys.map(k=>{const inactive=!!k.revoked_at||new Date(k.expires_at).valueOf()<=Date.now();return <article key={k.id} className="key-row"><div><h3>{k.name}</h3><p><code>{k.display}</code></p><p>{k.zone.name} · {k.scopes.map(s=>scopeNames[s]?t(...scopeNames[s]):s).join(' / ')}</p>
