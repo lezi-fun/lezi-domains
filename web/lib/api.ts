@@ -31,6 +31,7 @@ export interface Domain {
   nameservers: string
   use_default_nameservers: boolean
   dns_synced: boolean
+  dns_reconciliation?: "domain_cleanup_unconfirmed" | "delegation_unconfirmed" | "parent_acknowledged_child_sync_pending"
 }
 
 // The timestamp fallback also supports responses from older API instances.

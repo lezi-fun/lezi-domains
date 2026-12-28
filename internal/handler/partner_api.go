@@ -537,12 +537,16 @@ func (h *PartnerAPIHandler) GetNameservers(c *gin.Context) {
 	if !ok {
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
+	out := gin.H{
 		"success":     true,
 		"fqdn":        domain.FullDomain,
 		"nameservers": domainNameservers(domain),
 		"delegated":   !domain.UseDefaultNameservers,
-	})
+	}
+	if state := domain.ReconciliationCode(); state != "" {
+		out["dns_reconciliation"] = state
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 type partnerNameserversRequest struct {
@@ -593,21 +597,36 @@ func (h *PartnerAPIHandler) SetNameservers(c *gin.Context) {
 		return
 	}
 	isDefault := sameNameservers(normalized, plugins.DefaultNS(h.cfg, domain.RootDomain))
-	// 先写 PowerDNS（整体替换，失败旧委派不变），成功后再落库。
-	if err := h.domain.applyDomainNameservers(domain, normalized, isDefault); err != nil {
-		markDomainDNSSyncFailed(h.db, domain.ID, err)
-		partnerFail(c, http.StatusBadGateway, "NS 写入失败："+err.Error(), gin.H{"nsUpstreamFailed": true})
+	// The partner API shares the same acknowledgement semantics as the portal.
+	// A child-zone failure after accepted delegation is not a parent rollback.
+	var problem string
+	err = withNameserverTransaction(c.Request.Context(), h.db, func(tx, workTx *gorm.DB) error {
+		var current models.Domain
+		if err := workTx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("RootDomain").
+			Where("id = ? AND user_id = ? AND partner_id = ? AND status = ?",
+				domain.ID, domain.UserID, domain.PartnerID, "active").Take(&current).Error; err != nil {
+			return err
+		}
+		if current.RootDomain == nil || plugins.External(current.RootDomain) || current.FullDomain != domain.FullDomain ||
+			current.RootDomainID != domain.RootDomainID || !current.RegisteredAt.Equal(domain.RegisteredAt) {
+			return gorm.ErrRecordNotFound
+		}
+		var persistErr error
+		problem, persistErr = h.domain.persistNameserverChange(tx, workTx, &current, normalized, isDefault, true)
+		return persistErr
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		partnerFail(c, http.StatusConflict, "域名状态已变化，请刷新后重试", nil)
 		return
 	}
-	nsJSON, _ := json.Marshal(normalized)
-	if err := h.db.Model(domain).Updates(map[string]interface{}{
-		"nameservers":             string(nsJSON),
-		"use_default_nameservers": isDefault,
-	}).Error; err != nil {
-		partnerFail(c, http.StatusInternalServerError, "保存 NS 失败", nil)
+	if err != nil {
+		partnerFail(c, http.StatusInternalServerError, "保存 NS 未确认，请核对实际委派", nil)
 		return
 	}
-	refreshDomainDNSSyncStatus(h.db, domain.ID)
+	if problem != "" {
+		partnerFail(c, http.StatusBadGateway, "DNS 同步未完成，请核对实际父区与子区状态", gin.H{"nsUpstreamFailed": true, "code": problem})
+		return
+	}
 	h.audit(c, "nameservers", domain.FullDomain+" -> "+strings.Join(normalized, ","))
 	c.JSON(http.StatusOK, gin.H{
 		"success":     true,

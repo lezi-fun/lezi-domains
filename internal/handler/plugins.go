@@ -40,11 +40,28 @@ func RegisterPluginRoutes(admin *gin.RouterGroup, db *gorm.DB, cfg *config.Confi
 	g := admin.Group("/plugins")
 	g.Use(func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, plugins.MaxManifestSize+4096)
+		limit := int64(plugins.MaxSettingsSize + 4096)
+		if c.Request.Method == http.MethodPost && c.FullPath() == g.BasePath() {
+			limit = plugins.MaxManifestSize + 4096
+		} else if c.Request.Method == http.MethodPut && strings.HasSuffix(c.FullPath(), "/icon") {
+			limit = plugins.MaxIconInput + 4096
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 		c.Next()
 	})
 	g.GET("", h.list)
 	g.POST("", h.upload)
+	g.PUT("/:id/icon", func(c *gin.Context) {
+		icon, ok := readPluginIcon(c)
+		if !ok {
+			return
+		}
+		if err := plugins.SetIcon(h.db.WithContext(c.Request.Context()), c.Param("id"), icon); err != nil {
+			pluginResult(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"id": c.Param("id"), "icon_override": icon.Value()})
+	})
 	g.PUT("/:id/config", h.configure)
 	g.DELETE("/:id/config", h.restore)
 	g.PUT("/:id/enabled", h.toggle)
@@ -113,7 +130,7 @@ func (h PluginHandler) list(c *gin.Context) {
 		}
 		p.Roots = append(p.Roots, byID[p.Manifest.ID]...)
 	}
-	c.JSON(http.StatusOK, gin.H{"plugins": list, "examples": plugins.Examples(), "callback_base": strings.TrimRight(h.cfg.FrontendURL, "/") + "/api/auth/plugins/", "can_encrypt": plugins.CanEncrypt(h.cfg)})
+	c.JSON(http.StatusOK, gin.H{"plugins": list, "max_manifest_bytes": plugins.MaxManifestSize, "examples": plugins.Examples(), "callback_base": strings.TrimRight(h.cfg.FrontendURL, "/") + "/api/auth/plugins/", "can_encrypt": plugins.CanEncrypt(h.cfg)})
 }
 
 func (h PluginHandler) upload(c *gin.Context) {
@@ -130,7 +147,7 @@ func (h PluginHandler) upload(c *gin.Context) {
 	}
 	data, err := io.ReadAll(io.LimitReader(part, plugins.MaxManifestSize+1))
 	if err != nil || len(data) > plugins.MaxManifestSize {
-		c.JSON(413, gin.H{"error": "文件不能超过 16 KiB"})
+		c.JSON(413, gin.H{"error": "清单不能超过 64 KiB"})
 		return
 	}
 	if _, err := reader.NextPart(); !errors.Is(err, io.EOF) {

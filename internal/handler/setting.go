@@ -56,6 +56,10 @@ func (h *SettingHandler) UpdateSetting(c *gin.Context) {
 		return
 	}
 
+	if key == extSetting && req.Value != "true" && req.Value != "false" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Expected true or false"})
+		return
+	}
 	var setting models.SystemSetting
 	if err := h.db.Where("setting_key = ?", key).First(&setting).Error; err != nil {
 		// 不存在则创建
@@ -222,6 +226,11 @@ func (h *SettingHandler) GetPublicSiteConfig(c *gin.Context) {
 				continue
 			}
 			info := gin.H{"id": p.Manifest.ID, "name": p.Manifest.Name}
+			if icon := p.IconOverride; icon != "" {
+				info["icon"] = icon
+			} else if p.Manifest.Icon != "" {
+				info["icon"] = p.Manifest.Icon
+			}
 			switch p.Kind {
 			case plugins.Login:
 				logins = append(logins, info)
@@ -239,6 +248,7 @@ func (h *SettingHandler) GetPublicSiteConfig(c *gin.Context) {
 		"login_plugins":           logins,
 		"nameserver_plugins":      presets,
 		"default_nameservers":     h.cfg.DNS.DefaultNameservers(),
+		"allow_external_domains":  models.GetSettingValue(h.db, extSetting, "false") == "true",
 		"currency_symbol":         currencySymbol,
 		"payment_configured":      h.cfg.Payment.NodelocPaymentID != "" && h.cfg.Payment.NodelocSecretKey != "",
 		"oauth": gin.H{

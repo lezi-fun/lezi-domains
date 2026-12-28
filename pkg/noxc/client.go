@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -33,6 +34,11 @@ var ErrInsufficientPoints = errors.New("noxc insufficient points")
 
 // ErrNLOnly 该名称为 NL 专售，API 不能注册。
 var ErrNLOnly = errors.New("noxc nl-only name")
+
+// ErrNoReleaseEndpoint is returned only when the provider has identified a
+// partner account, which does not have a release endpoint. A read, network
+// or open-API release failure is not permission to attempt a second write.
+var ErrNoReleaseEndpoint = errors.New("noxc partner API has no domain release endpoint")
 
 // errPartnerMismatch key 不是专用服务账号 key，触发开放 API 回退。
 var errPartnerMismatch = errors.New("noxc partner key mismatch")
@@ -117,9 +123,12 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (*apiRes
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	const maxReply = 1 << 20
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
 	var out apiResp
-	_ = json.Unmarshal(data, &out)
+	if readErr != nil || len(data) > maxReply || json.Unmarshal(data, &out) != nil {
+		return &out, resp.StatusCode, errors.New("noxc returned an incomplete or invalid response")
+	}
 	if resp.StatusCode >= 300 || !out.Success {
 		msg := out.Message
 		if msg == "" {
@@ -261,11 +270,11 @@ func (c *Client) Register(ctx context.Context, label, root string, nameservers [
 
 // UpdateNameservers 整体替换 NS 委派。
 func (c *Client) UpdateNameservers(ctx context.Context, fqdn string, nameservers []string) error {
-	_, _, err := c.do(ctx, http.MethodPost, "/api/partner/v1/nameservers", map[string]any{
+	out, _, err := c.do(ctx, http.MethodPost, "/api/partner/v1/nameservers", map[string]any{
 		"fqdn": fqdn, "nameservers": nameservers,
 	})
 	if err == nil {
-		return nil
+		return checkReturnedNS(out, nameservers)
 	}
 	if !errors.Is(err, errPartnerMismatch) {
 		return err
@@ -283,44 +292,54 @@ func (c *Client) UpdateNameservers(ctx context.Context, fqdn string, nameservers
 	// 与 customNs；只传 nameservers 会回 400「未知的服务商」。
 	// 2026-12-25 实测：{"provider":"custom","customNs":[...]} 成功，
 	// 响应为 {"delegation":{"ns":[...]}}。
-	bodies := []map[string]any{
-		{"provider": "custom", "customNs": nameservers},
+	out, _, err = c.do(ctx, http.MethodPost, path, map[string]any{"provider": "custom", "customNs": nameservers})
+	if err != nil {
+		return err
 	}
-	var lastErr error
-	for _, body := range bodies {
-		out, _, derr := c.do(ctx, http.MethodPost, path, body)
-		if derr != nil {
-			lastErr = derr
-			continue
+	return checkReturnedNS(out, nameservers)
+}
+
+// A documented success acknowledgement can omit the NS set. If the
+// response does report it, every supplied list must match the entire set.
+// An empty or partial list must not be mistaken for successful delegation.
+func checkReturnedNS(out *apiResp, wanted []string) error {
+	canonical := func(ns []string) []string {
+		result := make([]string, 0, len(ns))
+		for _, host := range ns {
+			result = append(result, strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), ".")))
 		}
-		// 响应带 NS 列表时核对确实换成我们的 NS，避免字段被忽略假成功。
-		got := append(append([]string{}, out.Nameservers...), out.NS...)
-		if out.Delegation != nil {
-			got = append(got, out.Delegation.NS...)
-		}
-		if len(got) == 0 {
-			return nil
-		}
-		for _, ns := range got {
-			if len(nameservers) > 0 && strings.EqualFold(ns, nameservers[0]) {
-				return nil
-			}
-		}
-		lastErr = fmt.Errorf("noxc delegation %s: upstream ns %v not updated", fqdn, got)
+		slices.Sort(result)
+		return slices.Compact(result)
 	}
-	return lastErr
+	expected := canonical(wanted)
+	lists := [][]string{out.Nameservers, out.NS}
+	if out.Delegation != nil {
+		lists = append(lists, out.Delegation.NS)
+	}
+	for _, list := range lists {
+		if list != nil && !slices.Equal(canonical(list), expected) {
+			return errors.New("noxc returned a different nameserver set")
+		}
+	}
+	return nil
 }
 
 // Delete 释放上游域名。合作 API 无 delete 端点；开放 API 有
 // DELETE /domains/{id}（confirm=完整域名）。专用 key 时返回错误，
 // 调用方回退停解析变通。
 func (c *Client) Delete(ctx context.Context, fqdn string) error {
-	id, _, viaOpen, err := c.findDomainEntry(ctx, fqdn)
+	id, status, viaOpen, err := c.findDomainEntry(ctx, fqdn)
 	if err != nil {
 		return err
 	}
-	if !viaOpen || id == 0 {
-		return fmt.Errorf("noxc delete %s: not available via partner api", fqdn)
+	if !viaOpen {
+		if id == 0 && status == "" {
+			return errors.New("noxc partner API did not identify the domain to reset")
+		}
+		return ErrNoReleaseEndpoint
+	}
+	if id == 0 {
+		return errors.New("noxc open API did not identify the domain to release")
 	}
 	_, _, err = c.do(ctx, http.MethodDelete,
 		fmt.Sprintf("/api/open/v1/domains/%d?confirm=%s", id, url.QueryEscape(fqdn)),

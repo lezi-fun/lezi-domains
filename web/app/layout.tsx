@@ -35,6 +35,8 @@ const mono = localFont({
 })
 
 export const metadata: Metadata = {
+  // Every route is private to crawlers until a public page explicitly opts in.
+  robots: { index: false, follow: false },
   title: { default: '乐子Domain', template: '%s · 乐子Domain' },
   description: '查找你的二级域名，自助管理 DNS。',
   icons: {

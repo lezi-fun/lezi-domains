@@ -18,7 +18,9 @@ export default observer(function AdminSettings(props) {
   const sysInfo = useBox({})
   const siteSettings = useModel({
     allow_password_register: 'true',
+    allow_external_domains: 'false',
   })
+  const savingExternal = useBox(false)
   const quotaLevels = useModel([
     {
       key: 'quota_normal',
@@ -134,6 +136,7 @@ export default observer(function AdminSettings(props) {
         }
         if (setting.setting_key === 'allow_password_register')
           siteSettings.allow_password_register = setting.setting_value
+        if (setting.setting_key === 'allow_external_domains') siteSettings.allow_external_domains = setting.setting_value
         if (setting.setting_key === 'currency_symbol') currencySymbol.value = setting.setting_value || 'NL'
         if (setting.setting_key === 'subdomain_blacklist') subdomainBlacklist.value = setting.setting_value || ''
       }
@@ -142,6 +145,18 @@ export default observer(function AdminSettings(props) {
     } finally {
       quotaLoading.value = false
     }
+  }
+  const toggleExternal = async (event) => {
+    const value = event.target.checked ? 'true' : 'false'
+    if (savingExternal.value) return
+    savingExternal.value = true
+    try {
+      const res = await axios.put('/api/admin/settings/allow_external_domains', { value })
+      if (res.data?.setting?.setting_value !== value) throw new Error('unconfirmed')
+      siteSettings.allow_external_domains = value
+      toast.success(t('adminSettings.externalDnsSaved'))
+    } catch { toast.error(t('adminSettings.updateFailed')) }
+    finally { savingExternal.value = false }
   }
   const togglePasswordRegister = async (e) => {
     const val = e.target.checked ? 'true' : 'false'
@@ -306,6 +321,12 @@ export default observer(function AdminSettings(props) {
               <Info size={14} strokeWidth={1.5} className="mt-0.5 shrink-0" />{' '}
               {t('adminSettings.siteConfigEnvHint')}
             </p>
+            <label className="flex cursor-pointer items-start justify-between gap-6 px-5 py-4">
+              <span><strong className="block text-sm">{t('adminSettings.externalDns')}</strong>
+                <small>{t('adminSettings.externalDnsHint')}</small></span>
+              <input type="checkbox" className="toggle toggle-primary" disabled={savingExternal.value || quotaLoading.value}
+                checked={siteSettings.allow_external_domains === 'true'} onChange={toggleExternal} />
+            </label>
             <label className="flex cursor-pointer items-start justify-between gap-6 px-5 py-4">
               <span className="min-w-0 space-y-1">
                 <span className="block text-sm font-medium text-y-text">

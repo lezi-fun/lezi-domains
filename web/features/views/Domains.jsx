@@ -420,6 +420,17 @@ export default observer(function Domains(props) {
       switchToDefaultNS(d)
     }
   }
+  const showNameserverFailure = async (error) => {
+    const code = error.response?.data?.code
+    if (['domain_cleanup_unconfirmed', 'delegation_unconfirmed', 'parent_acknowledged_child_sync_pending'].includes(code)) {
+      // Re-read only: a timeout or a failed child cleanup can follow a real
+      // parent update. Retrying the write automatically may cause damage.
+      await fetchDomains()
+      toast.warning(t(`uiDomains.${code}`))
+    } else {
+      toast.error(error.response?.data?.error || 'Failed to update nameservers')
+    }
+  }
   const switchToDefaultNS = async (domain) => {
     nsSwitching.value = true
     try {
@@ -430,7 +441,7 @@ export default observer(function Domains(props) {
       segOverride.value = null
       await fetchDomains()
     } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to update nameservers')
+      await showNameserverFailure(error)
     } finally {
       nsSwitching.value = false
     }
@@ -451,7 +462,7 @@ export default observer(function Domains(props) {
       toast.success('Nameservers updated successfully')
       await fetchDomains()
     } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to update nameservers')
+      await showNameserverFailure(error)
     } finally {
       nsSwitching.value = false
     }
@@ -483,7 +494,7 @@ export default observer(function Domains(props) {
 
   // The glowing dot marks names that are live: custom NS, or synced/known to have records.
   const dotActive = (domain) => {
-    if (domain.status !== 'active') return false
+    if (domain.status !== 'active' || domain.dns_reconciliation) return false
     if (!domain.use_default_nameservers) return true
     const n = recordCounts.value[domain.id]
     if (n !== undefined) return n > 0
@@ -491,6 +502,7 @@ export default observer(function Domains(props) {
   }
   const listStatus = (domain) => {
     if (domain.status !== 'active') return statusLabel(domain.status)
+    if (domain.dns_reconciliation) return t('uiDomains.dnsReview')
     if (!domain.use_default_nameservers) return t('app2.domains.segCustom')
     const n = recordCounts.value[domain.id]
     if (n === 0) return t('uiDomains.noRecordsShort')
@@ -562,7 +574,7 @@ export default observer(function Domains(props) {
       closeNSModal()
       await fetchDomains()
     } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to update nameservers')
+      await showNameserverFailure(error)
     } finally {
       submitting.value = false
     }
@@ -1512,7 +1524,12 @@ export default observer(function Domains(props) {
                         label={statusLabel(activeDomain.value.status)}
                       />
                     )}
-                    {activeDomain.value.dns_synced ? (
+                    {activeDomain.value.dns_reconciliation ? (
+                      <span className="inline-flex items-center gap-1.5 text-sm text-y-warn">
+                        <TriangleAlert size={15} aria-hidden="true" />
+                        {t(`uiDomains.${activeDomain.value.dns_reconciliation}`)}
+                      </span>
+                    ) : activeDomain.value.dns_synced ? (
                       <StatusDot tone="ok" label={t('uiDomains.synced')} />
                     ) : (
                       <span className="inline-flex items-center gap-1.5 text-sm text-y-muted">

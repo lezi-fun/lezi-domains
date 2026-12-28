@@ -4,11 +4,12 @@ import Link from '@/components/route-link'
 import Image from 'next/image'
 import mark from '../public/brand/lezidomain-mark.png'
 import { useRouter } from 'next/navigation'
-import { ArrowLeft, CheckCircle2, CircleAlert, Github, Mail, ShieldCheck, Fingerprint, Globe2, LoaderCircle } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, CircleAlert, Github, Mail, ShieldCheck, Globe2, LoaderCircle } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, errorText, localReturnPath } from '@/lib/api'
 import { useUi } from './providers'
 import { AccountNotice, type NoticeMessage } from './account-notice'
+import { PluginIcon } from './plugin-icon'
 import './account.css'
 
 const oauthReturnKey = 'feok-next-return'
@@ -232,7 +233,7 @@ export function Login({ next, register, oauthError }: {
     ...(config && config.oauth?.nodeloc !== false ? [{ name: 'NodeLoc', id: 'nodeloc', icon: <Image src="/brand/nodeloc.svg" width={20} height={20} alt="" unoptimized /> }] : []),
     ...(config?.oauth?.github ? [{ name: 'GitHub', id: 'github', icon: <Github size={20} /> }] : []),
     ...(config?.oauth?.google ? [{ name: 'Google', id: 'google', icon: <Globe2 size={20} /> }] : []),
-    ...(config?.login_plugins || []).map(p => ({ name: p.name, id: 'plugins/' + encodeURIComponent(p.id), icon: <Fingerprint size={20} /> })),
+    ...(config?.login_plugins || []).map(p => ({ name: p.name, id: 'plugins/' + encodeURIComponent(p.id), icon: <PluginIcon symbol={p.icon} driver="oauth2-userinfo-v1" size={20} /> })),
   ]
   return <AccountCard
     mode={emailChallenge ? 'email-code' : unverifiedToken ? 'email-pending' : 'default'}

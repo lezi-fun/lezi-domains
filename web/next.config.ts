@@ -15,11 +15,12 @@ const noStore = [
   { key: 'Cache-Control', value: 'private, no-store, max-age=0, must-revalidate' },
   { key: 'CDN-Cache-Control', value: 'no-store' },
 ]
+const noIndex = { key: 'X-Robots-Tag', value: 'noindex, nofollow' }
 const config: NextConfig = {
   output: 'standalone',
   // Keep route responses and static asset requests on the same build.
   deploymentId,
-  env: { NEXT_PUBLIC_FEOK_UI_VERSION: deploymentId },
+  env: { NEXT_PUBLIC_FEOK_UI_VERSION: deploymentId, FEOK_UPLOAD_API_ORIGIN: api },
   turbopack: { root: process.cwd() },
   poweredByHeader: false,
   devIndicators: false,
@@ -29,10 +30,12 @@ const config: NextConfig = {
     // Apply to both HTML and App Router requests. Keep fingerprinted assets immutable.
     return [
       {
-        source: '/:section(auth|login|register|forgot-password|reset-password|verify-email|dashboard|domains|pending-domains|checkout|payment|orders|coupons|invitations|plugins|profile|admin)/:path*',
-        headers: noStore,
+        source: '/:section(auth|login|register|forgot-password|reset-password|verify-email|dashboard|domains|pending-domains|checkout|payment|orders|coupons|invitations|plugins|profile|admin|external-domains|dns-keys)/:path*',
+        headers: [...noStore, noIndex],
       },
       { source: '/api/auth/:path*', headers: noStore },
+      { source: '/api/:path*', headers: [noIndex] },
+      { source: '/:section(whois|domain-health|health)/:path*', headers: [noIndex] },
       { source: '/auth/callback', headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }] },
       {
         source: '/:section(acceptable-use|announcements|docs|domain-health|report|sponsor|status)',
@@ -43,7 +46,9 @@ const config: NextConfig = {
   async rewrites() {
     return {
       beforeFiles: [
-        { source: '/api/:path*', destination: `${api}/api/:path*` },
+        // Leave only the exact install/list route to its bounded streaming
+        // handler. Do not raise Next's replay buffer for all API requests.
+        { source: '/api/:path((?!admin/wasm-plugins/?$).*)', destination: `${api}/api/:path*` },
         { source: '/health', destination: `${api}/health` },
       ],
       afterFiles: [],

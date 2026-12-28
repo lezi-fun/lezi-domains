@@ -826,7 +826,7 @@ export default observer(function AdminDomains(props) {
                   <dd className="mt-1">
                     <StatusDot
                       tone={selectedDomain.value.dns_synced ? 'ok' : 'warn'}
-                      label={selectedDomain.value.dns_synced ? t('common.yes') : t('common.no')}
+                      label={selectedDomain.value.dns_reconciliation ? t(`uiDomains.${selectedDomain.value.dns_reconciliation}`) : (selectedDomain.value.dns_synced ? t('common.yes') : t('common.no'))}
                     />
                   </dd>
                 </div>

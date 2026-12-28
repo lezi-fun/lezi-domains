@@ -1,0 +1,16 @@
+.member-keys{width:min(100%,58rem);min-width:0;margin:0 auto;display:grid;gap:1rem}
+.member-keys h1{font-size:clamp(1.65rem,4vw,2.3rem);letter-spacing:-.045em;line-height:1.2;margin:.35rem 0}
+.member-keys h2,.member-keys h3{font-weight:650;margin:0}
+.member-keys h2{font-size:1.06rem;display:flex;align-items:center;gap:.5rem}
+.member-keys p,.member-keys small{line-height:1.65;overflow-wrap:anywhere}
+.keys-head,.key-row,.keys-actions{display:flex;gap:.8rem;align-items:center;justify-content:space-between}
+.keys-actions{justify-content:flex-start;flex-wrap:wrap}
+.keys-kicker{display:inline-flex;align-items:center;gap:.4rem;font-size:.78rem;opacity:.8}
+.keys-card,.keys-infobox{border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:1rem;padding:clamp(.85rem,2.5vw,1.4rem);background:color-mix(in srgb,currentColor 3%,transparent)}
+.keys-card{min-width:0}.keys-form,.keys-form label{display:grid;gap:.5rem}.keys-form{gap:.8rem}
+.keys-form input:not([type=checkbox]),.keys-secret textarea{width:100%;min-width:0;border:1px solid color-mix(in srgb,currentColor 22%,transparent);border-radius:.65rem;padding:.65rem;background:transparent;color:inherit}
+.keys-form fieldset{min-width:0}.key-scopes{display:flex;gap:.45rem;flex-wrap:wrap}.key-scopes label{display:inline-flex;flex-direction:row;align-items:center;gap:.45rem;padding:.4rem .7rem;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:.55rem;min-height:42px}
+.keys-secret textarea,.member-keys code,.member-keys pre{font-family:ui-monospace,monospace}
+.key-row{padding:.85rem 0;border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent)}.key-row:last-child{border:0;padding-bottom:0}.key-row p{margin:.15rem 0}.member-keys summary{cursor:pointer}.member-keys summary svg{display:inline-block}.member-keys pre{max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:540px){.keys-head,.key-row{align-items:flex-start;flex-direction:column}.member-keys button{min-height:44px}}
+@media(prefers-reduced-motion:reduce){.member-keys *{transition:none!important;animation:none!important}}

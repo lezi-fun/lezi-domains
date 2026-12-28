@@ -15,7 +15,8 @@ import (
 	"unicode/utf8"
 )
 
-const MaxManifestSize = 16 << 10
+const MaxManifestSize = 64 << 10
+const MaxSettingsSize = 16 << 10
 const (
 	ZerexaV1      = "zerexa-v1"
 	NoxcV2        = "noxc-v2"
@@ -38,7 +39,18 @@ type Manifest struct {
 	Version       string   `json:"version"`
 	Driver        string   `json:"driver"`
 	Description   string   `json:"description"`
+	Icon          string   `json:"icon,omitempty"`
 	Suffixes      []string `json:"suffixes,omitempty"`
+}
+
+// Symbolic icons select bundled artwork; manifests cannot provide URLs or markup.
+func validPluginIcon(s string) bool {
+	switch s {
+	case "globe", "network", "server", "cloud", "shield", "key", "layers", "orbit", "puzzle", "code", "fingerprint", "workflow":
+		return true
+	default:
+		return false
+	}
 }
 
 func (m Manifest) Kind() string {
@@ -120,12 +132,12 @@ func validText(s string, limit int) bool {
 func Parse(data []byte) (Manifest, error) {
 	var m Manifest
 	if len(data) > MaxManifestSize || !utf8.Valid(data) {
-		return m, errors.New("插件需要是 16 KiB 以内的 UTF-8 JSON 文件")
+		return m, errors.New("插件需要是 64 KiB 以内的 UTF-8 JSON 文件")
 	}
 	// Decode each field once. The default struct decoder silently accepts
 	// duplicate keys, case variants and unknown fields.
 	dec := json.NewDecoder(bytes.NewReader(data))
-	fields := map[string]any{"id": &m.ID, "name": &m.Name, "description": &m.Description, "schema_version": &m.SchemaVersion, "version": &m.Version, "driver": &m.Driver, "suffixes": &m.Suffixes}
+	fields := map[string]any{"id": &m.ID, "name": &m.Name, "description": &m.Description, "schema_version": &m.SchemaVersion, "version": &m.Version, "driver": &m.Driver, "suffixes": &m.Suffixes, "icon": &m.Icon}
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return m, errors.New("插件文件必须是 JSON 对象")
 	}
@@ -138,6 +150,10 @@ func Parse(data []byte) (Manifest, error) {
 		}
 		delete(fields, key)
 	}
+	if _, absent := fields["icon"]; !absent && !validPluginIcon(m.Icon) {
+		return m, errors.New("不支持此图标，请使用内置图标标识")
+	}
+	delete(fields, "icon") // Optional; legacy manifests remain valid.
 	if m.Kind() != Registrar {
 		if _, absent := fields["suffixes"]; !absent {
 			return m, errors.New("仅注册插件可以声明后缀")

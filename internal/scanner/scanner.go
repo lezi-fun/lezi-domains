@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"opendomain/internal/config"
 	"opendomain/internal/models"
@@ -212,75 +214,81 @@ func strPtr(s string) *string {
 	return &s
 }
 
-// deleteAbuseRecordsForDomain 删除滥用域名的所有 DNS 记录和 NS/Zone 记录
-// 同时清理 PowerDNS 中的 zone 或 NS 条目
-// final=true 为域名最终删除（调上游 delete 释放名字）；false 为 abuse
-// 即时处置（合作域名只停解析，可逆，不释放名字）。
-func (s *Scanner) deleteAbuseRecordsForDomain(domain *models.Domain, final bool) error {
-	// 确保加载了 RootDomain
-	if domain.RootDomain == nil {
-		var rd models.RootDomain
-		if err := s.db.First(&rd, domain.RootDomainID).Error; err != nil {
-			return fmt.Errorf("failed to load root domain: %w", err)
+// cleanupScannedDomain serializes destructive scanner work with manual
+// operations. An old scan must not release a subsequent registration. Do not
+// repeat an ambiguous external release from the next scan: operator review
+// and an explicit deletion may follow after checking live provider state.
+func (s *Scanner) cleanupScannedDomain(snapshot *models.Domain, final bool) error {
+	var cleanupFailed bool
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var current models.Domain
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, snapshot.ID).Error; err != nil {
+			return err
 		}
-		domain.RootDomain = &rd
+		if current.UserID != snapshot.UserID || current.RootDomainID != snapshot.RootDomainID ||
+			current.Status != snapshot.Status || current.FullDomain != snapshot.FullDomain ||
+			!current.RegisteredAt.Equal(snapshot.RegisteredAt) || !current.UpdatedAt.Equal(snapshot.UpdatedAt) {
+			return errors.New("domain changed after scan")
+		}
+		if current.DNSSyncError != nil && *current.DNSSyncError == models.DNSCleanupUnconfirmed {
+			return errors.New(models.DNSCleanupUnconfirmed)
+		}
+		var root models.RootDomain
+		if err := tx.First(&root, current.RootDomainID).Error; err != nil {
+			cleanupFailed = true
+		} else {
+			current.RootDomain = &root
+			cleanupFailed = s.cleanRemoteDNS(tx, &current, final) != nil
+		}
+		if cleanupFailed {
+			return tx.Model(&current).Updates(map[string]any{
+				"dns_synced": false, "dns_sync_error": models.DNSCleanupUnconfirmed,
+			}).Error
+		}
+		if err := tx.Where("domain_id = ?", current.ID).Delete(&models.DNSRecord{}).Error; err != nil {
+			return err
+		}
+		if final {
+			return tx.Delete(&current).Error
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
+	if cleanupFailed {
+		return errors.New(models.DNSCleanupUnconfirmed)
+	}
+	return nil
+}
 
-	pdns, resolveErr := plugins.DNSForRoot(s.db, s.cfg, domain.RootDomain, s.pdns)
-	if resolveErr != nil {
-		return resolveErr
+// cleanRemoteDNS only operates on the external state; the caller removes
+// local evidence after all required external steps have completed.
+func (s *Scanner) cleanRemoteDNS(db *gorm.DB, domain *models.Domain, final bool) error {
+	pdns, err := plugins.DNSForRoot(db, s.cfg, domain.RootDomain, s.pdns)
+	if err != nil {
+		return err
 	}
 	if plugins.RemoteParent(domain.RootDomain) && !final {
-		if err := s.db.Where("domain_id = ?", domain.ID).Delete(&models.DNSRecord{}).Error; err != nil {
-			return fmt.Errorf("failed to delete DNS records from database: %w", err)
-		}
-		return plugins.SetSuspended(s.db, s.cfg, pdns, domain, true)
+		// Immediate abuse handling suspends resolution, not ownership.
+		return plugins.SetSuspended(db, s.cfg, pdns, domain, true)
 	}
-
-	subdomainFQDN := domain.FullDomain
-	rootDomain := domain.RootDomain.Domain
-
-	// 删除所有 DNS 记录（从 PowerDNS 和数据库）
-	var records []models.DNSRecord
-	if err := s.db.Where("domain_id = ?", domain.ID).Find(&records).Error; err != nil {
-		return fmt.Errorf("failed to query DNS records: %w", err)
+	switch {
+	case plugins.CloudParent(domain.RootDomain):
+		err = plugins.SetCloudNS(db, s.cfg, domain, nil)
+	case plugins.External(domain.RootDomain):
+		err = plugins.Delete(db, s.cfg, domain, true)
+	default:
+		err = pdns.RemoveDelegation(domain.RootDomain.Domain, domain.FullDomain)
 	}
-
-	if len(records) > 0 {
-		if err := s.db.Where("domain_id = ?", domain.ID).Delete(&models.DNSRecord{}).Error; err != nil {
-			return fmt.Errorf("failed to delete DNS records from database: %w", err)
-		}
-		fmt.Printf("[INFO] Deleted %d DNS record(s) for abused domain %s\n", len(records), subdomainFQDN)
+	if err != nil {
+		return err
 	}
-
-	// Always remove DS and NS from the signed parent. A child zone is not a
-	// replacement for an explicit parent delegation.
-	// 合作方后缀：调上游 delete 释放名字（父区不在我们手里）。
-	if plugins.CloudParent(domain.RootDomain) {
-		if err := plugins.SetCloudNS(s.db, s.cfg, domain, nil); err != nil {
-			return err
-		}
-	} else if plugins.External(domain.RootDomain) {
-		if err := plugins.Delete(s.db, s.cfg, domain, true); err != nil {
-			return err
-		}
-	} else {
-		if err := pdns.RemoveDelegation(rootDomain, subdomainFQDN); err != nil {
-			return fmt.Errorf("failed to remove delegation for abused domain: %w", err)
-		}
-	}
-
-	// 清理 PowerDNS 中的 child zone（合作域名 suspend 时可能建过 zone，一并删）
 	if domain.UseDefaultNameservers || plugins.External(domain.RootDomain) {
-		if err := pdns.DeleteZone(subdomainFQDN); err != nil {
-			if !strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {
-				fmt.Printf("[WARNING] Failed to delete zone for abused domain %s: %v\n", subdomainFQDN, err)
-			}
-		} else {
-			fmt.Printf("[INFO] Deleted zone for abused domain %s\n", subdomainFQDN)
+		if err := pdns.DeleteZone(domain.FullDomain); err != nil && !powerdns.IsNotFound(err) {
+			return err
 		}
 	}
-
 	return nil
 }
 
@@ -1275,10 +1283,10 @@ func (s *Scanner) handleAutoActions(domainID uint, safeBrowsingStatus, virusTota
 		if domain.SuspendedAt != nil {
 			daysSinceAbuse := int(now.Sub(*domain.SuspendedAt).Hours() / 24)
 			if daysSinceAbuse >= 30 {
-				if err := s.deleteAbuseRecordsForDomain(&domain, true); err != nil {
-					fmt.Printf("[ERROR] Failed to clean PowerDNS for deleted abuse domain %s: %v\n", domain.FullDomain, err)
+				if err := s.cleanupScannedDomain(&domain, true); err != nil {
+					fmt.Printf("[WARNING] Cleanup not confirmed for abuse domain %s\n", domain.FullDomain)
+					return
 				}
-				s.db.Delete(&domain)
 				telegram.SendHealthAlert(domain.FullDomain,
 					[]string{"Domain has been in abuse status for 30+ days"},
 					"Domain DELETED - malicious content (auto-cleanup)")
@@ -1356,8 +1364,10 @@ func (s *Scanner) handleAutoActions(domainID uint, safeBrowsingStatus, virusTota
 			s.db.Save(&domain)
 
 			// 立即删除所有 DNS 记录和 NS/Zone（合作域名只停解析）
-			if err := s.deleteAbuseRecordsForDomain(&domain, false); err != nil {
-				fmt.Printf("[ERROR] Failed to delete records for abused domain %s: %v\n", domain.FullDomain, err)
+			cleanupNotice := "DNS enforcement completed."
+			if err := s.cleanupScannedDomain(&domain, false); err != nil {
+				cleanupNotice = "DNS cleanup was not confirmed; administrator review is required."
+				fmt.Printf("[WARNING] Cleanup not confirmed for abuse domain %s\n", domain.FullDomain)
 			}
 
 			reason := fmt.Sprintf("Malicious content detected (Safe Browsing: %s, VirusTotal: %s)\nScan details: %s",
@@ -1374,7 +1384,7 @@ func (s *Scanner) handleAutoActions(domainID uint, safeBrowsingStatus, virusTota
 			}
 
 			telegram.SendAutoSuspendNotification(domain.FullDomain,
-				fmt.Sprintf("[ABUSE] %s\nAll DNS records deleted. Domain will be automatically deleted in 30 days.", reason))
+				fmt.Sprintf("[ABUSE] %s\n%s Domain is subject to the 30-day cleanup policy.", reason, cleanupNotice))
 		}
 		return
 	}
@@ -1405,10 +1415,10 @@ func (s *Scanner) handleAutoActions(domainID uint, safeBrowsingStatus, virusTota
 
 			if daysSinceFailure >= 30 {
 				// 删除域名（先清理 PowerDNS，避免留下孤儿 zone/委派）
-				if err := s.deleteAbuseRecordsForDomain(&domain, true); err != nil {
-					fmt.Printf("[ERROR] Failed to clean PowerDNS for deleted domain %s: %v\n", domain.FullDomain, err)
+				if err := s.cleanupScannedDomain(&domain, true); err != nil {
+					fmt.Printf("[WARNING] Cleanup not confirmed for offline domain %s\n", domain.FullDomain)
+					return
 				}
-				s.db.Delete(&domain)
 				telegram.SendHealthAlert(domain.FullDomain,
 					[]string{"Domain down for 30+ days"},
 					"Domain DELETED")
@@ -1487,10 +1497,10 @@ func (s *Scanner) handleAutoActions(domainID uint, safeBrowsingStatus, virusTota
 			days := int(now.Sub(*domain.FirstSSLFailedAt).Hours() / 24)
 			switch sslCountdownAction(days, domain.Status == "suspended") {
 			case "delete":
-				if err := s.deleteAbuseRecordsForDomain(&domain, true); err != nil {
-					fmt.Printf("[ERROR] Failed to clean PowerDNS for deleted SSL-invalid domain %s: %v\n", domain.FullDomain, err)
+				if err := s.cleanupScannedDomain(&domain, true); err != nil {
+					fmt.Printf("[WARNING] Cleanup not confirmed for SSL-invalid domain %s\n", domain.FullDomain)
+					return
 				}
-				s.db.Delete(&domain)
 				telegram.SendHealthAlert(domain.FullDomain,
 					[]string{"SSL certificate invalid for 90+ days"},
 					"Domain DELETED")

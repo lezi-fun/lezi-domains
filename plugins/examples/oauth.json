@@ -4,5 +4,6 @@
   "name": "Team ID",
   "version": "1.0.0",
   "driver": "oauth2-userinfo-v1",
+  "icon": "fingerprint",
   "description": "通过授权码和 UserInfo 接入团队账号，要求已验证的邮箱。"
 }

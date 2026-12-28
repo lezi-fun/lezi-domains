@@ -2,6 +2,7 @@ package router
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
@@ -19,7 +20,10 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 	r := gin.New()
 
 	// 全局中间件
-	r.Use(gin.Logger())
+	// Never record a mistakenly pasted DNS key via URL or query in application access logs.
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{Skip: func(c *gin.Context) bool {
+		return strings.HasPrefix(c.Request.URL.Path, "/api/member/v1/") || strings.HasPrefix(c.Request.URL.Path, "/api/user/dns-keys")
+	}}))
 	r.Use(gin.Recovery())
 	r.Use(middleware.I18nMiddleware())
 
@@ -77,7 +81,7 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 			public.GET("/root-domains", domainHandler.ListRootDomains)
 			// 公告列表
 			public.GET("/announcements", announcementHandler.ListPublicAnnouncements)
-			public.GET("/announcements/:id", announcementHandler.GetAnnouncement)
+			public.GET("/announcements/:id", announcementHandler.GetPublicAnnouncement)
 			// 域名健康检查
 			public.GET("/domain-health", domainScanHandler.ListDomainHealth)
 			public.GET("/domain-health/:domainId", domainScanHandler.GetDomainHealth)
@@ -85,6 +89,7 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 			public.GET("/health-statistics", domainScanHandler.GetHealthStatistics)
 			// 页面
 			public.GET("/pages", pageHandler.GetPublicPages)
+			public.GET("/search-entries", pageHandler.ListSearchEntries)
 			public.GET("/pages/:slug", pageHandler.GetPublicPageBySlug)
 			// 待激活域名列表(公开)
 			public.GET("/pending-domains", fossBillingSyncHandler.GetPublicPendingDomains)
@@ -141,11 +146,17 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 		// 需要认证的路由
 		protected := api.Group("")
 		protected.Use(middleware.AuthMiddleware(db, cfg))
+		externalDNS := handler.NewExternalDomainHandler(db, cfg)
+		handler.RegisterMemberDNSKeyRoutes(api, protected, db, dnsHandler, &handler.MemberDNSRecordRoutes{
+			List: externalDNS.ListRecords, Create: externalDNS.CreateRRset,
+			Update: externalDNS.UpdateRRset, Delete: externalDNS.DeleteRRset,
+		})
 		{
 			// 用户相关
 			user := protected.Group("/user")
 			{
 				handler.RegisterUserPluginRoutes(user, db, cfg)
+				handler.RegisterUserWasmRoutes(user, db, cfg)
 				user.GET("/profile", userHandler.GetProfile)
 				user.PUT("/profile", userHandler.UpdateProfile)
 				user.PUT("/change-password", userHandler.ChangePassword)
@@ -171,6 +182,8 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 				domains.POST("/:id/dnssec/disable", domainHandler.DisableDomainDNSSEC)
 				domains.POST("/:id/dnssec/publish-ds", domainHandler.PublishDomainDSRecords)
 			}
+
+			externalDNS.Register(protected)
 
 			// 域名扫描记录
 			protected.GET("/domain-scans/:id", domainScanHandler.GetDomainScanRecords)
@@ -236,6 +249,7 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 		admin.Use(middleware.AdminMiddleware())
 		{
 			handler.RegisterPluginRoutes(admin, db, cfg)
+			handler.RegisterAdminWasmRoutes(admin, db, cfg)
 
 			// 系统设置
 			admin.GET("/settings", settingHandler.GetSettings)

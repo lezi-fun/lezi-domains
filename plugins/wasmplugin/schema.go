@@ -1,0 +1,251 @@
+package wasmplugin
+
+import (
+	"encoding/json"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+)
+
+const MaxConfigSize = 32 << 10
+
+var fieldKey = regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9_-]{0,47}$")
+
+type scalar struct {
+	typ          string
+	lower, upper int64
+	enum         []any
+}
+type field struct {
+	scalar
+	item               *scalar
+	minItems, maxItems int64
+}
+type configSchema struct {
+	fields   map[string]field
+	required map[string]bool
+}
+
+func integer(v any) (int64, bool) {
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	i, e := n.Int64()
+	// Keep exact round trips through JavaScript forms.
+	return i, e == nil && i >= -9007199254740991 && i <= 9007199254740991
+}
+func bound(m map[string]any, k string, def, min, max int64) (int64, bool) {
+	v, ok := m[k]
+	if !ok {
+		return def, true
+	}
+	n, ok := integer(v)
+	return n, ok && n >= min && n <= max
+}
+func textInfo(m map[string]any) bool {
+	return optionalText(m, "title", 100) && optionalText(m, "description", 500)
+}
+func scalarRules(m map[string]any) (scalar, bool) {
+	var s scalar
+	t, _ := m["type"].(string)
+	s.typ = t
+	keys := []string{"type", "title", "description", "enum"}
+	if !textInfo(m) {
+		return s, false
+	}
+	switch t {
+	case "string":
+		keys = append(keys, "minLength", "maxLength")
+		a, ok := bound(m, "minLength", 0, 0, 1024)
+		b, ok2 := bound(m, "maxLength", 1024, 0, 1024)
+		if !ok || !ok2 || a > b {
+			return s, false
+		}
+		s.lower, s.upper = a, b
+	case "integer":
+		keys = append(keys, "minimum", "maximum")
+		a, ok := bound(m, "minimum", -9007199254740991, -9007199254740991, 9007199254740991)
+		b, ok2 := bound(m, "maximum", 9007199254740991, -9007199254740991, 9007199254740991)
+		if !ok || !ok2 || a > b {
+			return s, false
+		}
+		s.lower, s.upper = a, b
+	case "boolean":
+	default:
+		return s, false
+	}
+	if !only(m, keys...) {
+		return s, false
+	}
+	if e, has := m["enum"]; has {
+		a, ok := e.([]any)
+		if !ok || len(a) < 1 || len(a) > 40 {
+			return s, false
+		}
+		seen := map[any]bool{}
+		for _, v := range a {
+			if !s.unrestricted(v) || seen[s.key(v)] {
+				return s, false
+			}
+			seen[s.key(v)] = true
+		}
+		s.enum = a
+	}
+	return s, true
+}
+func (s scalar) unrestricted(v any) bool {
+	switch s.typ {
+	case "string":
+		x, ok := v.(string)
+		if !ok {
+			return false
+		}
+		n := int64(utf8.RuneCountInString(x))
+		return n >= s.lower && n <= s.upper
+	case "integer":
+		n, ok := integer(v)
+		return ok && n >= s.lower && n <= s.upper
+	case "boolean":
+		_, ok := v.(bool)
+		return ok
+	}
+	return false
+}
+func (s scalar) key(v any) any {
+	if s.typ == "integer" {
+		n, _ := integer(v)
+		return n
+	}
+	return v
+}
+func (s scalar) valid(v any) bool {
+	if !s.unrestricted(v) {
+		return false
+	}
+	if s.enum == nil {
+		return true
+	}
+	for _, a := range s.enum {
+		if s.key(a) == s.key(v) {
+			return true
+		}
+	}
+	return false
+}
+func parseSchema(raw []byte) (*configSchema, error) {
+	v, ok := readJSON(raw, MaxConfigSize)
+	m, _ := v.(map[string]any)
+	if !ok || !only(m, "type", "title", "description", "properties", "required", "additionalProperties") || m["type"] != "object" || m["additionalProperties"] != false || !textInfo(m) {
+		return nil, ErrSchema
+	}
+	props, ok := m["properties"].(map[string]any)
+	if !ok || len(props) > 32 {
+		return nil, ErrSchema
+	}
+	cs := &configSchema{fields: map[string]field{}, required: map[string]bool{}}
+	for k, v := range props {
+		fk := strings.ReplaceAll(strings.ReplaceAll(strings.ToLower(k), "_", ""), "-", "")
+		for _, sensitive := range []string{"password", "secret", "token", "apikey", "privatekey", "credential"} {
+			if strings.Contains(fk, sensitive) {
+				return nil, ErrSchema
+			}
+		}
+		if !fieldKey.MatchString(k) || k == "constructor" || k == "prototype" || k == "toString" || k == "valueOf" || k == "hasOwnProperty" || k == "isPrototypeOf" || k == "propertyIsEnumerable" || k == "toLocaleString" {
+			return nil, ErrSchema
+		}
+		p, ok := v.(map[string]any)
+		if !ok {
+			return nil, ErrSchema
+		}
+		var f field
+		if p["type"] == "array" {
+			if !only(p, "type", "title", "description", "items", "minItems", "maxItems") || !textInfo(p) {
+				return nil, ErrSchema
+			}
+			im, _ := p["items"].(map[string]any)
+			it, ok := scalarRules(im)
+			min, ok1 := bound(p, "minItems", 0, 0, 32)
+			max, ok2 := bound(p, "maxItems", 32, 0, 32)
+			if !ok || it.typ != "string" || !ok1 || !ok2 || min > max {
+				return nil, ErrSchema
+			}
+			f.item = &it
+			f.minItems, f.maxItems = min, max
+		} else {
+			s, ok := scalarRules(p)
+			if !ok {
+				return nil, ErrSchema
+			}
+			f.scalar = s
+		}
+		cs.fields[k] = f
+	}
+	if req, found := m["required"]; found {
+		a, ok := req.([]any)
+		if !ok || len(a) > len(props) {
+			return nil, ErrSchema
+		}
+		for _, v := range a {
+			k, ok := v.(string)
+			if _, found := props[k]; !ok || !found || cs.required[k] {
+				return nil, ErrSchema
+			}
+			cs.required[k] = true
+		}
+	}
+	return cs, nil
+}
+func (cs *configSchema) valid(raw []byte) bool {
+	if cs == nil {
+		return false
+	}
+	v, ok := readJSON(raw, MaxConfigSize)
+	m, ok2 := v.(map[string]any)
+	if !ok || !ok2 {
+		return false
+	}
+	for k := range cs.required {
+		if _, ok := m[k]; !ok {
+			return false
+		}
+	}
+	for k, x := range m {
+		f, known := cs.fields[k]
+		if !known {
+			return false
+		}
+		if f.item == nil {
+			if !f.valid(x) {
+				return false
+			}
+			continue
+		}
+		a, ok := x.([]any)
+		if !ok || int64(len(a)) < f.minItems || int64(len(a)) > f.maxItems {
+			return false
+		}
+		for _, v := range a {
+			if !f.item.valid(v) {
+				return false
+			}
+		}
+	}
+	return true
+}
+func (p *Package) ValidateConfig(scope string, raw []byte) error {
+	if p == nil {
+		return ErrConfig
+	}
+	switch scope {
+	case "admin":
+		if p.admin.valid(raw) {
+			return nil
+		}
+	case "user":
+		if p.user.valid(raw) {
+			return nil
+		}
+	}
+	return ErrConfig
+}

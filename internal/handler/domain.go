@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -24,6 +25,7 @@ import (
 	"opendomain/internal/config"
 	"opendomain/internal/middleware"
 	"opendomain/internal/models"
+	"opendomain/internal/wasmstore"
 	"opendomain/pkg/powerdns"
 	"opendomain/pkg/timeutil"
 	"opendomain/plugins"
@@ -745,6 +747,9 @@ func (h *DomainHandler) ListMyDomains(c *gin.Context) {
 			"root_domain":             resp.RootDomain,
 		}
 
+		if resp.DNSReconciliation != "" {
+			domainMap["dns_reconciliation"] = resp.DNSReconciliation
+		}
 		// 添加扫描状态
 		if summary, ok := summaryMap[domain.ID]; ok {
 			domainMap["scan_summary"] = map[string]interface{}{
@@ -1097,7 +1102,11 @@ var (
 	errDomainAccessDenied       = errors.New("access denied")
 	errDomainDeletionInProgress = errors.New("domain deletion already in progress")
 	errDomainAlreadyDeleted     = errors.New("domain already deleted")
+	errDomainCleanupUnconfirmed = errors.New(models.DNSCleanupUnconfirmed)
+	errParentApplied            = errors.New(models.DNSChildSyncPending)
 )
+
+var errWasmPreviewChanged = errors.New("插件返回的 NS 已变化，请重新预览并确认")
 
 const postgresLockNotAvailableError = "55P03"
 
@@ -1108,6 +1117,7 @@ const postgresLockNotAvailableError = "55P03"
 // row) deletes the new registration and its DNS data.
 func (h *DomainHandler) deleteDomainExclusive(domainID interface{}, authorize func(*models.Domain) error, terminateHosting bool) (*models.Domain, error) {
 	var domain models.Domain
+	cleanupUnconfirmed := false
 	err := h.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
 			First(&domain, domainID).Error; err != nil {
@@ -1118,23 +1128,31 @@ func (h *DomainHandler) deleteDomainExclusive(domainID interface{}, authorize fu
 				return err
 			}
 		}
-		if domain.RootDomainID > 0 {
-			var rootDomain models.RootDomain
-			if err := tx.First(&rootDomain, domain.RootDomainID).Error; err == nil {
-				domain.RootDomain = &rootDomain
-			}
+		// Never blindly repeat a registrar release after an unknown outcome in
+		// scheduled expiry cleanup. Explicit user/admin deletion remains possible
+		// after checking the provider's current state.
+		if !terminateHosting && domain.DNSSyncError != nil && *domain.DNSSyncError == models.DNSCleanupUnconfirmed {
+			return errDomainCleanupUnconfirmed
+		}
+		// A missing or unreadable binding is not a local-only domain. Never
+		// forget the record that tells an operator which name to reconcile.
+		var root models.RootDomain
+		if err := tx.First(&root, domain.RootDomainID).Error; err != nil {
+			cleanupUnconfirmed = true
+		} else {
+			domain.RootDomain = &root
+			cleanupUnconfirmed = h.deleteAllDNSRecordsForDomain(tx, &domain) != nil
+		}
+		if cleanupUnconfirmed {
+			// Commit the flag while holding the same registration lock. Do not
+			// tear down hosting, remove records, or claim release on failure.
+			return tx.Model(&domain).Updates(map[string]any{
+				"dns_synced": false, "dns_sync_error": models.DNSCleanupUnconfirmed,
+			}).Error
 		}
 
 		if terminateHosting && h.cpHandler != nil {
 			h.cpHandler.TerminateAccountByDomain(domain.ID)
-		}
-
-		if err := h.deleteAllDNSRecordsForDomain(tx, &domain); err != nil {
-			fmt.Printf("Warning: Failed to delete DNS records for domain %s: %v\n", domain.FullDomain, err)
-			if plugins.CloudParent(domain.RootDomain) || (domain.RootDomain != nil && domain.RootDomain.DNSPluginID != "") {
-				return err
-			}
-			// Legacy local zones retain best-effort cleanup.
 		}
 
 		result := tx.Delete(&domain)
@@ -1153,6 +1171,9 @@ func (h *DomainHandler) deleteDomainExclusive(domainID interface{}, authorize fu
 		}
 		return nil, err
 	}
+	if cleanupUnconfirmed {
+		return nil, errDomainCleanupUnconfirmed
+	}
 	return &domain, nil
 }
 
@@ -1162,6 +1183,8 @@ func writeDomainDeleteError(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Domain not found"})
 	case errors.Is(err, errDomainAccessDenied):
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
+	case errors.Is(err, errDomainCleanupUnconfirmed):
+		c.JSON(http.StatusBadGateway, gin.H{"error": "外部清理未确认，域名已保留。请先核对注册商及 DNS 状态。", "code": models.DNSCleanupUnconfirmed})
 	case errors.Is(err, errDomainDeletionInProgress):
 		c.JSON(http.StatusConflict, gin.H{"error": "Domain deletion is already in progress"})
 	default:
@@ -1197,24 +1220,37 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 	}
 
 	var req struct {
-		Nameservers []string `json:"nameservers"`
-		UseDefault  bool     `json:"use_default_nameservers"`
-		Preset      string   `json:"plugin_id"`
-		Personal    string   `json:"user_plugin_id"`
+		Nameservers  []string `json:"nameservers"`
+		UseDefault   bool     `json:"use_default_nameservers"`
+		Preset       string   `json:"plugin_id"`
+		Personal     string   `json:"user_plugin_id"`
+		WasmPersonal string   `json:"wasm_user_plugin_id"`
+		WasmSite     string   `json:"wasm_plugin_id"`
 	}
 
+	// Even the manual legacy form only needs a few hostnames. Bound the
+	// request before JSON decoding; allow ample space for existing clients.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
 	defaultNS := plugins.DefaultNS(h.cfg, domain.RootDomain)
-	if (req.UseDefault && (req.Personal != "" || req.Preset != "" || len(req.Nameservers) > 0)) || (req.Personal != "" && req.Preset != "") {
+	// Native and executable plugins have separate namespaces. Site WASM data
+	// is private to operators and cannot be selected in a member operation.
+	selectors := 0
+	for _, selector := range []string{req.Personal, req.Preset, req.WasmPersonal} {
+		if selector != "" {
+			selectors++
+		}
+	}
+	if req.WasmSite != "" || selectors > 1 || (req.UseDefault && (selectors != 0 || len(req.Nameservers) > 0)) {
 		pluginResult(c, plugins.ErrSettings)
 		return
 	}
-	synchronous := req.Personal != "" || req.Preset != "" ||
-		plugins.CloudParent(domain.RootDomain) || domain.RootDomain.DNSPluginID != ""
+	synchronous := selectors > 0 ||
+		plugins.RemoteParent(domain.RootDomain) || domain.RootDomain.DNSPluginID != ""
 	if synchronous {
 		defer providerDeadline(c)()
 	}
@@ -1246,6 +1282,16 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 		req.Nameservers = selected
 	}
 	// 验证并规范化 nameservers（去空白、小写、去重、校验主机名）
+	var approvedWasmNS []string
+	if req.WasmPersonal != "" {
+		if len(req.Nameservers) < 2 || len(req.Nameservers) > 8 {
+			wasmResult(c, wasmstore.ErrInvalid)
+			return
+		}
+		// Preserve the exact approved list until compared with the server's
+		// newly computed result. Do not silently drop a repeated element.
+		approvedWasmNS = append([]string(nil), req.Nameservers...)
+	}
 	normalized, err := normalizeNameservers(req.Nameservers)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -1254,13 +1300,13 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 	req.Nameservers = normalized
 
 	isDefault := sameNameservers(normalized, defaultNS)
-	encoded, _ := json.Marshal(normalized)
-	changes := map[string]any{"nameservers": string(encoded), "use_default_nameservers": isDefault}
 	// A provider preview may take several seconds. Lock and re-check ownership
-	// before writing to any upstream. Never persist a failed plugin switch.
-	err = h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+	// before writing to any upstream. If the parent acknowledged the change,
+	// retain that fact even when the local child operation fails.
+	var syncProblem string
+	err = withNameserverTransaction(c.Request.Context(), h.db, func(tx, workTx *gorm.DB) error {
 		var current models.Domain
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		if err := workTx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND user_id = ? AND status = ?", domain.ID, userID, "active").
 			Take(&current).Error; err != nil {
 			return err
@@ -1269,36 +1315,58 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 			!current.RegisteredAt.Equal(domain.RegisteredAt) {
 			return gorm.ErrRecordNotFound
 		}
-		if plugins.External(domain.RootDomain) {
-			if err := plugins.UpdateNameservers(tx, h.cfg, &domain, normalized); err != nil {
-				return plugins.ErrDNSUnavailable
+		if req.WasmPersonal != "" {
+			// Lock order: owned domain, then immutable package. State changes and
+			// personal config writes take an exclusive package lock. Never hold
+			// an execution slot while waiting on a DNS provider.
+			ns, err := func() ([]string, error) {
+				release, err := wasmstore.Acquire()
+				if err != nil {
+					return nil, err
+				}
+				defer release()
+				return wasmstore.ResolveBound(workTx.Statement.Context, workTx, h.cfg, req.WasmPersonal, "user", userID, current.FullDomain, false, &wasmstore.ZoneContext{Domain: current.FullDomain, Kind: "registered", Status: "active"})
+			}()
+			if err != nil {
+				return err
+			}
+			if !sameNameservers(approvedWasmNS, ns) {
+				return errWasmPreviewChanged
 			}
 		}
-		if synchronous {
-			worker := *h
-			worker.db = tx
-			if err := worker.applyDomainNameservers(&domain, normalized, isDefault); err != nil {
-				return plugins.ErrDNSUnavailable
-			}
-		}
-		return tx.Model(&current).Updates(changes).Error
+		current.RootDomain = domain.RootDomain
+		var persistErr error
+		syncProblem, persistErr = h.persistNameserverChange(tx, workTx, &current, normalized, isDefault, synchronous)
+		return persistErr
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		c.JSON(409, gin.H{"error": "域名状态已变化，请刷新后重试"})
 		return
 	}
-	if err != nil {
-		if errors.Is(err, plugins.ErrDNSUnavailable) {
-			markDomainDNSSyncFailed(h.db, domain.ID, err)
-			c.JSON(http.StatusBadGateway, gin.H{"error": "委派同步失败，请核对 DNS 权限和现有记录后重试"})
-		} else {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update nameservers"})
-		}
+	if errors.Is(err, errWasmPreviewChanged) {
+		c.JSON(409, gin.H{"error": errWasmPreviewChanged.Error()})
 		return
 	}
-	if synchronous {
-		refreshDomainDNSSyncStatus(h.db, domain.ID)
-	} else {
+	if req.WasmPersonal != "" && wasmstore.IsPluginError(err) {
+		wasmResult(c, err)
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to confirm nameservers; refresh the domain and verify DNS before retrying"})
+		return
+	}
+	if syncProblem != "" {
+		message := "委派未确认。请先核对父区当前 NS 和本地子区，不要假设更改已撤销。"
+		switch syncProblem {
+		case models.DNSChildSyncPending:
+			message = "父区已接受新的 NS，但本站子区尚未同步。请核对解析状态，勿重复切换。"
+		case models.DNSCleanupUnconfirmed:
+			message = "此域名的释放或清理结果未确认，未发起新的委派。请先核对注册商及 DNS 状态。"
+		}
+		c.JSON(http.StatusBadGateway, gin.H{"error": message, "code": syncProblem})
+		return
+	}
+	if !synchronous {
 		go h.updateDomainNSRecordsInPowerDNS(&domain, normalized, isDefault)
 	}
 
@@ -1306,6 +1374,69 @@ func (h *DomainHandler) ModifyNameservers(c *gin.Context) {
 		"message":     "Nameservers updated successfully",
 		"nameservers": req.Nameservers,
 	})
+}
+
+// Keep the registration lock until its outcome has been saved. Provider calls
+// and lock acquisition still honor the request's deadline and cancellation;
+// only the local outcome update/commit gets a short independent grace window.
+func withNameserverTransaction(ctx context.Context, db *gorm.DB, run func(tx, workTx *gorm.DB) error) error {
+	workCtx, cancelWork := context.WithTimeout(ctx, 50*time.Second)
+	defer cancelWork()
+	if err := workCtx.Err(); err != nil {
+		return err
+	}
+	deadline, _ := workCtx.Deadline()
+	commitCtx, cancelCommit := context.WithDeadline(context.WithoutCancel(ctx), deadline.Add(5*time.Second))
+	defer cancelCommit()
+	return db.WithContext(commitCtx).Transaction(func(tx *gorm.DB) error {
+		return run(tx, tx.WithContext(workCtx))
+	})
+}
+
+// persistNameserverChange is called with the authorized current registration
+// row locked for update. A provider rejection is reported *after* committing
+// the reconciliation marker, not by rolling it back with the DB transaction.
+func (h *DomainHandler) persistNameserverChange(tx, workTx *gorm.DB, current *models.Domain, ns []string, isDefault, synchronous bool) (string, error) {
+	// A registrar release may already have taken effect. Do not send NS writes
+	// for a registration whose ownership is now uncertain.
+	if current.DNSSyncError != nil && *current.DNSSyncError == models.DNSCleanupUnconfirmed {
+		return models.DNSCleanupUnconfirmed, nil
+	}
+	if err := workTx.Statement.Context.Err(); err != nil {
+		return "", err // no remote operation has started
+	}
+	encoded, _ := json.Marshal(ns)
+	changes := map[string]any{"nameservers": string(encoded), "use_default_nameservers": isDefault}
+	failed := func(problem string, parentAcknowledged bool) (string, error) {
+		state := map[string]any{"dns_synced": false, "dns_sync_error": problem}
+		if parentAcknowledged {
+			state["nameservers"], state["use_default_nameservers"] = string(encoded), isDefault
+		}
+		return problem, tx.Model(current).Updates(state).Error
+	}
+	parentAcknowledged := false
+	if plugins.External(current.RootDomain) {
+		if err := plugins.UpdateNameservers(workTx, h.cfg, current, ns); err != nil {
+			return failed(models.DNSDelegationUnconfirmed, false)
+		}
+		parentAcknowledged = true
+	}
+	if synchronous {
+		worker := *h
+		worker.db = workTx
+		if err := worker.applyDomainNameservers(current, ns, isDefault); err != nil {
+			if parentAcknowledged || errors.Is(err, errParentApplied) {
+				return failed(models.DNSChildSyncPending, true)
+			}
+			// Providers may write individual records. Do not infer rollback
+			// from a timeout or an unconfirmed parent write.
+			return failed(models.DNSDelegationUnconfirmed, false)
+		}
+	}
+	if err := tx.Model(current).Updates(changes).Error; err != nil || !synchronous {
+		return "", err
+	}
+	return "", refreshDomainDNSSyncStatus(tx, current.ID)
 }
 
 // RenewDomain 续费域名
@@ -2883,8 +3014,7 @@ func (h *DomainHandler) deleteAllDNSRecordsForDomain(db *gorm.DB, domain *models
 			if err := plugins.Delete(db, h.cfg, domain, false); err != nil {
 				return err
 			}
-			if err := pdns.DeleteZone(domain.FullDomain); err != nil &&
-				!strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {
+			if err := pdns.DeleteZone(domain.FullDomain); err != nil && !powerdns.IsNotFound(err) {
 				return fmt.Errorf("failed to delete child DNS zone: %w", err)
 			}
 		} else {
@@ -2892,8 +3022,7 @@ func (h *DomainHandler) deleteAllDNSRecordsForDomain(db *gorm.DB, domain *models
 				return fmt.Errorf("failed to remove DNS delegation: %w", err)
 			}
 			if domain.UseDefaultNameservers {
-				if err := pdns.DeleteZone(domain.FullDomain); err != nil &&
-					!strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {
+				if err := pdns.DeleteZone(domain.FullDomain); err != nil && !powerdns.IsNotFound(err) {
 					return fmt.Errorf("failed to delete child DNS zone: %w", err)
 				}
 			}
@@ -3135,7 +3264,7 @@ func (h *DomainHandler) updateDomainNSRecordsInPowerDNS(domain *models.Domain, n
 	refreshDomainDNSSyncStatus(h.db, domain.ID)
 }
 
-// applyDomainNameservers 同步把 NS 委派写入 PowerDNS，失败返回错误且父区旧委派保持不变
+// applyDomainNameservers 区分父区已更新与未知结果；远端写入不随数据库回滚。
 // （自定义 NS 时先整体替换委派、成功后才删本地 child zone）。
 func (h *DomainHandler) applyDomainNameservers(domain *models.Domain, nameservers []string, isDefault bool) error {
 	if domain.RootDomain == nil {
@@ -3145,6 +3274,7 @@ func (h *DomainHandler) applyDomainNameservers(domain *models.Domain, nameserver
 	if resolveErr != nil {
 		return resolveErr
 	}
+	pdns = pdns.WithContext(h.db.Statement.Context)
 	rootDomain := domain.RootDomain.Domain
 	subdomainFQDN := domain.FullDomain
 
@@ -3176,7 +3306,7 @@ func (h *DomainHandler) applyDomainNameservers(domain *models.Domain, nameserver
 		}
 		// 委派已由上游 update 完成；本地只删 child zone
 		if err := pdns.DeleteZone(subdomainFQDN); err != nil && !powerdns.IsNotFound(err) {
-			return fmt.Errorf("delete local zone for %s: %w", subdomainFQDN, err)
+			return errParentApplied
 		}
 		return nil
 	}
@@ -3191,10 +3321,8 @@ func (h *DomainHandler) applyDomainNameservers(domain *models.Domain, nameserver
 	}
 
 	// 3. 委派已生效后删除子域名的独立 zone（如果存在；不存在不是错误）。
-	if err := pdns.DeleteZone(subdomainFQDN); err != nil {
-		if !strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "Could not find") {
-			fmt.Printf("Warning: Failed to delete zone for %s in PowerDNS: %v\n", subdomainFQDN, err)
-		}
+	if err := pdns.DeleteZone(subdomainFQDN); err != nil && !powerdns.IsNotFound(err) {
+		return errParentApplied
 	}
 	return nil
 }

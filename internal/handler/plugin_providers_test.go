@@ -214,7 +214,7 @@ func TestPluginOAuthStateAndAccount(t *testing.T) {
 	}
 	code, v := doJSON(r, "GET", "/config", nil)
 	b, _ := json.Marshal(v)
-	if code != 200 || !strings.Contains(string(b), "team-login") || strings.Contains(string(b), "client-test") || strings.Contains(string(b), "id.site.test") || strings.Contains(string(b), "oauth-secret") {
+	if code != 200 || !strings.Contains(string(b), `"icon":"fingerprint"`) || !strings.Contains(string(b), "team-login") || strings.Contains(string(b), "client-test") || strings.Contains(string(b), "id.site.test") || strings.Contains(string(b), "oauth-secret") {
 		t.Fatal("bad public settings", v)
 	}
 	res := get(path, nil)

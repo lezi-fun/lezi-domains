@@ -17,6 +17,12 @@ Zerexa 和 Noxc 随程序内置。其余六个示例需要手动安装，初始�
 
 如需让其他站点调用本站，请看[合作方 API](partner-api.md)。两类接入使用独立的开关和密钥。
 
+独立可执行的 `.ldplugin` 包不使用下面的内置驱动清单；其操作范围与部署要求见[可执行插件的安装与权限](wasm-plugin-operations.md)，编写并打包`dns.nameservers`、2.1 `plugin.task` 与[宿主能力](plugin-host-api.md)扩展见[TinyGo SDK 示例](plugin-sdk.md)。
+
+## 插件图标
+
+清单可选填 `"icon": "fingerprint"`，不填时按驱动使用本地图标；已有 JSON 清单无需修改。插件中心、个人卡片和对应的 OAuth 登录按钮使用同一标识。可选值：`globe`、`network`、`server`、`cloud`、`shield`、`key`、`layers`、`orbit`、`puzzle`、`code`、`fingerprint`、`workflow`。该字段只选择内置符号，不能填写图片网址、SVG 或 HTML。图标不代表提供方身份认证。
+
 ## 开放个人接入
 
 1. 管理员在插件中心下载 Cloudflare、DNSPod 或 NS 预设示例，点「上传插件」安装。若只供用户使用，关闭弹出的站点配置窗口，点卡片上的「允许用户自行配置」。站点开关可保持关闭，无需提供站点账号。
@@ -85,7 +91,7 @@ Noxc 登录使用 `noxc-login` 示例清单。在 Noxc 登记回调地址 `https
 
 ## 清单格式
 
-每次只上传一个文件，大小上限 16 KiB。除注册插件专用的 `suffixes` 外，下列字段均必填。字段名区分大小写，重复字段、未知字段、嵌入凭据的附加字段和多余的 JSON 对象都会被拒绝。
+原生驱动每次上传一个 JSON 清单，大小上限 64 KiB（旧 API 为 16 KiB）。除注册插件专用的 `suffixes` 外，下列字段均必填。字段名区分大小写，重复字段、未知字段、嵌入凭据的附加字段和多余的 JSON 对象都会被拒绝。
 
 | 字段 | 规则 |
 | --- | --- |
@@ -106,14 +112,14 @@ Noxc 登录使用 `noxc-login` 示例清单。在 Noxc 登记回调地址 `https
 | `zerexa-v1` | 接口地址、合作方 ID、API 密钥 | 公开查询 `GET /api/check-subdomain`。使用 Bearer 密钥向 `/api/{partner_id}/register`、`update` 和 `delete` 提交注册、修改委派和释放请求。用用户邮箱识别所有者 |
 | `noxc-v2` | 接口地址、API 密钥 | 优先 `/api/partner/v1`，只有返回 `partnerKeyMismatch` 时回退到 `/api/open/v1`。检查可用性、积分和专售限制。注册后设置 NS，审核中等待支付回调重试，驳回需人工跟进退款 |
 
-Noxc 使用开放接口密钥时，用户主动删除可尝试释放名称。合作专用接口没有删除操作。无法释放时会尝试重设委派并清理本地子区。自动扫描沿用暂停解析的策略，不能据此认定名称已释放。
+Noxc 开放接口支持主动释放名称；合作专用接口只支持重设委派。开放接口释放失败时不会自动改做第二种写操作。扫描处置不要求释放 Noxc 名称。重设失败或清理结果不确定时，保留本地域名与记录，不报告删除成功。参见[委派切换与异常核对](plugin-reconciliation.md)。
 
 后台配置的地址应是公网 HTTPS 站点，例如 `https://api.example.org`，不包含登录信息、路径、端口、查询参数或片段。后台配置的连接在实际拨号时检查目标 IP，拒绝内网、回环及链路本地地址，不跟随 HTTP 重定向。合作方 ID 允许 1 至 64 位英文字母、数字、下划线和短横线。API 密钥为不含空格的可打印 ASCII 字符，最长 4096 位。
 
 ## 部署与密钥
 
 1. 备份数据库。在仓库根目录的 `.env` 中设置 `PLUGIN_ENCRYPTION_KEY`。建议用 `openssl rand -hex 32` 生成随机值，单独备份，并给所有 API 实例设置相同的值。配置或更改服务器密钥后重新创建 API 容器。
-2. 使用 Compose 时执行 `docker compose up -d --build app frontend`。`app` 依赖 `migrate`，会按顺序执行到 [000043](../migrations/000043_oauth_identities_email_challenges.up.sql)。原有根域名的新绑定字段默认为空，继续使用原来的服务器。自行部署时先应用迁移，再更新 API 和前端。
+2. 使用 Compose 时执行 `docker compose up -d --build app frontend`。`app` 依赖 `migrate`，会按顺序执行本版本的迁移：内置驱动与个人配置使用 [000042](../migrations/000042_plugin_providers.up.sql)，多 OAuth 绑定与邮箱验证码使用 [000043](../migrations/000043_oauth_identities_email_challenges.up.sql)，沙箱包与独立配置使用 [000044](../migrations/000044_wasm_plugins.up.sql)，2.1 宿主授予、个人同意与隔离存储使用 [000047](../migrations/000047_wasm_host.up.sql)，插件上传与图标使用 [000048](../migrations/000048_plugin_upload_icons.up.sql)。原有根域名的新绑定字段默认为空，继续使用原来的服务器。自行部署时先应用迁移，再更新 API 和前端。
 3. 检查插件卡片显示的配置来源。内置 Zerexa 读取 `ZEREXA_API_BASE`、`ZEREXA_PARTNER_ID`、`ZEREXA_PARTNER_KEY`。内置 Noxc 读取 `NOXC_API_BASE`、`NOXC_PARTNER_KEY`。已使用这些变量的站点可继续使用，无需重新输入密钥。上传的插件不会继承内置凭据。
 
 后台配置优先于环境变量。`domain_plugins` 存储清单、状态、地址、合作方 ID 和经 AES-GCM 加密的密钥。后台列表与下载清单都不返回 API 密钥。服务器加密密钥不足 32 个字符时无法保存新凭据。密钥解密失败时对应插件停止接受新注册，界面提示恢复原加密密钥或重新录入凭据。
@@ -167,7 +173,7 @@ Noxc 使用开放接口密钥时，用户主动删除可尝试释放名称。合
 | `GET /api/user/plugins/{id}/domains/{domainID}/nameservers` | 返回本人活跃域名的 `domain` 和 `nameservers`，不修改委派 |
 | `PUT /api/domains/{domainID}/nameservers` | 确认后传入 `user_plugin_id` 与完整的 `nameservers` 数组。使用站点预设时改传 `plugin_id`。恢复默认时仅传 `{"use_default_nameservers":true}` |
 
-`GET /api/public/site-config` 的 `login_plugins` 只包含登录插件的 ID 和名称，`nameserver_plugins` 包含站点预设的 ID、名称和 NS。个人连接不会出现在公开接口里。
+`GET /api/public/site-config` 的 `login_plugins` 只包含登录插件的 ID、名称及可选的内置图标标识（`icon`），`nameserver_plugins` 包含站点预设的 ID、名称和 NS。个人连接不会出现在公开接口里。
 
 ## 如何支持新的 API 协议
 
@@ -177,3 +183,7 @@ Noxc 使用开放接口密钥时，用户主动删除可尝试释放名称。合
 2. 新登录协议参考 [services.go](../plugins/services.go)，云服务参考 [delegation.go](../plugins/delegation.go)。个人接入还需在 [personal.go](../plugins/personal.go) 明确允许的类型、权限和个人凭据用途。注册协议在 [drivers.go](../plugins/drivers.go) 实现 `driver` 的 `check`、`register`、`updateNS`、`remove`，接入 `Plugin.driver` 的分派和网络限制。异步审核需保留可重试与拒绝的区别。
 3. 在 [manifest.go](../plugins/manifest.go) 声明协议名，更新 [options.go](../plugins/options.go) 的配置校验和[配置表单](../web/features/views/PluginFields.jsx)。新增敏感字段时同步调整加密存储和脱敏测试。新增内置插件还要嵌入示例清单并通过新迁移添加默认行。
 4. 参考[服务商测试](../plugins/providers_test.go)和[账号隔离测试](../internal/handler/plugin_providers_test.go)，使用本地模拟上游覆盖冲突、缺失凭据、暂停、支付重试、改 NS 和删除。提交前运行 `make check` 和 `make web-build`。本地启动生产构建后，可在已安装 Playwright 的环境运行 `node web/scripts/smoke-plugins.cjs` 验证桌面和手机流程，测试会拦截所有 API 请求。
+
+### 登录与 NS 插件图标
+
+管理员可在插件卡片「设置图标」中选择内置图标或上传 PNG（最多 64 KiB、宽高均不超过 256）。PNG 由后端重新解码并等比缩至最长边 64 像素，只保存像素，不保留原文件或元数据，不加载远程 URL、SVG 或 HTML。图标是面向用户的公开品牌素材，不要上传私密图片。选择「默认」恢复清单图标或驱动默认图标。设置适用于原生 OAuth、DNS/委派/NS 预设和声明 `dns.nameservers` 的 WASM：登录按钮、站点或个人 NS 选择器、管理及个人卡片显示对应图标。管理员对 WASM 图标的修改绑定当前 digest；图标不修改包、配置密文、OAuth 身份、启停或授权。

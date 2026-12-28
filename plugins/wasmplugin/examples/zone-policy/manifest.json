@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "id": "zone-policy",
+  "name": "Nameserver Pool Policy",
+  "description": "Choose the published nameserver pool using independent Go code.",
+  "version": "1.0.0",
+  "runtime": "wasm",
+  "entrypoint": "plugin.wasm",
+  "host_api": "^2.0.0",
+  "icon": "network",
+  "capabilities": ["dns.nameservers"],
+  "permissions": {"network": [], "storage": false, "secrets": false},
+  "config": {"admin":"config.schema.json","user":"user-config.schema.json"}
+}

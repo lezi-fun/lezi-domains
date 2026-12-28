@@ -64,15 +64,17 @@ function EmptyDomains() {
 }
 
 export function Dashboard() {
-  const { t, session } = useUi()
+  const { t, session, config } = useUi()
   const { data, error, loading, reload } = useDomains()
+  const {data: external} = useJson<{has_zones:boolean}>(session?.signedIn && !config?.allow_external_domains ? "/external-domains/status" : null, true)
   const previous = useDomainPreview(data?.domains)
   const domains = data?.domains ?? (loading ? previous : undefined) ?? []
   return <Workspace>
     <div className="page-title dashboard-welcome">
       <div><h1>{session?.user ? t(`你好，${session.user.username}`, `Hello, ${session.user.username}`) : t('域名概览', 'Domain overview')}</h1>
         <p className="muted">{t('查看域名配额和最近登记的域名。', 'Review your domain quota and recent registrations.')}</p></div>
-      <Link className="button button-primary" href="/"><Plus size={17} aria-hidden />{t('查找新域名', 'Find a domain')}</Link>
+      <div className="action-row" style={{display:"flex",gap:8,flexWrap:"wrap"}}>{(config?.allow_external_domains || external?.has_zones) && <Link className="button" href="/external-domains"><Globe2 size={17} aria-hidden />{config?.allow_external_domains ? t("接入外部域名", "Connect an external domain") : t("管理外部域名","Manage external zones")}</Link>}
+      <Link className="button button-primary" href="/"><Plus size={17} aria-hidden />{t('查找新域名', 'Find a domain')}</Link></div>
     </div>
     {error ? <LoadError error={error} retry={reload} /> : null}
     {(loading || data) && <div className="stat-grid" aria-busy={loading}>

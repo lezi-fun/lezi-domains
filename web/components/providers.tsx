@@ -5,12 +5,13 @@ import { api, ApiError, sessionExpired, type Locale, type User } from '@/lib/api
 import { useJson } from '@/lib/client'
 
 interface SiteConfig {
+  allow_external_domains?: boolean
   site_name?: string
   currency_symbol?: string
   payment_configured?: boolean
   oauth?: { github?: boolean; google?: boolean; nodeloc?: boolean }
-  login_plugins?: { id: string; name: string }[]
-  nameserver_plugins?: { id: string; name: string; nameservers: string[] }[]
+  login_plugins?: { id: string; name: string; icon?: string }[]
+  nameserver_plugins?: { id: string; name: string; icon?: string; nameservers: string[] }[]
   default_nameservers?: string[]
   fossbilling?: { enabled: boolean; url: string }
 }

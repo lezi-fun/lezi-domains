@@ -3,7 +3,6 @@ package plugins
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -132,13 +131,14 @@ func (d noxcDriver) updateNS(ctx context.Context, domain *models.Domain, ns []st
 func (d noxcDriver) remove(ctx context.Context, domain *models.Domain, defaultNS []string, scanner bool) error {
 	// Preserve the scanner's non-release policy. Partner keys have no delete
 	// endpoint. An explicit user deletion may release names via the open API.
-	if !scanner && d.client.Delete(ctx, domain.FullDomain) == nil {
-		return nil
+	if !scanner {
+		err := d.client.Delete(ctx, domain.FullDomain)
+		if !errors.Is(err, noxc.ErrNoReleaseEndpoint) {
+			// Do not turn an ambiguous release result into a second operation.
+			return err
+		}
 	}
-	if err := d.updateNS(ctx, domain, defaultNS); err != nil {
-		fmt.Printf("Warning: noxc delegation reset failed for %s\n", domain.FullDomain)
-	}
-	return nil
+	return d.updateNS(ctx, domain, defaultNS)
 }
 
 // A gateway may echo request data in its error body. Only stable error

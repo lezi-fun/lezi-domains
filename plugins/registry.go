@@ -24,6 +24,7 @@ import (
 type Record struct {
 	ID           string `gorm:"primaryKey"`
 	Manifest     string
+	IconOverride string
 	Options      string
 	UserEnabled  bool
 	Enabled      bool
@@ -36,7 +37,8 @@ type Record struct {
 func (Record) TableName() string { return "domain_plugins" }
 
 type Plugin struct {
-	Kind string `json:"kind"`
+	IconOverride string `json:"icon_override,omitempty"`
+	Kind         string `json:"kind"`
 	Options
 	UserEnabled bool  `json:"user_enabled"`
 	Revision    int64 `json:"-"`
@@ -98,7 +100,7 @@ func (r Record) resolve(cfg *config.Config) (Plugin, error) {
 			return Plugin{}, errors.New("invalid stored manifest")
 		}
 	}
-	p := Plugin{UserEnabled: r.UserEnabled, Kind: m.Kind(), Revision: r.UpdatedAt.UnixNano(), Manifest: m, Builtin: builtin, Roots: []string{}, Source: "none"}
+	p := Plugin{IconOverride: r.IconOverride, UserEnabled: r.UserEnabled, Kind: m.Kind(), Revision: r.UpdatedAt.UnixNano(), Manifest: m, Builtin: builtin, Roots: []string{}, Source: "none"}
 	if r.Options != "" {
 		if err := json.Unmarshal([]byte(r.Options), &p.Options); err != nil {
 			return Plugin{}, ErrSettings
