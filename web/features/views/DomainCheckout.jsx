@@ -1,7 +1,8 @@
 'use client'
 
 import { SharedText, usePreview } from '@/components/shared-element'
-import { Fragment } from 'react'
+import { Fragment,useRef } from 'react'
+import RegistrarCheckoutFields,{registrarSelection} from './RegistrarCheckoutFields'
 import { observer } from 'mobx-react-lite'
 import clsx from 'clsx'
 import {
@@ -20,6 +21,7 @@ import { ArrowLeft, Globe, CheckCircle2, XCircle } from 'lucide-react'
 import PageHeader from '../components/ui/PageHeader'
 import YLoader from '../components/brand/YLoader'
 export default observer(function DomainCheckout(props) {
+  const registrarForm=useRef(null)
   const route = useRoute()
   const search = usePreview('search')
   const preview = search && search.label === route.query.subdomain && search.rootId === Number(route.query.root_domain_id)
@@ -150,6 +152,13 @@ export default observer(function DomainCheckout(props) {
       if (couponCode.value && priceInfo.value?.coupon_applied) {
         orderPayload.coupon_code = couponCode.value.trim()
       }
+      const registrar=registrarSelection(rootDomain.value,registrarForm.current)
+      if(registrar===null){registrarForm.current?.reportValidity();toast.error(locale.value==='zh-CN'?'请填写并核对服务商要求的资料。':'Review the required provider fields.');return}
+      if(registrar)orderPayload.registrar=registrar
+      if(rootDomain.value?.is_free){
+        await axios.post('/api/domains',{subdomain:subdomain.value,root_domain_id:rootDomainId.value,...(registrar?{registrar}:{}),...(orderPayload.coupon_code?{coupon_code:orderPayload.coupon_code}:{})})
+        router.push('/domains');return
+      }
       const orderResponse = await axios.post('/api/orders', orderPayload)
       const order = orderResponse.data.order
 
@@ -224,8 +233,9 @@ export default observer(function DomainCheckout(props) {
                     </p>
                   </div>
                 </section>
+                <RegistrarCheckoutFields key={rootDomain.value?.registrar_digest || rootDomainId.value} root={rootDomain.value} formRef={registrarForm} busy={creating.value}/>
                 {loading.value ? <YLoader label={t('uiUser.common.loading')} /> : <>
-                <section className="y-panel">
+                <section hidden={rootDomain.value?.is_free} className="y-panel">
                   <div className="y-panel-header">
                     <h2 className="y-h3">{t('uiUser.checkout.termTitle')}</h2>
                     <span className="font-mono text-sm text-y-muted">
@@ -423,7 +433,7 @@ export default observer(function DomainCheckout(props) {
                     {creating.value ? (
                       <span className="loading loading-spinner loading-sm" />
                     ) : (
-                      <span>{t('uiUser.checkout.pay')}</span>
+                      <span>{rootDomain.value?.is_free?(locale.value==='zh-CN'?'确认免费注册':'Confirm free registration'):t('uiUser.checkout.pay')}</span>
                     )}
                   </button>
                   <button

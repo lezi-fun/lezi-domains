@@ -187,3 +187,5 @@ Noxc 开放接口支持主动释放名称；合作专用接口只支持重设委
 ### 登录与 NS 插件图标
 
 管理员可在插件卡片「设置图标」中选择内置图标或上传 PNG（最多 64 KiB、宽高均不超过 256）。PNG 由后端重新解码并等比缩至最长边 64 像素，只保存像素，不保留原文件或元数据，不加载远程 URL、SVG 或 HTML。图标是面向用户的公开品牌素材，不要上传私密图片。选择「默认」恢复清单图标或驱动默认图标。设置适用于原生 OAuth、DNS/委派/NS 预设和声明 `dns.nameservers` 的 WASM：登录按钮、站点或个人 NS 选择器、管理及个人卡片显示对应图标。管理员对 WASM 图标的修改绑定当前 digest；图标不修改包、配置密文、OAuth 身份、启停或授权。
+
+- [Host-owned registrar and OAuth backend adapter packages (API 3.0)](backend-adapters.md): installation, exact HTTP contract, checkout fields, credential custody and readback.

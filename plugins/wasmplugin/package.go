@@ -20,19 +20,21 @@ const (
 )
 
 type Manifest struct {
-	SchemaVersion int         `json:"schema_version"`
-	ID            string      `json:"id"`
-	Name          string      `json:"name"`
-	Version       string      `json:"version"`
-	Runtime       string      `json:"runtime"`
-	HostAPI       string      `json:"host_api"`
-	Entrypoint    string      `json:"entrypoint"`
-	Capabilities  []string    `json:"capabilities"`
-	Icon          string      `json:"icon,omitempty"`
-	Description   string      `json:"description,omitempty"`
-	Permissions   Permissions `json:"permissions"`
+	Backend       *BackendSpec `json:"backend,omitempty"`
+	SchemaVersion int          `json:"schema_version"`
+	ID            string       `json:"id"`
+	Name          string       `json:"name"`
+	Version       string       `json:"version"`
+	Runtime       string       `json:"runtime"`
+	HostAPI       string       `json:"host_api"`
+	Entrypoint    string       `json:"entrypoint"`
+	Capabilities  []string     `json:"capabilities"`
+	Icon          string       `json:"icon,omitempty"`
+	Description   string       `json:"description,omitempty"`
+	Permissions   Permissions  `json:"permissions"`
 }
 type Package struct {
+	backendType             string
 	Manifest                Manifest
 	AdminSchema, UserSchema json.RawMessage
 	wasm                    []byte
@@ -53,7 +55,7 @@ var allowedIcon = map[string]bool{"globe": true, "network": true, "server": true
 func parseManifest(b []byte) (m Manifest, user bool, err error) {
 	v, ok := readJSON(b, MaxManifestSize)
 	d, _ := v.(map[string]any)
-	if !ok || !only(d, "schema_version", "id", "name", "description", "version", "runtime", "entrypoint", "host_api", "capabilities", "permissions", "config", "icon") {
+	if !ok || !only(d, "schema_version", "id", "name", "description", "version", "runtime", "entrypoint", "host_api", "capabilities", "permissions", "config", "icon", "backend") {
 		return m, false, ErrPackage
 	}
 	if e := json.Unmarshal(b, &m); e != nil || m.SchemaVersion != 2 || !slugRE.MatchString(m.ID) || !safeText(m.Name, 80) || !versionRE.MatchString(m.Version) || m.Runtime != "wasm" || m.Entrypoint != "plugin.wasm" || !validCapabilities(m.HostAPI, m.Capabilities) || !optionalText(d, "description", 320) {
@@ -62,10 +64,18 @@ func parseManifest(b []byte) (m Manifest, user bool, err error) {
 	if _, ok := d["icon"]; ok && !allowedIcon[m.Icon] {
 		return m, false, ErrPackage
 	}
+	if m.HostAPI == BackendAPI {
+		spec, ok := d["backend"].(map[string]any)
+		if !ok || !only(spec, "endpoints", "suffixes", "order_schema", "field_aliases") || !m.Backend.Valid(m.Capabilities[0]) {
+			return m, false, ErrPackage
+		}
+	} else if _, present := d["backend"]; present {
+		return m, false, ErrPackage
+	}
 	if val, exists := d["permissions"]; exists {
 		var valid bool
 		m.Permissions, valid = parsePermissions(val, m.HostAPI)
-		if !valid || (len(m.Permissions.HTTPWrite) != 0 && !slices.Contains(m.Capabilities, "plugin.task")) {
+		if !valid || (m.Backend != nil && m.Permissions.Any()) || (len(m.Permissions.HTTPWrite) != 0 && !slices.Contains(m.Capabilities, "plugin.task")) {
 			return m, false, ErrPackage
 		}
 	}
@@ -75,6 +85,9 @@ func parseManifest(b []byte) (m Manifest, user bool, err error) {
 	}
 	if x, ok := cfg["user"]; ok {
 		if x != "user-config.schema.json" {
+			return m, false, ErrPackage
+		}
+		if m.Backend != nil {
 			return m, false, ErrPackage
 		}
 		user = true
@@ -194,8 +207,15 @@ func ParsePackage(raw []byte) (*Package, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	module, ok := sanitizeWASM(files["plugin.wasm"])
-	if !ok || validateWASMPolicy(ctx, module, m.Permissions.Any()) != nil {
+	if !ok || validateWASMPolicy(ctx, module, m.Permissions.Any() || m.Backend != nil) != nil {
 		return nil, ErrModule
 	}
-	return &Package{Manifest: m, AdminSchema: files["config.schema.json"], UserSchema: u, admin: a, user: us, wasm: module, permissions: m.Permissions.clone(), capabilities: append([]string(nil), m.Capabilities...)}, nil
+	backendType := ""
+	if m.Backend != nil {
+		backendType = m.Capabilities[0]
+		if len(a.fields) != 0 {
+			return nil, ErrPackage
+		}
+	}
+	return &Package{backendType: backendType, Manifest: m, AdminSchema: files["config.schema.json"], UserSchema: u, admin: a, user: us, wasm: module, permissions: m.Permissions.clone(), capabilities: append([]string(nil), m.Capabilities...)}, nil
 }

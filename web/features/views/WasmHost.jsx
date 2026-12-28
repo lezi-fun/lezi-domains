@@ -11,6 +11,9 @@ import { permissionsFor } from './wasmPermissions'
 export function HostPermissions({p,personal=false}) {
   const {t}=useUi(), permissions=permissionsFor(p.manifest)
   if (!permissions) return <p role="alert">{t('此版本无法识别模块的权限声明，暂不能授权或运行。','This version cannot understand the permissions. Approval and execution are unavailable.')}</p>
+  if (permissions.backend) return <section className="review-details"><strong>{t('业务适配器 · 固定上游接口','Backend adapter · exact upstream endpoints')}</strong>
+    <p>{permissions.backend==='backend.oauth'?t('浏览器访问授权地址；仅令牌地址接收授权码、PKCE 和客户端密钥，用户信息地址只接收访问令牌。站点验证账号和邮箱。','The browser visits authorize. Only token receives the code, PKCE verifier and client secret; userinfo receives the access token. The site verifies local ownership.'):permissions.backend==='backend.registrar'?t('确认注册、修改 NS 或释放域名时，宿主使用此服务商专属 API 密钥调用以下地址。注册字段仅在创建时发送。','The host uses this provider’s API key for the listed endpoints. Registration fields are sent only on confirmed creation.'):t('宿主使用此商户专属凭据创建并核对付款。插件不能直接更改订单或余额。','The host uses this merchant’s scoped credentials to create and verify payments. The plugin cannot update balances or orders.')}</p>
+    <ul className="host-write-rules">{permissions.operations.map(o=><li key={o.key}><b>{o.key} · {o.method}</b> <code dir="ltr">{o.url}</code></li>)}</ul></section>
   if (!permissions.host) return <p className="wasm-no-host"><ShieldCheck size={16}/>{t('无宿主权限请求','No host permissions requested')}</p>
   return <ul className="host-permission-list">
     {!!permissions.network.length && <li><Globe2 aria-hidden="true" size={18}/><div><strong>{t('指定 HTTPS 主机','Selected HTTPS hosts')}</strong><p>{t('允许模块向所列主机发起 HTTPS 读取请求。模块读取的数据可能随请求发送给这些主机。','The module may issue HTTPS read requests to these hosts. Data visible to the module may be sent to them.')}</p><ul className="host-list">{permissions.network.map(h=><li key={h}><code>{h}</code></li>)}</ul></div></li>}

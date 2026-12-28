@@ -553,13 +553,35 @@ func InvokeWithHost(ctx context.Context, p *Package, scope, action string, confi
 	if e != nil || len(req) > MaxConfigSize+1024 {
 		return nil, ErrConfig
 	}
+	b, e := executeGuest(ctx, p, req, scope, action, clean["domain"], host, false)
+	if e != nil {
+		return nil, e
+	}
+	// Decode now and re-encode only the promised nameserver result; no wasm
+	// stack trace, vendor text, other data, or reference to guest memory escapes.
+	if dns {
+		return output(b)
+	}
+	v, valid := readJSON(b, maxResult)
+	obj, _ := v.(map[string]any)
+	msg, _ := obj["message"].(string)
+	if !valid || !only(obj, "message") || strings.TrimSpace(msg) == "" || !safeText(msg, 512) {
+		return nil, ErrResult
+	}
+	return json.Marshal(map[string]string{"message": msg})
+}
+
+func executeGuest(ctx context.Context, p *Package, req []byte, scope, action, domain string, host HostCall, backend bool) ([]byte, error) {
 	if !takeSlot() {
 		return nil, ErrBusy
 	}
 	defer freeSlot()
 	limit := executionTime
-	if p.permissions.Any() {
+	if p.permissions.Any() || backend || (scope == "backend-notification" && p.backendType == BackendPayment) {
 		limit = hostedTime
+	}
+	if backend {
+		limit = 7 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
@@ -570,8 +592,8 @@ func InvokeWithHost(ctx context.Context, p *Package, scope, action string, confi
 		return nil, ErrExecution
 	}
 	var calls *hostBridge
-	if p.permissions.Any() {
-		calls = &hostBridge{call: host, perms: p.permissions, scope: scope, action: action, domain: clean["domain"]}
+	if p.permissions.Any() || backend || (scope == "backend-notification" && p.backendType == BackendPayment) {
+		calls = &hostBridge{call: host, perms: p.permissions, scope: scope, action: action, domain: domain}
 		_, e = r.NewHostModuleBuilder(hostModule).NewFunctionBuilder().WithFunc(calls.dispatch).Export(hostImport).Instantiate(ctx)
 		if e != nil {
 			return nil, ErrExecution
@@ -604,7 +626,7 @@ func InvokeWithHost(ctx context.Context, p *Package, scope, action string, confi
 	if calls != nil {
 		calls.active = false
 	}
-	if e != nil || ctx.Err() != nil || len(res) != 1 || (calls != nil && calls.failed) {
+	if e != nil || ctx.Err() != nil || len(res) != 1 || (calls != nil && calls.failed) || (backend && (calls == nil || calls.count != 1)) {
 		return nil, ErrExecution
 	}
 	ptr, size := uint32(res[0]>>32), uint32(res[0])
@@ -615,16 +637,5 @@ func InvokeWithHost(ctx context.Context, p *Package, scope, action string, confi
 	if !ok {
 		return nil, ErrResult
 	}
-	// Decode now and re-encode only the promised nameserver result; no wasm
-	// stack trace, vendor text, other data, or reference to guest memory escapes.
-	if dns {
-		return output(b)
-	}
-	v, valid := readJSON(b, maxResult)
-	obj, _ := v.(map[string]any)
-	msg, _ := obj["message"].(string)
-	if !valid || !only(obj, "message") || strings.TrimSpace(msg) == "" || !safeText(msg, 512) {
-		return nil, ErrResult
-	}
-	return json.Marshal(map[string]string{"message": msg})
+	return append([]byte(nil), b...), nil
 }

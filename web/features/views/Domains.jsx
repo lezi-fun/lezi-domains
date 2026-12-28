@@ -66,7 +66,7 @@ import { Dnssec as DnssecCard } from '@/components/dnssec'
 
 function DomainTitle({ domain }) {
   return <span className="y-domain break-anywhere text-2xl leading-8 tracking-[-0.02em]">
-    <SharedText name={`domain-${domain.id}`}>{domain.full_domain}</SharedText>
+    <SharedText name={`domain-${domain.id}`}>{domain.full_domain}</SharedText>{domain.root_domain?.provider_name && <small className="ml-1 text-sm font-normal text-y-muted">· {domain.root_domain.provider_name}</small>}
   </span>
 }
 
@@ -1329,7 +1329,7 @@ export default observer(function Domains(props) {
                           isRestricted(row.domain) ? 'text-y-muted' : 'text-y-text',
                         )}
                       >
-                        {row.domain.full_domain}
+                        {row.domain.full_domain}{row.domain.root_domain?.provider_name && <small className="ml-1 text-y-muted">· {row.domain.root_domain.provider_name}</small>}
                       </span>
                       <span
                         className={clsx(

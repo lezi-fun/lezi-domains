@@ -97,6 +97,10 @@ func (h *DomainHandler) annotateProviders(roots []models.RootDomain) error {
 		if plugins.External(rd) {
 			plugin := byID[rd.Provider]
 			rd.ProviderName = plugin.Manifest.Name
+			if plugin.Manifest.Backend != nil && plugin.Kind == plugins.Registrar {
+				rd.RegistrarDigest = plugin.Manifest.BackendDigest
+				rd.RegistrarSchema = plugin.Manifest.Backend.OrderSchema
+			}
 			rd.ProviderPaused = plugin.Kind != plugins.Registrar || !plugin.Enabled
 		}
 	}
@@ -391,6 +395,11 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 
 	fullDomain := fmt.Sprintf("%s.%s", req.Subdomain, rootDomain.Domain)
 
+	registrarSnapshot, snapErr := plugins.PrepareRegistrar(h.db, h.cfg, &rootDomain, userID, req.Subdomain, req.Registrar)
+	if snapErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": snapErr.Error()})
+		return
+	}
 	// 检查是否已存在活跃记录（未软删除）
 	var existingDomain models.Domain
 	if err := h.db.Where("full_domain = ?", fullDomain).First(&existingDomain).Error; err == nil {
@@ -457,7 +466,9 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 		usedCoupon = &coupon
 	}
 
-	if !precheckPlugin(c, h.db, h.cfg, &rootDomain, req.Subdomain) {
+	// A previous adapter write may have completed before the host transaction
+	// committed. Fulfillment rechecks owner, intent and NS under the dispatch fence.
+	if registrarSnapshot == "" && !precheckPlugin(c, h.db, h.cfg, &rootDomain, req.Subdomain) {
 		return
 	}
 
@@ -578,7 +589,7 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 			return err
 		}
 
-		if err := plugins.Register(tx, h.cfg, &rootDomain, user.ID, req.Subdomain, true); err != nil {
+		if err := plugins.RegisterWithIntent(tx, h.cfg, &rootDomain, user.ID, req.Subdomain, true, registrarSnapshot, nil); err != nil {
 			return err
 		}
 		// 重新加载域名关联数据
@@ -587,6 +598,8 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 
 	if err != nil {
 		switch {
+		case errors.Is(err, plugins.ErrBackendUnknown):
+			c.JSON(http.StatusConflict, gin.H{"error": plugins.ErrBackendUnknown.Error(), "code": "provider_unconfirmed"})
 		case errors.Is(err, errQuotaExceeded):
 			c.JSON(http.StatusForbidden, gin.H{
 				"error":          "Domain quota exceeded. Please use a coupon or purchase a domain.",
@@ -706,6 +719,25 @@ func (h *DomainHandler) ListMyDomains(c *gin.Context) {
 		return
 	}
 
+	// Only a host-verified public label appears in a domain list, never
+	// manifests, provider credentials, or upstream URLs.
+	roots := make([]models.RootDomain, 0, len(domains))
+	for _, d := range domains {
+		if d.RootDomain != nil {
+			roots = append(roots, *d.RootDomain)
+		}
+	}
+	if err := h.annotateProviders(roots); err == nil {
+		labels := make(map[uint]string, len(roots))
+		for _, rd := range roots {
+			labels[rd.ID] = rd.ProviderName
+		}
+		for i := range domains {
+			if rd := domains[i].RootDomain; rd != nil {
+				rd.ProviderName = labels[rd.ID]
+			}
+		}
+	}
 	// 获取域名的扫描摘要
 	domainIDs := make([]uint, len(domains))
 	for i, domain := range domains {
@@ -3102,7 +3134,14 @@ func (h *DomainHandler) AdminCreateDomainForUser(c *gin.Context) {
 		return
 	}
 
-	if !precheckPlugin(c, h.db, h.cfg, &rootDomain, req.Subdomain) {
+	registrarSnapshot, snapErr := plugins.PrepareRegistrar(h.db, h.cfg, &rootDomain, user.ID, req.Subdomain, req.Registrar, "admin")
+	if snapErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": snapErr.Error()})
+		return
+	}
+	// A previous adapter write may have completed before the host transaction
+	// committed. Fulfillment rechecks owner, intent and NS under the dispatch fence.
+	if registrarSnapshot == "" && !precheckPlugin(c, h.db, h.cfg, &rootDomain, req.Subdomain) {
 		return
 	}
 
@@ -3169,7 +3208,7 @@ func (h *DomainHandler) AdminCreateDomainForUser(c *gin.Context) {
 			return err
 		}
 
-		if err := plugins.Register(tx, h.cfg, &rootDomain, user.ID, req.Subdomain, true); err != nil {
+		if err := plugins.RegisterWithIntent(tx, h.cfg, &rootDomain, user.ID, req.Subdomain, true, registrarSnapshot, nil, "admin"); err != nil {
 			return err
 		}
 		return tx.Preload("RootDomain").First(&domain, domain.ID).Error

@@ -6,9 +6,10 @@ import (
 
 // Order 订单模型
 type Order struct {
-	ID          uint   `gorm:"primarykey" json:"id"`
-	OrderNumber string `gorm:"size:32;unique;not null" json:"order_number"`
-	UserID      uint   `gorm:"not null;index" json:"user_id"`
+	RegistrarSnapshot string `gorm:"type:text;not null;default:''" json:"-"`
+	ID                uint   `gorm:"primarykey" json:"id"`
+	OrderNumber       string `gorm:"size:32;unique;not null" json:"order_number"`
+	UserID            uint   `gorm:"not null;index" json:"user_id"`
 
 	// Domain information
 	Subdomain    string `gorm:"size:63;not null" json:"subdomain"`
@@ -53,11 +54,12 @@ func (Order) TableName() string {
 
 // OrderCreateRequest 创建订单请求
 type OrderCreateRequest struct {
-	Subdomain    string  `json:"subdomain" binding:"required,min=3,max=63"`
-	RootDomainID uint    `json:"root_domain_id" binding:"required"`
-	Years        int     `json:"years" binding:"omitempty,min=0,max=10"`
-	IsLifetime   bool    `json:"is_lifetime"`
-	CouponCode   *string `json:"coupon_code"`
+	Registrar    *RegistrarInput `json:"registrar,omitempty"`
+	Subdomain    string          `json:"subdomain" binding:"required,min=3,max=63"`
+	RootDomainID uint            `json:"root_domain_id" binding:"required"`
+	Years        int             `json:"years" binding:"omitempty,min=0,max=10"`
+	IsLifetime   bool            `json:"is_lifetime"`
+	CouponCode   *string         `json:"coupon_code"`
 }
 
 // OrderCalculateRequest 计算价格请求

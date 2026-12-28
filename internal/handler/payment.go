@@ -532,7 +532,7 @@ func (h *PaymentHandler) processSuccessfulPayment(
 			}
 
 			// 合作方后缀先在上游注册（幂等），失败回滚等回调重试
-			if err := plugins.Register(tx, h.cfg, &rd, order.UserID, order.Subdomain, false); err != nil {
+			if err := plugins.RegisterWithIntent(tx, h.cfg, &rd, order.UserID, order.Subdomain, false, order.RegistrarSnapshot, nil, order.OrderNumber); err != nil {
 				return err
 			}
 
@@ -892,7 +892,7 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 		DNSSynced:             false,
 	}
 
-	if err := plugins.Register(tx, h.cfg, &rd, order.UserID, order.Subdomain, true); err != nil {
+	if err := plugins.RegisterWithIntent(tx, h.cfg, &rd, order.UserID, order.Subdomain, true, order.RegistrarSnapshot, nil, order.OrderNumber); err != nil {
 		return err
 	}
 
