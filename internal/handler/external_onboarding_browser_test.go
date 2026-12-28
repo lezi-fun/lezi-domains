@@ -38,6 +38,11 @@ func TestExternalOnboardingBrowser(t *testing.T) {
 	if err := db.Create(&models.SystemSetting{SettingKey: extSetting, SettingValue: "true"}).Error; err != nil {
 		t.Fatal(err)
 	}
+	// This represents the existing failed import in the reported member UI:
+	// old account marker persisted, no imported RRsets, no authority yet.
+	if err := db.Create(&models.ExternalDomain{UserID: u.ID, Name: "lab3.member-fixture.net", Marker: "feok-ext-" + strings.Repeat("a", 48), State: "preparing", ImportPlan: "[]"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	cfg := testConfig()
 	cfg.DNS.DefaultNS1 = "ns1.edge.net"
 	cfg.DNS.DefaultNS2 = "ns2.edge.net"
@@ -55,7 +60,7 @@ func TestExternalOnboardingBrowser(t *testing.T) {
 			}
 			return []dnsmessage.Resource{extTestAnswer("_lezi-verify."+n, typ, &dnsmessage.TXTResource{TXT: []string{q.Token}})}, nil
 		}
-		if (n == "test.lezi.chat" || n == "domain-fixture.co.uk" || n == "lab2.member-fixture.net" || n == "lab3.member-fixture.net") && typ == dnsmessage.TypeA {
+		if (n == "test.lezi.chat" || n == "lab2.member-fixture.net") && typ == dnsmessage.TypeA {
 			return []dnsmessage.Resource{extTestAnswer(n, typ, &dnsmessage.AResource{A: [4]byte{192, 0, 2, 7}})}, nil
 		}
 		return nil, nil
@@ -93,7 +98,7 @@ func TestExternalOnboardingBrowser(t *testing.T) {
 		t.Fatalf("local browser failed: %v\n%s", err, out)
 	}
 	t.Log(string(out))
-	if pd.creates != 4 || pd.patches != 4 {
+	if pd.creates != 4 || pd.patches != 2 {
 		t.Fatal("unexpected fixture writes:", pd.creates, pd.patches)
 	}
 }
