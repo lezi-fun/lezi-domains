@@ -44,3 +44,8 @@
 本地真实向导端到端：启动构建后的 Next 预览后设置 `FEOK_EXTERNAL_BROWSER_E2E=1 FEOK_PREVIEW_ORIGIN=http://127.0.0.1:3001`，运行 `go test ./internal/handler -run '^TestExternalOnboardingBrowser$' -count=1 -v`。Chromium 从工作台点击接入，覆盖中英文、明暗色、减弱动态、错误反馈、确认、子域/注册域名的不同委派指引。仅使用本机合成用户、DNS 和权威区。
 
 空区回归：`go test ./internal/handler -run "TestExternalEmptyImportRecovery|TestExternalCompactMarker"` 覆盖严格 40 字符限制、新区、旧待确认申请、丢失回包、错误标记和 SOA/NS 读回失败等场景。实际浏览器回归另含 0 条记录的首次导入和旧计划恢复。
+
+
+### 与站内域名共用解析工作台
+
+域名详情的 DNS 记录区使用同一个编辑器、列布局、移动端记录卡片、筛选、保存和删除确认。外接域名的记录直接读取并写回已核验归属的权威区域，不调用站内注册域名的解析或 DNSSEC 接口。一个 RRset 中的多个值可在同一表单编辑（MX/SRV 各有自己的优先级），TTL 保留权威范围；更新和删除仍须提交读回的版本。外接域名不支持根 CNAME、ALIAS、独立记录启停或自动修改父区 NS/DS，以上操作只在支持它们的站内域名出现。保存遇到冲突或未确认结果时，必须先刷新权威快照再重新操作。

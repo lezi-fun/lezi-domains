@@ -62,7 +62,7 @@ const outputs = process.env.FEOK_LOCAL_SCREENSHOTS
       if(i===1)await page.getByText(L(/可在注册商将本域名/,/set these authoritative nameservers at your registrar/)).waitFor()
       else await page.getByText(L(/不要更改整个主域名/,/Do not change the registered domain/)).waitFor()
       assert.equal(confirmations,1)
-      if(empty)await page.getByText(L('尚无可编辑记录。','No editable records yet.')).waitFor()
+      if(empty)await page.getByText(L('还没有 DNS 记录。','No DNS records yet.')).waitFor()
       else await page.locator('.hosted-record').getByText('192.0.2.7').waitFor()
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
       assert.match(page.url(),/\/domains\?d=hosted-\d+&setup=1/)

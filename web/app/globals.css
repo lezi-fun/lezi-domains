@@ -203,14 +203,20 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
 .domain-meta { color: var(--muted); font-size: .89rem; }
 .domain-meta b { margin-inline: 3px 9px; color: var(--ink); }
 .legacy-link { display: inline-flex; align-items: center; gap: 5px; width: fit-content; }
-.record-table { overflow: auto; }
+.record-table { overflow: auto; min-width: 0; max-width: 100%; }
 .record-table table { width: 100%; min-width: 555px; table-layout: fixed; border-collapse: collapse; text-align: left; }
 .record-table th, .record-table td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .record-table th { color: var(--muted); font-size: .83rem; font-weight: 600; }
 .record-table th:nth-child(1) { width: 20%; }
 .record-table th:nth-child(3) { width: 12%; }
 .record-table th:nth-child(4), .record-table th:nth-child(5) { width: 16%; }
-.record-table td { font-size: .85rem; }
+.record-table td { font-size: .85rem; overflow-wrap: anywhere; }
+.record-value { display: block; overflow-wrap: anywhere; }
+.record-extra-value { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .7rem; align-items: end; }
+.dns-editor .section-heading, .dns-editor .section-heading > .row { flex-wrap: wrap; }
+.dns-editor .record-form { animation: record-form-enter .18s var(--ease-out) both; }
+@keyframes record-form-enter { from { opacity: .65; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .dns-editor .record-form { animation: none; } }
 .record-type { display: inline-block; margin-right: 6px; padding: 1px 5px; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--raised); color: var(--accent); }
 .record-filter { max-width: 300px; }
 .record-form { padding: 14px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--raised); }

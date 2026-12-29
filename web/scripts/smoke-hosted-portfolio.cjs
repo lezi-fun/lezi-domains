@@ -52,12 +52,12 @@ if(origin.protocol!=='http:'||!['localhost','127.0.0.1'].includes(origin.hostnam
   await r(hosted.name).click();await page.waitForURL(/d=hosted-7$/);await page.reload();await b('添加记录').waitFor()
   if(width<500){assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)); assert(await page.locator('.domain-detail').evaluate(el=>el.getBoundingClientRect().top < innerHeight))}
   await b('添加记录').click();await page.getByLabel(/主机名/).fill('_verify');await page.getByRole('combobox',{name:'记录类型'}).click();await page.getByRole('option',{name:'TXT',exact:true}).click()
-  await page.getByLabel(/记录值（每行一个）/).fill('plain text\n"kept" "chunks"');await b('保存记录').click()
+  await page.getByLabel('记录值',{exact:true}).fill('plain text');await b('添加记录值').click();await page.getByLabel('记录值',{exact:true}).last().fill('"kept" "chunks"');await b('保存记录').click()
   const txt=page.locator('.hosted-record').filter({hasText:'_verify'})
   await txt.getByText('"plain text"',{exact:true}).waitFor()
   await page.getByRole('searchbox',{name:'筛选记录'}).fill('plain text');assert.equal(await page.locator('.hosted-record').count(),1);await page.getByRole('searchbox',{name:'筛选记录'}).fill('')
   await txt.getByRole('button',{name:'编辑'}).click();failOne=true;await b('保存记录').click();await page.getByRole('alert').filter({hasText:'记录已变化'}).waitFor();assert.equal(writes.length,2)
-  await b('取消').click();await b('刷新').click();await txt.getByRole('button',{name:'编辑'}).click();await page.getByLabel(/记录值（每行一个）/).fill('next');await b('保存记录').click();await txt.getByText('"next"',{exact:true}).waitFor()
+  assert(await b('保存记录').isDisabled());await b('取消').click();await b('刷新').click();await txt.getByRole('button',{name:'编辑'}).click();await b('移除此值').click();await page.getByLabel('记录值',{exact:true}).fill('next');await b('保存记录').click();await txt.getByText('"next"',{exact:true}).waitFor()
   await txt.getByRole('button',{name:'删除'}).click();assert.equal(writes.length,3);await b('确认删除').click();await txt.waitFor({state:'detached'})
   await r(pending.name).click();await page.getByRole('heading',{name:'导入尚未确认'}).waitFor();assert.equal(await b('添加记录').count(),0);assert(!seen.includes('GET /api/external-domains/8/records'))
   if(width===320){ready=true;await page.reload();await page.getByRole('link',{name:'继续验证与导入'}).click();await page.getByLabel('域名或子域名',{exact:true}).waitFor();assert.equal(await page.getByLabel('域名或子域名',{exact:true}).inputValue(),pending.name)}
