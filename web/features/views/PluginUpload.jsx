@@ -6,15 +6,16 @@ import {useUi} from '@/components/providers'
 import {ChoiceSelect} from '@/components/choice-select'
 import axios from '../utils/axios'
 import {HostPermissions} from './WasmHost'
-import {permissionsFor} from './wasmPermissions'
+import {archiveDigest, importFailure, importReceipt, matchInstalled, reviewedImport} from './pluginImport'
 
 const KiB=1024, MiB=KiB*KiB
 const cap=(n,upper,legacy)=>Number.isSafeInteger(n)&&n>0?Math.min(n,upper):legacy
 const displaySize=n=>n>=MiB?Number((n/MiB).toFixed(2))+' MiB':n>=KiB?Number((n/KiB).toFixed(1))+' KiB':n+' B'
 const emptySchema={type:'object',properties:{},additionalProperties:false}
-export default function PluginUpload({path,wasmPath,wasm,nativeLimit,busy,error,onClose,onSave}) {
+export default function PluginUpload({path,wasmPath,wasm,reloadWasm,nativeLimit,busy,error,onClose,onSave}) {
   const {t}=useUi()
   const ref=useRef(null), safeFocus=useRef(null),guard=useRef(false)
+  const [pending,setPending]=useState(null), [localError,setLocalError]=useState('')
   const [review,setReview]=useState(null),[ack,setAck]=useState(false)
   useEffect(()=>{if(review)safeFocus.current?.focus()},[review])
   const [file,setFile]=useState(null),[advanced,setAdvanced]=useState(false)
@@ -33,7 +34,7 @@ export default function PluginUpload({path,wasmPath,wasm,nativeLimit,busy,error,
   const ready=!!file&&!issue&&(!raw||(advanced?!!(side.manifest&&side.admin_schema):/^[a-z][a-z0-9-]{0,19}$/.test(id)&&id!=='local'&&!!name.trim()&&/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version)&&!!ability))
   useEffect(()=>{const el=ref.current;el.showModal();return()=>el.close()},[])
   function choose(f){
-    setReview(null);setAck(false);setFile(f);setSide({});setPct(null);setAdvanced(false);setAbility('');setVersion('1.0.0')
+    setPending(null);setLocalError('');setReview(null);setAck(false);setFile(f);setSide({});setPct(null);setAdvanced(false);setAbility('');setVersion('1.0.0')
     const stem=(f?.name||'').replace(/\.[^.]+$/,'')
     setName(stem.slice(0,80));setId(stem.toLowerCase().replace(/[^a-z0-9-]/g,'-').slice(0,20))
   }
@@ -52,19 +53,65 @@ export default function PluginUpload({path,wasmPath,wasm,nativeLimit,busy,error,
       data.set('import_action',review?'confirm-review':'check-or-install')
       if(review)data.set('review_digest',review.digest)
     }
+    setLocalError('')
     Promise.resolve(onSave(async()=>{
-      try{return await axios.post(binary?wasmPath:path,data,{timeout:135000,onUploadProgress:e=>{if(e.total)setPct(Math.min(100,Math.floor(e.loaded/e.total*100)))}})}
+      const send=()=>axios.post(binary?wasmPath:path,data,{timeout:135000,onUploadProgress:e=>{if(e.total)setPct(Math.min(100,Math.floor(e.loaded/e.total*100)))}})
+      if(!binary)return send()
+      // A digest from review covers the canonical package (also for raw WASM).
+      // Without a review, the exact .ldplugin bytes can be identified locally.
+      const known={id:review?.manifest.id,digest:review?.digest||await archiveDigest(file)}
+      // An already displayed file may have been uninstalled in another tab.
+      // Verify against a fresh list before reporting that it is still present.
+      if(matchInstalled(wasm?.plugins,known)){
+        const present=matchInstalled((await reloadWasm())?.plugins,known)
+        if(present)return {verifiedPlugin:present}
+      }
+      let response
+      try{response=await send()}
       catch(err){
-        const response=err.response?.data, r=response?.review, p=permissionsFor(r?.manifest)
-        if(binary && !review && err.response?.status===428 && response?.code==='plugin_import_review' &&
-          r && /^[a-f0-9]{64}$/.test(r.digest) && p?.host && typeof r.personal==='boolean' &&
-          [r.admin_fields,r.user_fields].every(xs=>Array.isArray(xs)&&xs.every(x=>typeof x==='string'))){
-          setReview(r);setAck(false);setPct(null);return {reviewPending:true}
+        const status=err.response?.status, r=reviewedImport(err.response?.data)
+        if(!review&&status===428&&r&&(!known.digest||known.digest===r.digest)){
+          if(matchInstalled(wasm?.plugins,{id:r.manifest.id,digest:r.digest})){
+            const present=matchInstalled((await reloadWasm())?.plugins,{id:r.manifest.id,digest:r.digest})
+            if(present)return {verifiedPlugin:present}
+          }
+          setReview(r);setAck(false);setPct(null);return {keepOpen:true}
         }
+        if(status===409&&(!err.response?.data?.code||err.response?.data?.code==='plugin_id_taken')){
+          const match=matchInstalled((await reloadWasm())?.plugins,known)
+          if(match)return {verifiedPlugin:match}
+        }
+        const msg=importFailure(err,t)
+        if(msg){setLocalError(msg);return {keepOpen:true}}
+        // A transport error or ambiguous server/proxy response must not cause
+        // a second write. Recover by a fresh authenticated GET only.
+        if(!status||status===408||(status>=500&&err.response?.data?.code!=='plugin_upload_busy'))return reconcile(known,false)
         throw err
       }
+      const receipt=importReceipt(response,known)
+      return reconcile(receipt||known,!!receipt)
     },binary)).finally(()=>{guard.current=false})
   }
+  async function reconcile(expected,accepted) {
+    const fresh=await reloadWasm()
+    const match=matchInstalled(fresh?.plugins,expected)
+    if(match)return {verifiedPlugin:match,newlyAccepted:accepted}
+    setPending({expected,accepted,unavailable:!fresh})
+    return {keepOpen:true}
+  }
+  function recheck(e){
+    e.preventDefault();if(busy||guard.current||!pending)return
+    guard.current=true
+    Promise.resolve(onSave(()=>reconcile(pending.expected,pending.accepted),true)).finally(()=>{guard.current=false})
+  }
+  if(pending)return <dialog ref={ref} className="plugin-modal upload-plugin" aria-labelledby="receipt-title" onCancel={e=>{e.preventDefault();if(!busy)onClose()}}>
+    <form onSubmit={recheck}><header><h2 id="receipt-title">{t('核对插件安装','Check plugin installation')}</h2></header>
+      <p>{pending.accepted?t('服务端已接受安装，但列表尚未核对成功。','The API accepted installation, but it has not been verified in the list.'):t('没有收到有效安装回执，不能判断本次是否已安装。','No valid installation receipt was received. This request’s result is not yet known.')}</p>
+      <p role="status">{!pending.expected.digest?t('缺少可校验的文件摘要，请关闭并人工核对模块列表，不要重复上传。','No verifiable package digest is available. Close and inspect the module list; do not re-upload.'):pending.unavailable?t('目前无法读取模块列表。可再次核对，不会重复提交。','The module list is unavailable. Checking again never resubmits the upload.'):t('最新列表中尚未找到相同文件。再次核对只读取列表，不会重复上传。','The latest list does not show this exact package. Checking again reads the list without uploading.')}</p>
+      {pending.expected.digest&&<code className="review-digest" dir="ltr">{pending.expected.digest}</code>}
+      <footer><button type="button" disabled={busy} className="button button-quiet" onClick={onClose}>{t('关闭','Close')}</button>{pending.expected.digest&&<button type="submit" disabled={busy} className="button button-primary">{t('重新核对列表','Check list again')}</button>}</footer>
+    </form>
+  </dialog>
   if(review)return <dialog ref={ref} className="plugin-modal upload-plugin import-review" aria-labelledby="risk-title" onCancel={e=>{e.preventDefault();if(!busy)onClose()}}>
     <form onSubmit={submit}>
       <header><div><small className="review-kicker"><ShieldCheck size={14}/>{t('导入前审核','Pre-install review')}</small><h2 id="risk-title">{t('核对插件权限','Review plugin access')}</h2></div><button type="button" className="icon-button" disabled={busy} aria-label={t('关闭','Close')} onClick={onClose}><X size={18}/></button></header>
@@ -76,7 +123,7 @@ export default function PluginUpload({path,wasmPath,wasm,nativeLimit,busy,error,
       </section>
       <p className="plugin-note"><ShieldCheck size={17}/>{t('确认仅安装此文件，默认暂停；不会运行插件、访问外部服务或替用户授予权限。','Confirmation installs this file paused. It does not execute the plugin, contact an external service or grant access for anyone.')}</p>
       <label className="host-check"><input type="checkbox" checked={ack} disabled={busy} onChange={e=>setAck(e.target.checked)}/><span>{t('我已核对访问范围，理解可能的影响。','I reviewed the access scope and understand the potential effects.')}</span></label>
-      {error && <p role="alert">{error}</p>}
+      {(localError||error) && <p role="alert">{localError||error}</p>}
       <footer><button type="button" className="button button-quiet" ref={safeFocus} disabled={busy} onClick={onClose}>{t('取消安装','Cancel installation')}</button><button type="submit" className="button button-primary" disabled={!ack||busy}>{busy?<LoaderCircle size={16} className="animate-spin"/>:<ShieldCheck size={16}/>} {t('确认安装','Confirm installation')}</button></footer>
     </form>
   </dialog>
@@ -101,7 +148,7 @@ export default function PluginUpload({path,wasmPath,wasm,nativeLimit,busy,error,
           <small>{t('仅适用于无参数、无宿主权限的 Lezi ABI 模块。需要配置字段、个人使用或宿主能力时，选择开发者清单。','For Lezi ABI modules without settings or host access. Choose Developer manifest for configuration fields, personal use or host capabilities.')}</small></>}
       </section>}
       {binary&&<p className="plugin-note"><ShieldCheck size={16}/>{t('安装只验证模块，不会运行或授予权限。','Installation validates the module without executing it or granting access.')}</p>}
-      {(issue||error)&&<p role="alert">{issue||error}</p>}
+      {(issue||localError||error)&&<p role="alert">{issue||localError||error}</p>}
       {busy&&<div className="upload-status" role="status"><progress max="100" value={pct??undefined}/><small>{pct===100?t('传输完成，正在等待服务端校验…','Transferred. Waiting for server validation…'):t('正在上传','Uploading')+(pct==null?'…':' '+pct+'%')}</small></div>}
       <footer><button type="button" disabled={busy} onClick={onClose} className="button button-quiet">{t('取消','Cancel')}</button><button disabled={!ready||busy} className="button button-primary">{busy?<LoaderCircle size={16} className="animate-spin"/>:<Upload size={16}/>} {t('安装插件','Install plugin')}</button></footer>
     </form>

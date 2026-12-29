@@ -127,6 +127,32 @@ func wasmBody(c *gin.Context, fields map[string]any) bool {
 
 var uploadSlots = make(chan struct{}, 1)
 
+func uploadFailure(c *gin.Context, err error) {
+	type reason struct {
+		is            error
+		status        int
+		code, message string
+	}
+	for _, r := range []reason{
+		{wasmstore.ErrImportID, 409, "plugin_id_taken", "插件 ID 已存在或保留；没有覆盖已有插件"},
+		{wasmstore.ErrImportDigest, 409, "plugin_review_changed", "文件与审核时不一致，请重新审核"},
+		{wasmstore.ErrImportCapacity, 409, "plugin_registry_full", "插件仓库容量已满"},
+		{wasmstore.ErrImportMetadata, 422, "plugin_backend_metadata", "服务商名称或说明不符合宿主限制"},
+		{wasmstore.ErrInvalid, 400, "plugin_package_invalid", "插件包、清单或配置结构不符合规范"},
+	} {
+		if errors.Is(err, r.is) {
+			c.JSON(r.status, gin.H{"code": r.code, "error": r.message})
+			return
+		}
+	}
+	if errors.Is(err, wasmstore.ErrBusy) {
+		c.Header("Retry-After", "2")
+		c.JSON(503, gin.H{"code": "plugin_upload_busy", "error": "插件上传正忙，请稍候再试"})
+		return
+	}
+	wasmResult(c, err)
+}
+
 func (h wasmEndpoints) upload(c *gin.Context) {
 	// Limit large uploads separately from the four runtime slots and never
 	// extend the server-wide timeout for unrelated requests.
@@ -134,7 +160,7 @@ func (h wasmEndpoints) upload(c *gin.Context) {
 	case uploadSlots <- struct{}{}:
 		defer func() { <-uploadSlots }()
 	default:
-		wasmResult(c, wasmstore.ErrBusy)
+		uploadFailure(c, wasmstore.ErrBusy)
 		return
 	}
 	const maxWire = wasmplugin.MaxPackageSize + (64 << 10)
@@ -257,7 +283,7 @@ func (h wasmEndpoints) upload(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		wasmResult(c, err)
+		uploadFailure(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"id": id, "digest": digest})

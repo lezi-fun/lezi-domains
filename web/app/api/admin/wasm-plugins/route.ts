@@ -6,7 +6,7 @@ export const dynamic = 'force-dynamic'
 const maxWire = 32 * 1024 * 1024 + 65536
 const target = new URL('/api/admin/wasm-plugins', process.env.FEOK_UPLOAD_API_ORIGIN)
 let uploads = 0
-const fail = (status: number, error: string) => Response.json({error}, {status,headers:{'Cache-Control':'private, no-store'}})
+const fail = (status: number, error: string, code?: string) => Response.json({error,code}, {status,headers:{'Cache-Control':'private, no-store'}})
 
 async function route(req: Request) {
   const upload = req.method === 'POST'
@@ -22,7 +22,7 @@ async function route(req: Request) {
     if (!/^multipart\/form-data\s*;/i.test(media) || !req.body || req.headers.has('Content-Encoding')) return fail(415, '需要 multipart 插件文件')
     const length = req.headers.get('Content-Length')
     if (length !== null && (!/^\d+$/.test(length) || Number(length) > maxWire)) return fail(413, '插件上传超过 32 MiB 上限')
-    if (uploads >= 2) return fail(503, '插件上传正忙，请稍后再试')
+    if (uploads >= 2) return fail(503, '插件上传正忙，请稍后再试','plugin_upload_busy')
     uploads++
     headers.set('Content-Type', media)
     let size = 0

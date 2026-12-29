@@ -9,11 +9,14 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"opendomain/internal/middleware"
 	"opendomain/internal/wasmstore"
+	"opendomain/plugins"
 	"opendomain/plugins/wasmplugin"
 )
 
@@ -146,4 +149,94 @@ func TestPluginImportReviewByteBinding(t *testing.T) {
 		t.Fatal(e)
 	}
 	send(true, raw, confirm, 409)
+}
+
+func TestFreeDNSRegistrarImportReceipt(t *testing.T) {
+	db := newTestDB(t)
+	cfg := testConfig()
+	if err := db.AutoMigrate(&wasmstore.PackageRecord{}, &plugins.Record{}); err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	RegisterAdminWasmRoutes(r.Group("/admin", func(c *gin.Context) { c.Set("is_admin", true) }, middleware.AdminMiddleware()), db, cfg)
+	raw, err := os.ReadFile("../../plugins/wasmplugin/examples/backend-adapter/freedns.ldplugin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	post := func(data []byte, ack string, status int) map[string]any {
+		t.Helper()
+		var buf bytes.Buffer
+		f := multipart.NewWriter(&buf)
+		p, err := f.CreateFormFile("file", "freedns-registrar-1.0.0.ldplugin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Write(data)
+		if ack != "" {
+			f.WriteField("import_action", "confirm-review")
+			f.WriteField("review_digest", ack)
+		} else {
+			f.WriteField("import_action", "check-or-install")
+		}
+		f.Close()
+		req := httptest.NewRequest("POST", "/admin/wasm-plugins", &buf)
+		req.Header.Set("Content-Type", f.FormDataContentType())
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("want %d got %d %s", status, w.Code, w.Body.String())
+		}
+		var v map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	count := func(m any, want int64) {
+		t.Helper()
+		var n int64
+		if e := db.Model(m).Count(&n).Error; e != nil || n != want {
+			t.Fatalf("count %d want %d: %v", n, want, e)
+		}
+	}
+	checkCode := func(got map[string]any, want string) {
+		t.Helper()
+		if got["code"] != want {
+			t.Fatal("unexpected response", got, want)
+		}
+	}
+	x := post(raw, "", 428)
+	checkCode(x, "plugin_import_review")
+	review := x["review"].(map[string]any)
+	if review["digest"] != digest || review["personal"] != false {
+		t.Fatal(review)
+	}
+	spec := review["manifest"].(map[string]any)["backend"].(map[string]any)
+	if spec["protocol"] != "freedns-v1" || spec["endpoints"].(map[string]any)["api"] != "https://dash.freedns.my/api.php" {
+		t.Fatal(spec)
+	}
+	count(&wasmstore.PackageRecord{}, 0)
+	count(&plugins.Record{}, 0)
+	checkCode(post(raw, strings.Repeat("0", 64), 409), "plugin_review_changed")
+	checkCode(post([]byte("broken archive"), "", 400), "plugin_package_invalid")
+	id := review["manifest"].(map[string]any)["id"].(string)
+	// A conflicting native registry entry must roll back WASM installation.
+	if e := db.Create(&plugins.Record{ID: id, Manifest: "{}"}).Error; e != nil {
+		t.Fatal(e)
+	}
+	checkCode(post(raw, digest, 409), "plugin_id_taken")
+	count(&wasmstore.PackageRecord{}, 0)
+	db.Delete(&plugins.Record{}, "id=?", id)
+	got := post(raw, digest, 201)
+	if got["id"] != id || got["digest"] != digest {
+		t.Fatal(got)
+	}
+	checkCode(post(raw, digest, 409), "plugin_id_taken")
+	count(&wasmstore.PackageRecord{}, 1)
+	count(&plugins.Record{}, 1)
+	var p wasmstore.PackageRecord
+	if err := db.First(&p).Error; err != nil || p.Digest != digest || p.Enabled || p.UserEnabled {
+		t.Fatal("installation not confirmed paused", err)
+	}
 }

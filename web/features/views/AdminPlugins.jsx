@@ -117,16 +117,16 @@ export default function PluginCenter({ personal = false }) {
     setError('')
     try {
       const result = await action()
-      if (result?.reviewPending) { setError(''); return }
+      if (result?.keepOpen) { setError(''); return }
       const id = result.data?.id
       setEditor(null)
       if (wasmInstall) {
         setFilter('all')
-        const fresh = await wasm.load()
-        const installed = fresh?.plugins.find(p => p.manifest.id === id && p.digest === result.data?.digest)
+        const installed = result.verifiedPlugin
         if (installed?.manifest?.backend) await load()
-        if (installed) toast.success(t('沙箱插件已安装，默认暂停。','Sandbox plugin installed and paused.'))
-        else toast.error(t('安装已提交，但尚未核对到对应模块。请刷新列表。','Installation submitted, but the module was not verified. Refresh the list.'))
+        if (installed) toast.success(result.newlyAccepted && !installed.enabled && !installed.user_enabled ?
+          t('沙箱插件已安装，默认暂停。','Sandbox plugin installed and paused.') :
+          t('已在插件列表核对到相同文件，无需重复安装。','This exact package is in the plugin list. No further installation is needed.'))
         return
       }
       const list = await load()
@@ -238,7 +238,7 @@ export default function PluginCenter({ personal = false }) {
         })}</div>
       </section>}
     </>}
-    {editor==='upload' && <PluginUpload path={path} wasmPath={wasmPath} wasm={wasm.data} nativeLimit={data?.max_manifest_bytes} busy={busy} error={error} onClose={()=>open(null)} onSave={change}/>}
+    {editor==='upload' && <PluginUpload path={path} wasmPath={wasmPath} wasm={wasm.data} reloadWasm={wasm.load} nativeLimit={data?.max_manifest_bytes} busy={busy} error={error} onClose={()=>open(null)} onSave={change}/>}
     {editor && editor!=='upload' && <Editor path={path} personal={personal} callback={data.callback_base} plugin={editor}
       canEncrypt={data.can_encrypt} busy={busy} error={error} onClose={() => open(null)} onSave={change} />}
   </div>

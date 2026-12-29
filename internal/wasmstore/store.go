@@ -28,14 +28,19 @@ import (
 )
 
 var (
-	ErrModule   = errors.New("WASM 文件未通过 Lezi ABI 或沙箱限制校验")
-	ErrMissing  = errors.New("该插件或配置不可用")
-	ErrInvalid  = errors.New("插件包或配置不符合此版本的规范")
-	ErrConflict = errors.New("该操作与当前插件状态冲突")
-	ErrKey      = errors.New("插件加密配置不可用，请联系管理员")
-	ErrBusy     = errors.New("插件工作区正忙，请稍后重试")
-	ErrGuest    = errors.New("插件未返回有效的域名服务器")
-	ErrTask     = errors.New("插件任务未返回有效结果")
+	// Import rejections are explicit and do not indicate an unconfirmed write.
+	ErrImportID       = fmt.Errorf("%w: plugin ID already in use", ErrConflict)
+	ErrImportDigest   = fmt.Errorf("%w: reviewed bytes changed", ErrConflict)
+	ErrImportCapacity = fmt.Errorf("%w: package registry capacity reached", ErrConflict)
+	ErrImportMetadata = fmt.Errorf("%w: provider metadata rejected", ErrInvalid)
+	ErrModule         = errors.New("WASM 文件未通过 Lezi ABI 或沙箱限制校验")
+	ErrMissing        = errors.New("该插件或配置不可用")
+	ErrInvalid        = errors.New("插件包或配置不符合此版本的规范")
+	ErrConflict       = errors.New("该操作与当前插件状态冲突")
+	ErrKey            = errors.New("插件加密配置不可用，请联系管理员")
+	ErrBusy           = errors.New("插件工作区正忙，请稍后重试")
+	ErrGuest          = errors.New("插件未返回有效的域名服务器")
+	ErrTask           = errors.New("插件任务未返回有效结果")
 )
 
 func IsPluginError(err error) bool {
@@ -256,7 +261,7 @@ func Install(db *gorm.DB, data []byte, acknowledgement ...string) (string, strin
 		approved = acknowledgement[0]
 	}
 	if approved != "" && approved != hash {
-		return "", "", ErrConflict
+		return "", "", ErrImportDigest
 	}
 	if (p.HostPermissions().Any() || p.Manifest.Backend != nil) && approved == "" {
 		return "", "", &ImportReview{
@@ -283,17 +288,27 @@ func Install(db *gorm.DB, data []byte, acknowledgement ...string) (string, strin
 			return err
 		}
 		if total.Packages >= maxInstalled || total.Bytes+int64(len(data)) > maxRegistryBytes {
-			return ErrConflict
+			return ErrImportCapacity
 		}
 		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&r)
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected != 1 {
-			return ErrConflict
+			return ErrImportID
 		}
 		if p.Manifest.Backend != nil {
-			return plugins.BindBackend(tx, p.Manifest, hash)
+			// Binding and immutable WASM insertion share the transaction. A
+			// native ID collision is a known rejection, not a 500/unknown write.
+			err := plugins.BindBackend(tx, p.Manifest, hash)
+			switch {
+			case errors.Is(err, plugins.ErrDuplicate):
+				return ErrImportID
+			case errors.Is(err, plugins.ErrSettings):
+				return ErrImportMetadata
+			default:
+				return err
+			}
 		}
 		return nil
 	})
