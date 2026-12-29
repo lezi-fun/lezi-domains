@@ -7,6 +7,7 @@ import (
 	"opendomain/internal/config"
 	"opendomain/internal/models"
 	"opendomain/pkg/crypto"
+	"opendomain/plugins/wasmplugin"
 	"strings"
 )
 
@@ -35,6 +36,14 @@ func PrepareRegistrar(db *gorm.DB, cfg *config.Config, rd *models.RootDomain, ui
 	}
 	if p.Manifest.Driver != wasmRegistrar || req == nil || req.Digest != p.Manifest.BackendDigest || uid == 0 || !p.Manifest.Backend.ValidateOrder(req.Fields) {
 		return "", ErrBackendInput
+	}
+	// Reject a configuration that FreeDNS cannot delegate before a (possibly
+	// paid) order exists. Fulfillment still revalidates the current defaults.
+	if p.Manifest.Backend.Protocol == wasmplugin.FreeDNSProtocol {
+		ns, ok := fdNS(DefaultNS(cfg, rd))
+		if !ok || !validFreeDNSNS(label+"."+rd.Domain, ns, p.Manifest.Backend.Suffixes) {
+			return "", ErrNS
+		}
 	}
 	b := req.Fields
 	if len(b) == 0 {

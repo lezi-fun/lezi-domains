@@ -44,6 +44,7 @@ type fdFixture struct {
 func fdFixtureSetup(t *testing.T) *fdFixture {
 	t.Helper()
 	db, cfg, p := testBackend(t, "freedns")
+	cfg.DNS = config.DNSConfig{DefaultNS1: fdDefaults[0], DefaultNS2: fdDefaults[1], DefaultNS3: fdDefaults[2], DefaultNS4: fdDefaults[3]}
 	if e := db.AutoMigrate(&FreeDNSReceipt{}); e != nil {
 		t.Fatal(e)
 	}
@@ -342,4 +343,13 @@ func FreeDNSPortalFixtureForTest(t *testing.T) (string, func() (int, int)) {
 	}
 	t.Cleanup(func() { server.Close(); upstreamRequest = old })
 	return server.URL, func() (int, int) { mu.Lock(); defer mu.Unlock(); return f.createCalls, f.setCalls }
+}
+
+func TestFreeDNSBadSiteDefaultsDoNotReachCheckout(t *testing.T) {
+	f := fdFixtureSetup(t)
+	f.cfg.DNS = config.DNSConfig{DefaultNS1: "ns1.sample.kz.ci", DefaultNS2: "ns2.example.net"}
+	_, err := PrepareRegistrar(f.db, f.cfg, f.domain.RootDomain, 42, "sample", &models.RegistrarInput{Digest: f.p.Manifest.BackendDigest, Fields: json.RawMessage(`{"apex_ipv4":"1.1.1.1"}`)}, "ORDER-1")
+	if !errors.Is(err, ErrNS) || f.createCalls != 0 || f.setCalls != 0 {
+		t.Fatalf("invalid site defaults accepted: %v", err)
+	}
 }
