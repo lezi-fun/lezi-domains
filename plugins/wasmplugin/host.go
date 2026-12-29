@@ -169,6 +169,9 @@ func (h *hostBridge) permits(method string, p map[string]any) bool {
 	if p == nil {
 		return false
 	}
+	if h.scope == "backend-notification" {
+		return h.action == "payment.callback" && method == "payment.verify_hmac" && h.count == 1 && len(p) == 0
+	}
 	if h.scope == "backend" {
 		if method != "upstream.forward" || h.count != 1 {
 			return false
@@ -219,6 +222,10 @@ func (h *hostBridge) validResult(method string, raw []byte) bool {
 	m, _ := x.(map[string]any)
 	if !ok || m == nil {
 		return false
+	}
+	if h.scope == "backend-notification" {
+		v, ok := m["verified"].(bool)
+		return method == "payment.verify_hmac" && ok && v && only(m, "verified")
 	}
 	if h.scope == "backend" {
 		return method == "upstream.forward" && only(m, "confirmed") && m["confirmed"] == true

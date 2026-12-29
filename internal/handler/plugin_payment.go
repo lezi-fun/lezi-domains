@@ -46,6 +46,9 @@ func (h *PaymentHandler) exchange(ctx context.Context, a adapterAttempt, m adapt
 			return out, endpoint, e
 		}
 		req.Callback = s + "/api/plugins/" + url.PathEscape(m.PluginID) + "/payment/callback"
+		if p.GuestCallbackEnabled() {
+			req.Callback += "?reference=" + url.QueryEscape(a.Reference)
+		}
 		req.Return = fmt.Sprintf("%s/payment/processing?order_id=%d", s, o.ID)
 	}
 	signed, e := wire.Sign(key, action+".request", req)
@@ -83,6 +86,7 @@ func (h *PaymentHandler) exchange(ctx context.Context, a adapterAttempt, m adapt
 	return out, endpoint, nil
 }
 func (h *PaymentHandler) AdapterInitiate(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	o, ok := h.ownsOrder(c)
 	if !ok {
 		return
@@ -197,6 +201,7 @@ func (h *PaymentHandler) adapterView(c *gin.Context, o models.Order) {
 	c.JSON(200, gin.H{"attempt": h.view(a, m, o)})
 }
 func (h *PaymentHandler) AdapterQuery(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	o, ok := h.ownsOrder(c)
 	if !ok {
 		return
@@ -223,6 +228,11 @@ func (h *PaymentHandler) AdapterQuery(c *gin.Context) {
 	h.adapterView(c, o)
 }
 func (h *PaymentHandler) AdapterCallback(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	if ref := c.Query("reference"); ref != "" {
+		h.adapterGuestCallback(c, ref)
+		return
+	}
 	var env wire.Envelope
 	var v wire.Message
 	if !bounded(c, &env) || env.Read(&v) != nil || len(v.Reference) != 32 || v.Protocol != wire.Protocol || !wire.Token(v.Transaction) {
@@ -240,6 +250,11 @@ func (h *PaymentHandler) AdapterCallback(c *gin.Context) {
 	}
 	k, e := cashKey(h.cfg, m)
 	if e != nil || !env.Verify(k, "callback") || v.Order != o.OrderNumber || v.Merchant != m.Merchant || v.Amount != a.AmountMinor || v.Currency != m.Currency {
+		bad(c, 400, "Invalid notification")
+		return
+	}
+	p, pe := plugins.LoadBackend(h.db, m.PluginID, m.Digest, wasmplugin.BackendPayment)
+	if pe != nil || p.GuestCallbackEnabled() {
 		bad(c, 400, "Invalid notification")
 		return
 	}
@@ -274,9 +289,12 @@ func (h *PaymentHandler) reconcile(ctx context.Context, a adapterAttempt, m adap
 			return nil
 		}
 		review := func() error { return tx.Model(&a).Updates(map[string]any{"state": "review", "checkout_url": ""}).Error }
-		if out.Amount != a.AmountMinor || out.Currency != m.Currency || !wire.Token(out.Transaction) || callbackTxn != "" && out.Transaction != callbackTxn || a.TransactionID != "" && out.Transaction != a.TransactionID {
+		if out.Amount != a.AmountMinor || out.Currency != m.Currency || !wire.Token(out.Transaction) || a.TransactionID != "" && out.Transaction != a.TransactionID {
 			return review()
 		}
+		if callbackTxn != "" && out.Transaction != callbackTxn {
+			return errConflict
+		} // A notification hint cannot poison an independently verified attempt.
 		switch out.Status {
 		case "pending":
 			if a.State == "closed" {

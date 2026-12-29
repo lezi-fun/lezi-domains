@@ -130,6 +130,7 @@ export default function PaymentAdapters({ wasm }) {
         <div className="plugin-warning payment-permission-review">
           <h3>{t('审查支付接口及权限','Review payment endpoints and permissions')}</h3>
           <p>{t('此配置允许创建支付并对上游查询结果验签。密钥应由宿主加密保存。请核对插件包摘要和上游地址。','This authorizes payment creation and verification of upstream payment results. The merchant secret is encrypted by the host. Verify the package digest and destinations.')}</p>
+          {editing.pkg.manifest.backend?.callback_verification==='guest' && <p className="text-sm">{t('可读取此次回调正文及指定签名并自行验签；不能读取商户密钥或决定发货。','May verify the callback body and designated signature; cannot read merchant keys or authorize fulfillment.')}</p>}
           <dl className="payment-adapter-endpoints">{Object.entries(editing.pkg.manifest.backend?.endpoints || {}).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{String(v)}</dd></div>)}</dl>
           <code className="break-all">{editing.pkg.digest}</code>
           <label className="payment-permission-agree"><input type="checkbox" className="checkbox checkbox-sm" checked={confirm} onChange={e=>setConfirm(e.target.checked)} required/>{t('我已核对并授权此插件版本及付款通道。','I reviewed and authorize this package version and payment method.')}</label>

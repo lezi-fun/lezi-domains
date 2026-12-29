@@ -18,16 +18,17 @@ const BackendOAuth = "backend.oauth"
 const BackendPayment = "backend.payment"
 
 type BackendSpec struct {
-	FieldAliases map[string]string `json:"field_aliases,omitempty"`
-	Endpoints    map[string]string `json:"endpoints"`
-	Suffixes     []string          `json:"suffixes,omitempty"`
-	OrderSchema  json.RawMessage   `json:"order_schema,omitempty"`
+	CallbackVerification string            `json:"callback_verification,omitempty"`
+	FieldAliases         map[string]string `json:"field_aliases,omitempty"`
+	Endpoints            map[string]string `json:"endpoints"`
+	Suffixes             []string          `json:"suffixes,omitempty"`
+	OrderSchema          json.RawMessage   `json:"order_schema,omitempty"`
 }
 
 var wireAlias = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 func (s *BackendSpec) Valid(kind string) bool {
-	if s == nil {
+	if s == nil || s.CallbackVerification != "" && (s.CallbackVerification != "guest" || kind != BackendPayment) {
 		return false
 	}
 	keys := []string{"state", "create", "set_ns", "release"}

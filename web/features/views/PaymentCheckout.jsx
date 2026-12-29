@@ -41,13 +41,13 @@ function PaymentState({ attempt, data, busy, onQuery, onRefresh }) {
     </dl>
     <p className="text-sm text-y-muted leading-relaxed">
       {state === 'review' ? t('请联系管理员核对付款，不要重新支付。', 'Contact the administrator to review this payment. Do not pay again.')
-        : state === 'closed' ? t('关闭不等于退款。如已付款，请联系管理员。', 'Closing is not a refund. If funds were sent, contact the administrator.')
+        : state === 'closed' ? t('关闭不等于退款，也不会重新发起支付。如曾付款，可核对是否到账；若已到账，请联系管理员处理。', 'Closing is not a refund and does not reopen payment. You can query whether funds have arrived; if confirmed, contact the administrator.')
         : state === 'paid' && dns ? t('可前往域名列表查看服务。', 'Your service is available in the domains list.')
         : t('付款与域名配置是不同步骤。请勿重复创建支付；可以查询现有付款结果。', 'Payment and domain configuration are separate steps. Query the existing payment rather than starting another one.')}
     </p>
     <div className="payment-actions">
-      {resume && <a href={resume} className="btn btn-primary">{t('继续现有付款', 'Continue existing payment')} <ArrowUpRight size={16}/></a>}
-      {['creating','pending'].includes(state) && <button type="button" className="btn btn-outline" disabled={busy} onClick={onQuery}><RefreshCw size={16} className={busy ? 'animate-spin' : ''}/>{t('核对支付结果', 'Query payment')}</button>}
+      {resume && <a href={resume} referrerPolicy="no-referrer" rel="noreferrer" className="btn btn-primary">{t('继续现有付款', 'Continue existing payment')} <ArrowUpRight size={16}/></a>}
+      {['creating','pending','closed'].includes(state) && <button type="button" className="btn btn-outline" disabled={busy} onClick={onQuery}><RefreshCw size={16} className={busy ? 'animate-spin' : ''}/>{t('核对支付结果', 'Query payment')}</button>}
       {state === 'paid' && <Link className="btn btn-primary" href="/domains">{t('我的域名', 'My domains')}</Link>}
       <button type="button" className="btn btn-ghost" onClick={onRefresh} disabled={busy}><RefreshCw size={16}/>{t('刷新订单', 'Refresh order')}</button>
       <Link href="/orders" className="btn btn-ghost">{t('返回订单', 'Back to orders')}</Link>

@@ -6,13 +6,14 @@ const {chromium}=require('playwright')
 const origin=new URL(process.env.FEOK_PREVIEW_ORIGIN||'http://127.0.0.1:3001')
 assert(['127.0.0.1','localhost','[::1]'].includes(origin.hostname))
 const method={id:7,title:'Test Pay',currency:'CNY',amount_minor:25}
-const pkg={manifest:{id:'testpay',name:'Test Pay plugin',version:'1.2.3',schema_version:2,host_api:'3.0.0',runtime:'wasm',capabilities:['backend.payment'],backend:{endpoints:{create:'https://pay.example.test/create',verify:'https://pay.example.test/query'}}},digest:'a'.repeat(64)}
+const pkg={manifest:{id:'testpay',name:'Test Pay plugin',version:'1.2.3',schema_version:2,host_api:'3.0.0',runtime:'wasm',capabilities:['backend.payment'],backend:{callback_verification:'guest',endpoints:{create:'https://pay.example.test/create',verify:'https://pay.example.test/query'}}},digest:'a'.repeat(64)}
 const credential='test-merchant-secret-'.repeat(2)
 async function exercise(browser,width,locale){
  const zh=locale==='zh-CN', tr=(cn,en)=>zh?cn:en
  const page=await browser.newPage({viewport:{width,height:900}})
  const errors=[],writes=[]
  let state=null,config=[],interrupted=false
+ let closedAttempt={state:"closed",currency:"CNY",amount_minor:25,funds_received:false,dns_synced:false}
  const checkout='https://pay.example.test/checkout/opaque'
  await page.addInitScript(({locale,width})=>{
    localStorage.setItem('theme',width<500?'dark':'light')
@@ -28,6 +29,7 @@ async function exercise(browser,width,locale){
   if(!p.startsWith('/api/'))return route.continue()
   const ok=(json,status=200)=>route.fulfill({json,status})
   if(verb==='GET'){
+   if(p==='/api/payments/14/methods')return ok({order_number:'TEST-14',energy:2,order_status:'cancelled',methods:[],nodeloc:false,attempt:closedAttempt})
    if(p==='/api/payments/13/methods')return ok({order_number:'TEST-13',energy:2,order_status:'pending',methods:[],nodeloc:true})
    if(p==='/api/payments/12/methods')return ok({order_number:'TEST-12',energy:2,order_status:state?.state==='paid'?'paid':'pending',methods:!state?[method]:[],nodeloc:!state,attempt:state})
    if(p==='/api/admin/payment-adapters')return ok({methods:config})
@@ -40,6 +42,10 @@ async function exercise(browser,width,locale){
    return ok(json)
   }
   writes.push(p)
+  if(p==='/api/payments/14/adapter/query'){
+   closedAttempt={...closedAttempt,state:'review',funds_received:true}
+   return ok({attempt:closedAttempt})
+  }
   if(p==='/api/payments/13/initiate')return ok({redirect_url:'https://pay.example.test/native-fixture'})
   if(p==='/api/payments/12/adapter'){
    assert.deepEqual(req.postDataJSON(),{method_id:7,amount_minor:25,currency:'CNY'})
@@ -82,6 +88,8 @@ async function exercise(browser,width,locale){
   await confirm()
   await page.getByRole('link',{name:tr('继续现有付款','Continue existing payment')}).waitFor()
   assert.equal(await page.getByRole('link',{name:tr('继续现有付款','Continue existing payment')}).getAttribute('href'),checkout)
+  assert.equal(await page.getByRole('link',{name:tr('继续现有付款','Continue existing payment')}).getAttribute('referrerpolicy'),'no-referrer')
+  assert.equal(await page.getByRole('link',{name:tr('继续现有付款','Continue existing payment')}).getAttribute('rel'),'noreferrer')
   await assertWidth()
   assert.equal(writes.length,1)
   await go('/payment/processing?order_id=12')
@@ -98,9 +106,23 @@ async function exercise(browser,width,locale){
   assert.equal(await page.getByRole('link',{name:tr('继续现有付款','Continue existing payment')}).count(),0)
   assert.equal(await button(tr('确认支付方式','Confirm payment method')).count(),0)
   await assertWidth()
+  await go('/payment/processing?order_id=14')
+  await page.getByText(tr('付款已关闭','Payment closed'),{exact:true}).waitFor()
+  await page.getByText(tr('关闭不等于退款','Closing is not a refund'),{exact:false}).waitFor()
+  assert.equal(await page.getByRole('link',{name:tr('继续现有付款','Continue existing payment')}).count(),0)
+  assert.equal(await button(tr('确认支付方式','Confirm payment method')).count(),0)
+  await button(tr('核对支付结果','Query payment')).click()
+  await page.getByText(tr('需要核对','Review required'),{exact:true}).waitFor()
+  await page.getByText(tr('已确认到账','Receipt verified'),{exact:true}).waitFor()
+  assert.equal(await button(tr('核对支付结果','Query payment')).count(),0)
+  assert.equal(await button(tr('确认支付方式','Confirm payment method')).count(),0)
+  assert.equal(await page.getByRole('link',{name:tr('继续现有付款','Continue existing payment')}).count(),0)
+  assert.equal(writes.filter(v=>v.endsWith('/adapter')).length,1)
+  assert.equal(writes.filter(v=>v==='/api/payments/14/adapter/query').length,1)
   await go('/admin/plugins')
   await button(tr('配置支付','Configure payment')).click()
   const dlg=page.locator('dialog[open]')
+  await dlg.getByText(tr('可读取此次回调正文及指定签名并自行验签；不能读取商户密钥或决定发货。','May verify the callback body and designated signature; cannot read merchant keys or authorize fulfillment.'),{exact:true}).waitFor()
   await dlg.locator('[name=merchant]').fill('merchant-fixture')
   await dlg.locator('[name=rate_num]').fill('25')
   await dlg.locator('[name=rate_den]').fill('2')
@@ -120,7 +142,7 @@ async function exercise(browser,width,locale){
   await button(tr('确认支付方式','Confirm payment method')).click()
   await page.getByText('Intercepted native payment fixture',{exact:true}).waitFor()
   assert.deepEqual(errors,[])
-  assert.deepEqual(writes,['/api/payments/12/adapter','/api/payments/12/adapter/query','/api/admin/payment-adapters','/api/admin/payment-adapters/7/disable','/api/payments/13/initiate'])
+  assert.deepEqual(writes,['/api/payments/12/adapter','/api/payments/12/adapter/query','/api/payments/14/adapter/query','/api/admin/payment-adapters','/api/admin/payment-adapters/7/disable','/api/payments/13/initiate'])
   console.log('Payment adapter UI passed',width,locale)
  }finally{await page.close()}
 }

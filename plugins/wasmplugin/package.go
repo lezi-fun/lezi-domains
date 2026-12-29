@@ -34,6 +34,7 @@ type Manifest struct {
 	Permissions   Permissions  `json:"permissions"`
 }
 type Package struct {
+	guestCallback           bool
 	backendType             string
 	Manifest                Manifest
 	AdminSchema, UserSchema json.RawMessage
@@ -66,7 +67,7 @@ func parseManifest(b []byte) (m Manifest, user bool, err error) {
 	}
 	if m.HostAPI == BackendAPI {
 		spec, ok := d["backend"].(map[string]any)
-		if !ok || !only(spec, "endpoints", "suffixes", "order_schema", "field_aliases") || !m.Backend.Valid(m.Capabilities[0]) {
+		if !ok || !only(spec, "endpoints", "suffixes", "order_schema", "field_aliases", "callback_verification") || !m.Backend.Valid(m.Capabilities[0]) {
 			return m, false, ErrPackage
 		}
 	} else if _, present := d["backend"]; present {
@@ -217,5 +218,5 @@ func ParsePackage(raw []byte) (*Package, error) {
 			return nil, ErrPackage
 		}
 	}
-	return &Package{backendType: backendType, Manifest: m, AdminSchema: files["config.schema.json"], UserSchema: u, admin: a, user: us, wasm: module, permissions: m.Permissions.clone(), capabilities: append([]string(nil), m.Capabilities...)}, nil
+	return &Package{guestCallback: backendType == BackendPayment && m.Backend.CallbackVerification == "guest", backendType: backendType, Manifest: m, AdminSchema: files["config.schema.json"], UserSchema: u, admin: a, user: us, wasm: module, permissions: m.Permissions.clone(), capabilities: append([]string(nil), m.Capabilities...)}, nil
 }

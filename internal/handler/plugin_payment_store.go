@@ -93,6 +93,7 @@ func cashKey(cfg *config.Config, m adapterMerchant) (string, error) {
 	return v[len(p):], nil
 }
 func (h *PaymentHandler) AdapterAdminList(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	var ms []adapterMerchant
 	if h.db.Order("id DESC").Limit(250).Find(&ms).Error != nil {
 		bad(c, 503, "Payment settings unavailable")
@@ -101,6 +102,7 @@ func (h *PaymentHandler) AdapterAdminList(c *gin.Context) {
 	c.JSON(200, gin.H{"methods": ms})
 }
 func (h *PaymentHandler) AdapterAdminSave(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	var b struct {
 		PluginID string `json:"plugin_id"`
 		Digest   string `json:"digest"`
@@ -142,6 +144,7 @@ func (h *PaymentHandler) AdapterAdminSave(c *gin.Context) {
 	c.JSON(201, m)
 }
 func (h *PaymentHandler) AdapterAdminDisable(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	r := h.db.Model(&adapterMerchant{}).Where("id=?", c.Param("id")).Update("enabled", false)
 	if r.Error != nil || r.RowsAffected != 1 {
 		bad(c, 404, "Method not found")
@@ -233,6 +236,7 @@ func (h *PaymentHandler) view(a adapterAttempt, m adapterMerchant, o models.Orde
 	return r
 }
 func (h *PaymentHandler) AdapterMethods(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	o, ok := h.ownsOrder(c)
 	if !ok {
 		return

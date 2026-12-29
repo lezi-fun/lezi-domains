@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -104,7 +105,11 @@ func TestPluginPaymentLifecycle(t *testing.T) {
 		}
 		if a == "create" {
 			creates.Add(1)
-			if m.Callback != "https://portal.example.org/api/plugins/demo-payment/payment/callback" || !strings.HasPrefix(m.Return, "https://portal.example.org/payment/processing?order_id=") {
+			cb := "https://portal.example.org/api/plugins/demo-payment/payment/callback"
+			if m.Order == "ORDER-guest" {
+				cb = "https://portal.example.org/api/plugins/demo-guestpay/payment/callback?reference=" + m.Reference
+			}
+			if m.Callback != cb || !strings.HasPrefix(m.Return, "https://portal.example.org/payment/processing?order_id=") {
 				t.Error("callback/return not trusted origin")
 			}
 			last[m.Order] = m
@@ -193,9 +198,10 @@ func TestPluginPaymentLifecycle(t *testing.T) {
 			t.Fatalf("got HTTP %d %s; want %d containing %q", r.code, r.body, code, str)
 		}
 	}
+	methodPlugin, methodDigest := "demo-payment", hexDigest
 	cfgID := func(k string) uint {
 		t.Helper()
-		b := jsonb(gin.H{"plugin_id": "demo-payment", "digest": hexDigest, "merchant": "cash-tests", "title": "Sample pay", "currency": "CNY", "rate_num": 25, "rate_den": 2, "secret": k})
+		b := jsonb(gin.H{"plugin_id": methodPlugin, "digest": methodDigest, "merchant": "cash-tests", "title": "Sample pay", "currency": "CNY", "rate_num": 25, "rate_den": 2, "secret": k})
 		res := request("POST", "/cfg", b, false)
 		expect(res, 201, "Sample pay")
 		if strings.Contains(res.body, k) || strings.Contains(res.body, "encrypted") {
@@ -356,4 +362,61 @@ func TestPluginPaymentLifecycle(t *testing.T) {
 			}
 		}
 	})
+	t.Run("guest-verification-is-a-hint", func(t *testing.T) {
+		raw, e := os.ReadFile("testdata/payment_callback/adapter.testfixture")
+		if e != nil {
+			t.Fatal(e)
+		}
+		sum := sha256.Sum256(raw)
+		methodDigest = hex.EncodeToString(sum[:])
+		methodPlugin = "demo-guestpay"
+		if e = db.Create(&wasmstore.PackageRecord{ID: methodPlugin, Digest: methodDigest, Bundle: raw, Manifest: "{}", AdminSchema: "{}"}).Error; e != nil {
+			t.Fatal(e)
+		}
+		method := cfgID(key)
+		u := makeOrder("guest", nil)
+		mu.Lock()
+		fixedTxn = "fixture-guest-tx"
+		mu.Unlock()
+		expect(request("POST", path(u, "start"), quote(method), false), 200, "pending")
+		mu.Lock()
+		reference := last[u.OrderNumber].Reference
+		mu.Unlock()
+		notice := []byte("provider_format=ok&txn=fixture-guest-tx")
+		submit := func(sig string, raw []byte) result {
+			req := httptest.NewRequest("POST", "/c/demo-guestpay?reference="+reference, bytes.NewReader(raw))
+			req.Header.Set("X-Lezi-Callback-Signature", sig)
+			req.Header.Set("Authorization", "Bearer private-fixture")
+			req.AddCookie(&http.Cookie{Name: "session", Value: "private-fixture"})
+			w := httptest.NewRecorder()
+			g.ServeHTTP(w, req)
+			return result{w.Code, w.Body.String()}
+		}
+		mac := hmac.New(sha256.New, []byte(key))
+		mac.Write(notice)
+		sig := hex.EncodeToString(mac.Sum(nil))
+		n := verifies.Load()
+		expect(submit("bad-signature", notice), 400, "Invalid notification")
+		expect(submit(sig, []byte("altered")), 400, "Invalid notification")
+		expect(submit(sig, bytes.Repeat([]byte{'X'}, 8193)), 400, "Invalid notification")
+		if n != verifies.Load() {
+			t.Fatal("unverified guest callbacks initiated queries")
+		}
+		setStatus("pending")
+		expect(submit(sig, notice), 204, "")
+		expect(request("GET", path(u, "methods"), nil, false), 200, `"state":"pending"`)
+		setStatus("paid")
+		mu.Lock()
+		tamper = true
+		mu.Unlock()
+		expect(submit(sig, notice), 502, "Unable")
+		mu.Lock()
+		tamper = false
+		mu.Unlock()
+		expect(request("GET", path(u, "methods"), nil, false), 200, `"state":"pending"`)
+		expect(submit(sig, notice), 204, "")
+		expect(submit(sig, notice), 204, "")
+		expect(request("GET", path(u, "methods"), nil, false), 200, `"state":"paid"`)
+	})
+
 }
