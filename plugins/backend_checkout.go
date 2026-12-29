@@ -87,6 +87,7 @@ func RegisterWithIntent(db *gorm.DB, cfg *config.Config, rd *models.RootDomain, 
 		if json.Unmarshal([]byte(strings.TrimPrefix(text, prefix)), &saved) != nil || !stableToken(saved.Ref) || saved.Ref != expected {
 			return ErrBackendInput
 		}
+		b.snapshot = snapshot
 		b.claimRef = saved.Ref
 		b.fields = saved.Fields
 		if !b.pkg.Manifest.Backend.ValidateOrder(b.fields) {

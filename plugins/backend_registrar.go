@@ -63,6 +63,7 @@ func responseBody(raw json.RawMessage, e error) (json.RawMessage, error) {
 }
 
 type backendRegistrar struct {
+	snapshot string
 	claimRef string
 	ledger   *gorm.DB
 	plugin   Plugin
@@ -122,6 +123,9 @@ func (d *backendRegistrar) check(ctx context.Context, label, root string) (avail
 	if !validHost(dom) || !slices.Contains(d.pkg.Manifest.Backend.Suffixes, root) {
 		return availability{}, ErrSuffix
 	}
+	if d.pkg.Manifest.Backend.Protocol == wasmplugin.FreeDNSProtocol {
+		return d.freeDNSCheck(ctx, dom)
+	}
 	e := backendForward(ctx, d.pkg, "registrar.state", map[string]string{"domain": dom}, func(c context.Context, args json.RawMessage) error {
 		w, ok := d.wire(args)
 		if !ok {
@@ -150,6 +154,9 @@ func (d *backendRegistrar) change(ctx context.Context, action, dom, root string,
 	}
 	if action == "create" && !d.pkg.Manifest.Backend.ValidateOrder(d.fields) {
 		return ErrBackendInput
+	}
+	if d.pkg.Manifest.Backend.Protocol == wasmplugin.FreeDNSProtocol {
+		return d.freeDNSChange(ctx, action, dom, root, user, ns)
 	}
 	input := map[string]any{"domain": dom, "nameservers": ns}
 	if action == "create" {
@@ -243,8 +250,6 @@ func (d *backendRegistrar) updateNS(c context.Context, m *models.Domain, ns []st
 	return d.change(c, "set_ns", m.FullDomain, m.RootDomain.Domain, m.UserID, ns)
 }
 func (d *backendRegistrar) remove(c context.Context, m *models.Domain, ns []string, scanner bool) error {
-	if scanner {
-		return d.updateNS(c, m, ns)
-	}
+	// Scanner only reaches remove for final release; temporary abuse uses SetSuspended.
 	return d.change(c, "release", m.FullDomain, m.RootDomain.Domain, m.UserID, nil)
 }

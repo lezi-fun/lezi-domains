@@ -135,7 +135,11 @@ func fixedSettings(s *Settings, m Manifest) error {
 	}
 	ep := m.Backend.Endpoints
 	if m.Kind() == Registrar {
-		u, e := url.Parse(ep["state"])
+		target := ep["state"]
+		if m.Backend.Protocol == wasmplugin.FreeDNSProtocol {
+			target = ep["api"]
+		}
+		u, e := url.Parse(target)
 		if e != nil {
 			return ErrSettings
 		}

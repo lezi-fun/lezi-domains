@@ -543,6 +543,9 @@ func (h *PaymentHandler) processSuccessfulPayment(
 				return fmt.Errorf("root domain not found: %w", err)
 			}
 
+			if e := plugins.FreezeRegistrationDefaults(h.cfg, &rd, order.RegistrarSnapshot); e != nil {
+				return e
+			}
 			nameserverJSON, useDefault, err := orderNS(order, &rd)
 			if err != nil {
 				return err
@@ -570,7 +573,7 @@ func (h *PaymentHandler) processSuccessfulPayment(
 					"nameservers":             nameserverJSON,
 					"use_default_nameservers": useDefault,
 					"dns_synced":              false,
-					"dns_sync_error":          nil,
+					"dns_sync_error":          plugins.RegistrarPending(order.RegistrarSnapshot),
 					"first_failed_at":         nil,
 					"suspended_at":            nil,
 					"suspend_reason":          nil,
@@ -594,6 +597,7 @@ func (h *PaymentHandler) processSuccessfulPayment(
 					Nameservers:           nameserverJSON,
 					UseDefaultNameservers: useDefault,
 					DNSSynced:             false,
+					DNSSyncError:          plugins.RegistrarPending(order.RegistrarSnapshot),
 				}
 				if err := tx.Create(domain).Error; err != nil {
 					return fmt.Errorf("failed to create domain %s: %w", order.FullDomain, err)
@@ -896,6 +900,9 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 	if err := tx.First(&rd, order.RootDomainID).Error; err != nil {
 		return err
 	}
+	if e := plugins.FreezeRegistrationDefaults(h.cfg, &rd, order.RegistrarSnapshot); e != nil {
+		return e
+	}
 	rootDomainNS, rootDomainUseDefault, err := orderNS(order, &rd)
 	if err != nil {
 		return err
@@ -914,6 +921,7 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 		Nameservers:           rootDomainNS,
 		UseDefaultNameservers: rootDomainUseDefault,
 		DNSSynced:             false,
+		DNSSyncError:          plugins.RegistrarPending(order.RegistrarSnapshot),
 	}
 
 	if err := plugins.RegisterWithIntent(tx, h.cfg, &rd, order.UserID, order.Subdomain, true, order.RegistrarSnapshot, nil, order.OrderNumber); err != nil {
@@ -934,7 +942,7 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 			"nameservers":             domain.Nameservers,
 			"use_default_nameservers": domain.UseDefaultNameservers,
 			"dns_synced":              false,
-			"dns_sync_error":          nil,
+			"dns_sync_error":          plugins.RegistrarPending(order.RegistrarSnapshot),
 			// 清除历史挂起/失败记录，防止 scanner 按旧时间戳触发自动删除
 			"first_failed_at": nil,
 			"suspended_at":    nil,

@@ -28,6 +28,7 @@ type RootDomain struct {
 	Provider              string          `gorm:"size:20;default:local" json:"provider"`        // local 或插件 ID
 	DNSPluginID           string          `gorm:"column:dns_plugin_id;size:20;not null;default:''" json:"dns_plugin_id,omitempty"`
 	ParentPluginID        string          `gorm:"column:parent_plugin_id;size:20;not null;default:''" json:"parent_plugin_id,omitempty"`
+	RegistrarProtocol     string          `gorm:"-" json:"registrar_protocol,omitempty"`
 	RegistrarDigest       string          `gorm:"-" json:"registrar_digest,omitempty"`
 	RegistrarSchema       json.RawMessage `gorm:"-" json:"registrar_schema,omitempty"`
 	ProviderName          string          `gorm:"-" json:"provider_name,omitempty"`

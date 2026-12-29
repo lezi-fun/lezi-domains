@@ -17,7 +17,10 @@ const BackendRegistrar = "backend.registrar"
 const BackendOAuth = "backend.oauth"
 const BackendPayment = "backend.payment"
 
+const FreeDNSProtocol = "freedns-v1"
+
 type BackendSpec struct {
+	Protocol     string            `json:"protocol,omitempty"`
 	FieldAliases map[string]string `json:"field_aliases,omitempty"`
 	Endpoints    map[string]string `json:"endpoints"`
 	Suffixes     []string          `json:"suffixes,omitempty"`
@@ -31,6 +34,26 @@ func (s *BackendSpec) Valid(kind string) bool {
 		return false
 	}
 	keys := []string{"state", "create", "set_ns", "release"}
+	if s.Protocol != "" {
+		if kind != BackendRegistrar || s.Protocol != FreeDNSProtocol || len(s.FieldAliases) != 0 || len(s.OrderSchema) == 0 {
+			return false
+		}
+		schema, e := parseSchema(s.OrderSchema)
+		if e != nil {
+			return false
+		}
+		if _, hasA := schema.fields["apex_ipv4"]; !hasA {
+			if _, hasAAAA := schema.fields["apex_ipv6"]; !hasAAAA {
+				return false
+			}
+		}
+		for k, f := range schema.fields {
+			if f.typ != "string" || (k != "apex_ipv4" && k != "apex_ipv6" && k != "apex_txt") {
+				return false
+			}
+		}
+		keys = []string{"api"}
+	}
 	if kind == BackendOAuth {
 		keys = []string{"authorize", "token", "userinfo"}
 		if len(s.Suffixes) > 0 || len(s.OrderSchema) > 0 {
@@ -100,6 +123,11 @@ func (s *BackendSpec) ValidateOrder(raw json.RawMessage) bool {
 	}
 	if len(raw) == 0 {
 		raw = []byte("{}")
+	}
+	if s.Protocol == FreeDNSProtocol {
+		if _, ok := FreeDNSRecords(raw); !ok {
+			return false
+		}
 	}
 	cs, e := parseSchema(s.OrderSchema)
 	return e == nil && cs.valid(raw)

@@ -156,7 +156,7 @@ func upstreamError(err error) error {
 	if err == nil {
 		return nil
 	}
-	for _, known := range []error{ErrBackendUnknown, ErrBackendInput, noxc.ErrPending, noxc.ErrRejected, noxc.ErrInsufficientPoints, noxc.ErrNLOnly} {
+	for _, known := range []error{ErrBackendUnknown, ErrBackendInput, ErrFreeDNSRelease, noxc.ErrPending, noxc.ErrRejected, noxc.ErrInsufficientPoints, noxc.ErrNLOnly} {
 		if errors.Is(err, known) {
 			return known
 		}

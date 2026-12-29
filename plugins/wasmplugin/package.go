@@ -68,7 +68,7 @@ func parseManifest(b []byte) (m Manifest, user bool, err error) {
 	}
 	if m.HostAPI == BackendAPI {
 		spec, ok := d["backend"].(map[string]any)
-		if !ok || !only(spec, "endpoints", "suffixes", "order_schema", "field_aliases") || !m.Backend.Valid(m.Capabilities[0]) {
+		if !ok || !only(spec, "endpoints", "suffixes", "order_schema", "field_aliases", "protocol") || !m.Backend.Valid(m.Capabilities[0]) {
 			return m, false, ErrPackage
 		}
 	} else if _, present := d["backend"]; present {

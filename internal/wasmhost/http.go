@@ -90,6 +90,7 @@ func (p httpPolicy) write(parent context.Context, permissions wasmplugin.Permiss
 
 type httpPolicy struct {
 	authorization string
+	freeDNSNoHost bool // typed backend lookup only; do not return provider error text
 	lookup        func(context.Context, string, string) ([]netip.Addr, error)
 	dial          func(context.Context, string, string) (net.Conn, error)
 	interfaces    func() ([]net.Addr, error) // nil in production: OS interface addresses
@@ -284,7 +285,10 @@ func BackendRequest(ctx context.Context, endpoint, verb, auth, contentType strin
 	if e != nil || u.RawQuery != "" || u.Fragment != "" || len(payload) > 32768 {
 		return nil, errHTTP
 	}
-	if verb != "GET" && verb != "POST" || verb == "GET" && len(payload) > 0 || verb == "POST" && len(query) > 0 {
+	// FreeDNS v1 routes its two state-changing actions with a fixed, public
+	// query selector. Neither arbitrary POST query parameters nor credentials belong here.
+	allowedPostSelector := len(query) == 1 && len(query["action"]) == 1 && (query.Get("action") == "domain.create" || query.Get("action") == "domain.nameservers")
+	if verb != "GET" && verb != "POST" || verb == "GET" && len(payload) > 0 || verb == "POST" && len(query) > 0 && !allowedPostSelector {
 		return nil, errHTTP
 	}
 	if contentType != "application/json" && contentType != "application/x-www-form-urlencoded" {
@@ -300,7 +304,7 @@ func BackendRequest(ctx context.Context, endpoint, verb, auth, contentType strin
 		return nil, errHTTP
 	}
 	d := net.Dialer{Timeout: 750 * time.Millisecond}
-	return (httpPolicy{lookup: net.DefaultResolver.LookupNetIP, dial: d.DialContext}).sendBound(ctx, u, verb, payload, auth, contentType)
+	return (httpPolicy{lookup: net.DefaultResolver.LookupNetIP, dial: d.DialContext, freeDNSNoHost: verb == "GET" && len(query) == 2 && query.Get("action") == "domain.nameservers" && query.Get("domain") != ""}).sendBound(ctx, u, verb, payload, auth, contentType)
 }
 func (p httpPolicy) sendBound(parent context.Context, u *url.URL, verb string, payload []byte, auth, contentType string) (json.RawMessage, error) {
 
@@ -382,7 +386,7 @@ func (p httpPolicy) sendBound(parent context.Context, u *url.URL, verb string, p
 		return nil, errHTTP
 	}
 	body := json.RawMessage("null")
-	if resp.StatusCode < 300 && resp.StatusCode != 204 && resp.StatusCode != 205 {
+	if (resp.StatusCode < 300 && resp.StatusCode != 204 && resp.StatusCode != 205) || (resp.StatusCode == 404 && p.freeDNSNoHost) {
 		ce := resp.Header.Values("Content-Encoding")
 		if resp.ContentLength > maxBody || len(resp.Header.Values("Content-Type")) != 1 || (len(ce) != 0 && (len(ce) != 1 || !strings.EqualFold(ce[0], "identity"))) {
 			return nil, errHTTP
@@ -395,7 +399,17 @@ func (p httpPolicy) sendBound(parent context.Context, u *url.URL, verb string, p
 		if e != nil || len(b) > maxBody || !strictBodyJSON(b) {
 			return nil, errHTTP
 		}
-		body = b
+		if resp.StatusCode == 404 {
+			var r struct {
+				OK    *bool  `json:"ok"`
+				Error string `json:"error"`
+			}
+			if json.Unmarshal(b, &r) == nil && r.OK != nil && !*r.OK && r.Error == "nohost" {
+				body = json.RawMessage(`{"ok":false,"error":"nohost"}`)
+			}
+		} else {
+			body = b
+		}
 	}
 	reply, err := json.Marshal(struct {
 		Status int             `json:"status"`

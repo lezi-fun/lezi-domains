@@ -37,3 +37,10 @@ for cap,keys in [('registrar',['state','create','set_ns','release']),('oauth',['
  with zipfile.ZipFile(root/(cap+'.ldplugin'),'w') as z:
   for k,v in [('manifest.json',json.dumps(md)),('plugin.wasm',module(cap=='mapped')),('config.schema.json','{"type":"object","additionalProperties":false,"properties":{}}')]:
    info=zipfile.ZipInfo(k,(2020,1,1,0,0,0));info.external_attr=0o100644<<16;z.writestr(info,v)
+
+# Versioned, reviewable FreeDNS profile. Only the server-supplied action selector
+# and checked account/domain fields go to the pinned HTTPS endpoint.
+fd={'schema_version':2,'id':'freedns-registry','name':'FreeDNS','version':'1.0.0','description':'FreeDNS registrar; your confirmed root records are retained on the delegated zone.','icon':'globe','runtime':'wasm','entrypoint':'plugin.wasm','host_api':'3.0.0','capabilities':['backend.registrar'],'permissions':{},'config':{'admin':'config.schema.json'},'backend':{'protocol':'freedns-v1','endpoints':{'api':'https://dash.freedns.my/api.php'},'suffixes':['us.ci','kz.ci','xyz.ci'],'order_schema':{'type':'object','additionalProperties':False,'properties':{'apex_ipv4':{'type':'string','title':'根记录 IPv4 (A)','description':'至少填写一项 IPv4 或 IPv6。'},'apex_ipv6':{'type':'string','title':'根记录 IPv6 (AAAA)'},'apex_txt':{'type':'string','title':'根记录 TXT（可选）','maxLength':255}}}}}
+with zipfile.ZipFile(root/'freedns.ldplugin','w') as z:
+ for k,v in [('manifest.json',json.dumps(fd,ensure_ascii=False)),('plugin.wasm',module()),('config.schema.json','{"type":"object","additionalProperties":false,"properties":{}}')]:
+  info=zipfile.ZipInfo(k,(2020,1,1,0,0,0));info.external_attr=0o100644<<16;z.writestr(info,v)

@@ -62,7 +62,7 @@ func (h *DomainHandler) withDNSSECUpdate(ctx context.Context, before *models.Dom
 			return err
 		}
 		d.RootDomain = &root
-		client, err := plugins.DNSForRoot(tx, h.cfg, &root, h.pdns)
+		client, err := plugins.DNSForDomain(tx, h.cfg, &d, h.pdns)
 		if err != nil {
 			return err
 		}

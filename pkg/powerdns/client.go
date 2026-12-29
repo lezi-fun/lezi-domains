@@ -20,6 +20,7 @@ type Client struct {
 	ServerID       string
 	HTTPClient     *http.Client
 	requestContext context.Context
+	claim          *childClaim
 	// TSIGKeyName, when set, is activated on every newly created zone so
 	// secondaries can authenticate NOTIFY/AXFR (autoprimary provisioning).
 	TSIGKeyName string
@@ -148,6 +149,10 @@ func (c *Client) GetZoneInfo(domain string) (*Zone, error) {
 
 // EnsureZone creates a zone when it does not already exist.
 func (c *Client) EnsureZone(domain string, nameservers []string) error {
+	if c.HasChildClaim() {
+		_, err := c.GetZoneInfo(domain)
+		return err
+	} // only fulfillment may create a registrar child
 	if _, err := c.GetZoneInfo(domain); err == nil {
 		return nil
 	} else if !isNotFoundError(err) {
@@ -394,6 +399,15 @@ func (e *httpStatusError) Error() string {
 
 // doRequest 执行 HTTP 请求
 func (c *Client) doRequest(method, url string, body []byte) ([]byte, error) {
+	if c.HasChildClaim() {
+		return c.claimedRequest(method, url, body)
+	}
+	unlock := lockZoneForWrite(method, url)
+	defer unlock()
+	return c.requestUnlocked(method, url, body)
+}
+
+func (c *Client) requestUnlocked(method, url string, body []byte) ([]byte, error) {
 	ctx := c.requestContext
 	if ctx == nil {
 		ctx = context.Background()
@@ -413,9 +427,6 @@ func (c *Client) doRequest(method, url string, body []byte) ([]byte, error) {
 
 	req.Header.Set("X-API-Key", c.APIKey)
 	req.Header.Set("Content-Type", "application/json")
-
-	unlock := lockZoneForWrite(method, url)
-	defer unlock()
 
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {

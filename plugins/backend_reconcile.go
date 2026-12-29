@@ -33,7 +33,9 @@ func independentLedger(ctx context.Context, db *gorm.DB) (*gorm.DB, error) {
 		return nil, ErrBackendUnknown
 	}
 	independent.Statement.ConnPool = pool
-	return independent, nil
+	// Initialized sessions reuse their mutable Statement by design. Return a
+	// fresh chain for each operation, retaining the independent connection pool.
+	return independent.Session(&gorm.Session{NewDB: true}), nil
 }
 func fenceMatches(db *gorm.DB, p, d, hash string) (found, match bool, e error) {
 	var row DispatchFence

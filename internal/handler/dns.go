@@ -1,12 +1,15 @@
 package handler
 
 import (
+	"context"
 	"fmt"
+	"gorm.io/gorm/clause"
 	"net"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -269,7 +272,7 @@ func (h *DNSHandler) CreateRecord(c *gin.Context) {
 	}
 
 	// 同步到 PowerDNS
-	go h.syncRecordSetToPowerDNS(record, &domain)
+	go h.runRecordSync(record, &domain, false)
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "DNS record created successfully",
@@ -363,7 +366,7 @@ func (h *DNSHandler) UpdateRecord(c *gin.Context) {
 
 	// 同步到 PowerDNS
 	h.db.Preload("RootDomain").First(&domain, domain.ID)
-	go h.syncRecordSetToPowerDNS(&record, &domain)
+	go h.runRecordSync(&record, &domain, false)
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "DNS record updated successfully",
@@ -423,7 +426,7 @@ func (h *DNSHandler) DeleteRecord(c *gin.Context) {
 
 	// 从 PowerDNS 删除记录
 	h.db.Preload("RootDomain").First(&domain, domain.ID)
-	go h.deleteRecordFromPowerDNS(&record, &domain)
+	go h.runRecordSync(&record, &domain, true)
 
 	c.JSON(http.StatusOK, gin.H{"message": "DNS record deleted successfully"})
 }
@@ -577,12 +580,45 @@ func buildRecordFQDN(name, fullDomain string) string {
 	return name + "." + fullDomain
 }
 
+func (h *DNSHandler) runRecordSync(record *models.DNSRecord, domain *models.Domain, remove bool) {
+	run := func(worker *DNSHandler, current *models.Domain) {
+		if remove {
+			worker.deleteRecordFromPowerDNS(record, current)
+		} else {
+			worker.syncRecordSetToPowerDNS(record, current)
+		}
+	}
+	marker, e := plugins.RegistrarChildMarker(h.db, h.cfg, domain)
+	if e != nil {
+		return
+	}
+	if marker == "" {
+		run(h, domain)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	_ = h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current models.Domain
+		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("RootDomain").First(&current, domain.ID).Error; e != nil {
+			return e
+		}
+		if !current.RegisteredAt.Equal(domain.RegisteredAt) || current.UserID != domain.UserID || current.Status != "active" || !current.UseDefaultNameservers || current.ReconciliationCode() != "" {
+			return nil
+		}
+		worker := *h
+		worker.db = tx
+		run(&worker, &current)
+		return nil
+	})
+}
+
 // syncRecordSetToPowerDNS 同步同 name+type 的所有记录到 PowerDNS
 func (h *DNSHandler) syncRecordSetToPowerDNS(record *models.DNSRecord, domain *models.Domain) {
 	if domain.RootDomain == nil {
 		return
 	}
-	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
+	pdns, resolveErr := plugins.DNSForDomain(h.db, h.cfg, domain, h.pdns)
 	if resolveErr != nil {
 		markDomainDNSSyncFailed(h.db, domain.ID, resolveErr)
 		return
@@ -726,7 +762,7 @@ func (h *DNSHandler) deleteRecordFromPowerDNS(record *models.DNSRecord, domain *
 	if domain.RootDomain == nil {
 		return
 	}
-	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
+	pdns, resolveErr := plugins.DNSForDomain(h.db, h.cfg, domain, h.pdns)
 	if resolveErr != nil {
 		markDomainDNSSyncFailed(h.db, domain.ID, resolveErr)
 		return
@@ -748,6 +784,10 @@ func (h *DNSHandler) deleteRecordFromPowerDNS(record *models.DNSRecord, domain *
 	if len(remaining) == 0 {
 		// 没有剩余记录，删除整个 RRset
 		if err := pdns.DeleteRRset(zoneDomain, recordFQDN, pdnsType); err != nil {
+			if pdns.HasChildClaim() {
+				markDomainDNSSyncFailed(h.db, domain.ID, fmt.Errorf("%s", models.DNSChildSyncPending))
+				return
+			}
 			fmt.Printf("Warning: Failed to delete RRset from PowerDNS: %v\n", err)
 		}
 	} else {
@@ -774,6 +814,10 @@ func (h *DNSHandler) deleteRecordFromPowerDNS(record *models.DNSRecord, domain *
 		// 尝试更新记录，如果 zone 不存在则创建
 		err := pdns.SetRecords(zoneDomain, recordFQDN, pdnsType, entries, remaining[0].TTL)
 		if err != nil {
+			if pdns.HasChildClaim() {
+				markDomainDNSSyncFailed(h.db, domain.ID, fmt.Errorf("%s", models.DNSChildSyncPending))
+				return
+			}
 			// 检测 zone 是否不存在
 			if strings.Contains(err.Error(), "not found") ||
 				strings.Contains(err.Error(), "Could not find") ||
@@ -845,7 +889,7 @@ func (h *DNSHandler) SyncFromPowerDNS(c *gin.Context) {
 	}
 
 	// 从 PowerDNS 获取 zone 信息
-	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
+	pdns, resolveErr := plugins.DNSForDomain(h.db, h.cfg, &domain, h.pdns)
 	if resolveErr != nil {
 		pluginResult(c, resolveErr)
 		return
@@ -890,6 +934,36 @@ func (h *DNSHandler) SyncFromPowerDNS(c *gin.Context) {
 		}
 	}
 
+	if pdns.HasChildClaim() {
+		var result map[string]int
+		e := h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+			var locked models.Domain
+			if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, domain.ID).Error; e != nil {
+				return e
+			}
+			if locked.UserID != domain.UserID || !locked.RegisteredAt.Equal(domain.RegisteredAt) || locked.Status != "active" || !locked.UseDefaultNameservers || locked.ReconciliationCode() != "" {
+				return powerdns.ErrChildClaim
+			}
+			// Discard the pre-lock copy. Import only data re-read under this registration lock.
+			current, e := pdns.WithContext(c.Request.Context()).GetZone(locked.FullDomain)
+			if e != nil {
+				return e
+			}
+			worker := *h
+			worker.db = tx
+			result = worker.importZoneRecords(&locked, current)
+			return nil
+		})
+		if e != nil {
+			c.JSON(http.StatusConflict, gin.H{"error": "DNS ownership or synchronization is not confirmed"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"message": "DNS records synced from PowerDNS successfully", "stats": result})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "DNS records synced from PowerDNS successfully", "stats": h.importZoneRecords(&domain, zone)})
+}
+func (h *DNSHandler) importZoneRecords(domain *models.Domain, zone *powerdns.Zone) map[string]int {
 	// 统计信息
 	syncStats := struct {
 		Created int `json:"created"`
@@ -1003,10 +1077,7 @@ func (h *DNSHandler) SyncFromPowerDNS(c *gin.Context) {
 	// 更新域名同步状态
 	h.updateDomainSyncStatus(domain.ID)
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "DNS records synced from PowerDNS successfully",
-		"stats":   syncStats,
-	})
+	return map[string]int{"created": syncStats.Created, "updated": syncStats.Updated, "skipped": syncStats.Skipped}
 }
 
 // extractRecordName 从 FQDN 提取记录名称
