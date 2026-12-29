@@ -17,11 +17,13 @@ type Props = {
   id?: string
   className?: string
   'aria-label'?: string
+  'aria-invalid'?: boolean
+  'aria-describedby'?: string
 }
 
 // Keep the popup in a modal's focus scope, outside any scrollable form or table.
 export function ChoiceSelect({ value, options, onValueChange, placeholder, disabled, required,
-  id, className = '', 'aria-label': label }: Props) {
+  id, className = '', 'aria-label': label, 'aria-invalid': invalid, 'aria-describedby': description }: Props) {
   const { t } = useUi()
   const listId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -165,7 +167,7 @@ export function ChoiceSelect({ value, options, onValueChange, placeholder, disab
   return <>
     <button id={id} type="button" ref={trigger} role="combobox" aria-label={label}
       aria-expanded={open} aria-controls={open ? listId : undefined} aria-haspopup="listbox"
-      aria-required={required} aria-activedescendant={activeId} disabled={disabled || !options.length}
+      aria-required={required} aria-invalid={invalid} aria-describedby={description} aria-activedescendant={activeId} disabled={disabled || !options.length}
       className={'choice-select ' + className} onKeyDown={navigate} onClick={() => open ? close() : show()}>
       <span className={options[selected]?.icon?'choice-icon-label':undefined}>{options[selected]?.icon}{options[selected]?.label ?? placeholder ?? t('请选择', 'Select')}</span>
       <ChevronDown size={16} aria-hidden />

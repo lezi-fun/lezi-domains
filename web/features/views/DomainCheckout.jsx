@@ -115,6 +115,7 @@ export default observer(function DomainCheckout(props) {
       // 尝试从错误信息中提取时间并转换为本地时间
       errorMsg = convertTimeInErrorMessage(errorMsg)
       couponError.value = errorMsg
+      priceInfo.value = null // no stale quote after a failed recalculation
 
       // 如果有优惠券错误，重新计算不带优惠券的价格
       if (couponCode.value) {
@@ -133,7 +134,11 @@ export default observer(function DomainCheckout(props) {
     await calculatePrice()
   }
   const createOrderAndPay = async () => {
-    if (creating.value) return
+    if (creating.value || calculating.value || !priceInfo.value) return
+    // Validate while the fields are still editable. No quote, order, or
+    // registration mutation follows an incomplete provider form.
+    const registrar=registrarSelection(rootDomain.value,registrarForm.current)
+    if(registrar===null){toast.error(locale.value?.startsWith('zh')?'请填写并核对服务商要求的资料。':'Review the required provider fields.');return}
     creating.value = true
     try {
       // 创建订单
@@ -146,8 +151,6 @@ export default observer(function DomainCheckout(props) {
       if (couponCode.value?.trim() && (rootDomain.value?.is_free || priceInfo.value?.coupon_applied)) {
         orderPayload.coupon_code = couponCode.value.trim()
       }
-      const registrar=registrarSelection(rootDomain.value,registrarForm.current)
-      if(registrar===null){registrarForm.current?.reportValidity();toast.error(locale.value==='zh-CN'?'请填写并核对服务商要求的资料。':'Review the required provider fields.');return}
       if(registrar)orderPayload.registrar=registrar
       if(rootDomain.value?.is_free){
         await axios.post('/api/domains',{subdomain:subdomain.value,root_domain_id:rootDomainId.value,...(registrar?{registrar}:{}),...(orderPayload.coupon_code?{coupon_code:orderPayload.coupon_code}:{})})
@@ -208,8 +211,8 @@ export default observer(function DomainCheckout(props) {
                 description={t('uiUser.checkout.description')}
               />
             </div>
-            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
-              <div className="space-y-6">
+            <div className="checkout-layout">
+              <div className="checkout-stack">
                 <section className="y-panel flex items-center gap-4 px-5 py-5">
                   <span className="y-icon-tile">
                     <Globe size={20} strokeWidth={1.5} />
@@ -240,7 +243,7 @@ export default observer(function DomainCheckout(props) {
                       <div
                         role="radiogroup"
                         aria-label={t('uiUser.checkout.yearsLabel')}
-                        className="grid grid-cols-5 gap-2 sm:grid-cols-10"
+                        className="checkout-years"
                       >
                         {(
                           Array.from(
@@ -255,7 +258,7 @@ export default observer(function DomainCheckout(props) {
                             type="button"
                             role="radio"
                             aria-checked={!isLifetime.value && years.value === n}
-                            disabled={isLifetime.value || calculating.value}
+                            disabled={isLifetime.value || calculating.value || creating.value}
                             onClick={($event) => {
                               years.value = n
                               calculatePrice()
@@ -355,7 +358,7 @@ export default observer(function DomainCheckout(props) {
                 </section>
                 </>}
               </div>
-              {!loading.value && <aside className="y-panel lg:sticky lg:top-20">
+              {!loading.value && <aside className="y-panel checkout-summary lg:sticky lg:top-20">
                 <div className="y-panel-header">
                   <h2 className="y-h3">{t('uiUser.checkout.summary')}</h2>
                   {calculating.value ? <span className="loading loading-spinner loading-xs" /> : null}
@@ -363,7 +366,7 @@ export default observer(function DomainCheckout(props) {
                 <div className="space-y-3 px-5 py-5 text-sm">
                   <div className="flex justify-between gap-4">
                     <span className="text-y-muted">{t('uiUser.checkout.name')}</span>
-                    <span title={fullDomain.value} className="min-w-0 truncate text-right font-mono text-y-text">
+                    <span title={fullDomain.value} className="checkout-summary-value min-w-0 break-anywhere text-right font-mono text-y-text">
                       {fullDomain.value}
                     </span>
                   </div>
@@ -411,7 +414,7 @@ export default observer(function DomainCheckout(props) {
                 <div className="space-y-2 border-t border-y-line px-5 py-5">
                   <button
                     type="button"
-                    disabled={creating.value || !priceInfo.value}
+                    disabled={creating.value || calculating.value || !priceInfo.value}
                     onClick={createOrderAndPay}
                     className="btn btn-primary w-full"
                   >
