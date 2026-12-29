@@ -23,6 +23,7 @@ try{for(const width of [1280,320]){
   if(p==='/api/domains')return json({domains})
   if(p==='/api/admin/root-domains')return json({root_domains:zones})
   if(p==='/api/admin/plugins')return json({plugins:[]})
+  if(p.endsWith('/delegation-health')&&m==='GET')return json({state:'unknown',reason:'parent_unconfirmed',next_check_at:new Date(Date.now()+60000).toISOString()})
   if(p==='/api/external-domains')return json({enabled:false,domains:[{id:2,name:'hosted.example.net',state:'ready'}],claims:[]})
   if(p==='/api/external-domains/2/records')return json({records:[],nameservers:['ns1.example.net','ns2.example.net'],protected_sets:0})
   if(/^\/api\/dns\/\d+\/records$/.test(p)&&m==='GET')return json({records:[]})

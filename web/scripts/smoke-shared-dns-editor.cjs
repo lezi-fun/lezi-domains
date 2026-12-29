@@ -26,6 +26,7 @@ try{for(const width of [1280,390,320]){
     if(p==='/api/user/profile')return json(route,{id:1,username:'demo',domain_quota:10})
     if(p==='/api/domains')return json(route,{domains:[domain]})
     if(p==='/api/domains/7/dnssec')return json(route,{enabled:false,keys:[]})
+    if(p.endsWith('/delegation-health')&&m==='GET')return json(route,{state:'unknown',reason:'parent_unconfirmed',next_check_at:new Date(Date.now()+60000).toISOString()})
     if(p==='/api/external-domains')return json(route,{enabled:true,domains:[zone],claims:[],nameservers:[]})
     const isHost=p==='/api/external-domains/7/records'
     if(isHost&&m==='GET')return json(route,{records:hosted,domain:zone,nameservers:['ns1.fixture.net','ns2.fixture.net'],protected_sets:1})

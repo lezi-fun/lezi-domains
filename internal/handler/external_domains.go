@@ -24,14 +24,16 @@ import (
 const extSetting = "allow_external_domains"
 
 type ExternalDomainHandler struct {
-	db     *gorm.DB
-	cfg    *config.Config
-	pdns   *powerdns.Client
-	lookup extLookup
+	db              *gorm.DB
+	cfg             *config.Config
+	pdns            *powerdns.Client
+	lookup          extLookup
+	delegationCache *delegationHealthCache
+	delegationAsk   delegationAsk
 }
 
 func NewExternalDomainHandler(db *gorm.DB, cfg *config.Config) *ExternalDomainHandler {
-	return &ExternalDomainHandler{db, cfg, powerdns.NewClientWithTSIG(cfg.PowerDNS.APIURL, cfg.PowerDNS.APIKey, cfg.PowerDNS.TSIGKeyName), extPublicLookup()}
+	return &ExternalDomainHandler{db: db, cfg: cfg, pdns: powerdns.NewClientWithTSIG(cfg.PowerDNS.APIURL, cfg.PowerDNS.APIKey, cfg.PowerDNS.TSIGKeyName), lookup: extPublicLookup(), delegationCache: newDelegationHealthCache(), delegationAsk: delegationWireAsk}
 }
 
 // Never mutate the shared transport or issue a registrar/PowerDNS write after
@@ -53,6 +55,7 @@ func (h *ExternalDomainHandler) Register(r *gin.RouterGroup) {
 	g.POST("/claims/:id/preview", h.Preview)
 	g.POST("/claims/:id/confirm", h.Confirm)
 	g.GET("/:domainId/records", h.ListRecords)
+	g.GET("/:domainId/delegation-health", h.DelegationHealth)
 	g.POST("/:domainId/records", h.CreateRRset)
 	g.PUT("/:domainId/records", h.UpdateRRset)
 	g.DELETE("/:domainId/records", h.DeleteRRset)

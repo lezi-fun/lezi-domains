@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -218,6 +219,11 @@ func testExternalWorkflow(t *testing.T, zoneName string) {
 	cfg.PowerDNS.APIURL = ts.URL
 	cfg.PowerDNS.APIKey = "fixture"
 	h := NewExternalDomainHandler(db, cfg)
+	healthCalls := 0
+	h.delegationAsk = func(context.Context, netip.Addr, string, dnsmessage.Type) (dnsmessage.Message, error) {
+		healthCalls++
+		return dnsmessage.Message{}, fmt.Errorf("offline fixture")
+	}
 	r := gin.New()
 	g := r.Group("/api", func(c *gin.Context) { n, _ := strconv.Atoi(c.GetHeader("X-Test-UID")); c.Set("user_id", uint(n)) })
 	h.Register(g)
@@ -375,6 +381,20 @@ func testExternalWorkflow(t *testing.T, zoneName string) {
 	}
 	if len(call(other.ID, "GET", "?view=inventory", nil, 200)["domains"].([]any)) != 0 {
 		t.Fatal("another member saw a zone")
+	}
+	healthPath := fmt.Sprintf("/%d/delegation-health", int(zones[0].(map[string]any)["id"].(float64)))
+	call(other.ID, "GET", healthPath, nil, 404)
+	if healthCalls != 0 {
+		t.Fatal("an unowned health request triggered DNS")
+	}
+	health := call(u.ID, "GET", healthPath, nil, 200)
+	if health["state"] != "unknown" || healthCalls == 0 {
+		t.Fatal("unavailable authority was not unknown", health)
+	}
+	checked := healthCalls
+	cached := call(u.ID, "GET", healthPath, nil, 200)
+	if cached["checked_at"] != health["checked_at"] || healthCalls != checked {
+		t.Fatal("health result not cached")
 	}
 
 	call(other.ID, "POST", "/claims", gin.H{"name": "new-domain.net"}, 403)

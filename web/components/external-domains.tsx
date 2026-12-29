@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import Link from '@/components/route-link'
 import { useRouter } from 'next/navigation'
 import { hostedHref, type HostedZone as Zone } from '@/lib/hosted-domains'
+import { canonicalNS,useHostedDelegation } from '@/lib/hosted-delegation'
 import { DnsEditor, type HostedAuthority } from './dns-editor'
 import { AlertCircle, Check, Globe2, Layers3, LoaderCircle, Radio, RefreshCw, ShieldCheck } from 'lucide-react'
 import { api, ApiError, dashboardHref, errorText } from '@/lib/api'
@@ -161,17 +162,56 @@ function ZoneRecords({zone,t}:{zone:Zone;t:Translate}){
 
 function HostedDelegation({zone,t,authority,loading,failed}:{zone:Zone;t:Translate;authority?:HostedAuthority;loading:boolean;failed:boolean}){
   const [showDelegation,setShowDelegation]=useState(false)
+  const previousHealthy=useRef(false)
   useEffect(()=>setShowDelegation(new URLSearchParams(window.location.search).get('setup')==='1'),[zone.id])
   const ns = failed ? [] : authority?.nameservers ?? []
   const delegation = authority?.domain?.delegation_target ?? zone.delegation_target
-  return     <details className="panel hosted-delegation" open={showDelegation} onToggle={e=>setShowDelegation(e.currentTarget.open)}><summary>{t('委派与权威服务器','Delegation and nameservers')}</summary>
+  const {health,healthy,requesting}=useHostedDelegation(zone.id,ns)
+  useEffect(()=>{
+    if(healthy&&!previousHealthy.current){setShowDelegation(false);previousHealthy.current=true}
+    else if(!healthy&&previousHealthy.current&&!loading&&!requesting&&health&&health.state!=='checking'&&health.state!=='healthy'){
+      setShowDelegation(true);previousHealthy.current=false
+    }
+  },[healthy,loading,requesting,health])
+  const matches = !health?.expected_nameservers || canonicalNS(health.expected_nameservers)===canonicalNS(ns)
+  const state=healthy?'healthy':loading||requesting||health?.state==='checking'||!matches?'checking':!ns.length||!health||health.state==='healthy'?'unknown':health.state
+  const stateLabel=state==='healthy'?t('委派正常','Delegation verified'):state==='checking'?t('正在核对','Checking'):state==='needs_attention'?t('尚需配置','Needs attention'):t('未能确认','Unconfirmed')
+  const reasonText=({
+    parent_missing:t('父区尚未发布本域名的 NS 委派。','The parent has not published a delegation for this domain.'),
+    parent_mismatch:t('父区发布的 NS 与本站权威 NS 不完全一致。','The NS set published by the parent differs from the expected set.'),
+    parent_ds:t('父区仍发布 DS 记录。本站无法确认该信任链，请先核对 DNSSEC 配置。','The parent still publishes DS records. Review DNSSEC before proceeding; this trust chain is not confirmed.'),
+    parent_unconfirmed:t('暂未取得父区的明确委派响应，不能确认已经生效。','The parent delegation could not be confirmed from an authoritative response.'),
+    parent_unreachable:t('部分父区权威服务器暂时无法核对。','Some parent nameservers could not be checked.'),
+    child_unreachable:t('部分本站权威服务器暂未返回确认的 SOA/NS。','Some target nameservers did not return confirmed SOA/NS answers.'),
+    child_mismatch:t('本站权威服务器公布的 NS 尚不一致。','The target authoritative NS sets are not yet consistent.'),
+    child_serial_mismatch:t('本站权威服务器的 SOA 序号尚不一致，等待同步后自动复查。','The target SOA serials differ. We will check again after synchronization.'),
+    local_zone_unconfirmed:t('尚未核对本站权威区域的配置。','The hosted authoritative zone could not be confirmed.'),
+    network:t('暂时无法取得委派检查结果，会自动重试。','The check is temporarily unavailable and will retry.'),
+    busy:t('检查服务暂时繁忙，会自动重试。','The check service is busy and will retry.'),
+  } as Record<string,string>)[health?.reason||'']
+  const checked=health?.checked_at&&!Number.isNaN(Date.parse(health.checked_at))?new Date(health.checked_at):undefined
+  return <details className="panel hosted-delegation" data-healthy={healthy||undefined} open={showDelegation} onToggle={e=>setShowDelegation(e.currentTarget.open)}>
+    <summary>
+      <span className="hosted-delegation-title">{t('委派与权威服务器','Delegation and nameservers')}</span>
+      <span className={'delegation-pill '+state} role="status">{state==='healthy'?<Check size={15} aria-hidden/>:state==='checking'?<Busy/>:<AlertCircle size={15} aria-hidden/>}{stateLabel}</span>
+    </summary>
+    {healthy ? <p className="ext-hint delegation-verified-note">{t('父区的 NS 委派和本站权威服务器的响应已核对一致。此检查不代表每条业务记录均正确。','The parent delegation and authoritative nameserver responses match. This does not validate every DNS record.')}</p> :
+    <div className="delegation-action">
+      {reasonText&&matches&&state!=='checking'&&<p className="ext-message" role="status">{reasonText}</p>}
       {loading&&!ns.length ? <p className="ext-hint">{t('正在核对此区域的权威 NS…','Checking authoritative nameservers for this zone…')}</p> :
-        ns.length ? <><p>{delegation==='parent_dns'
-          ? t('托管区已就绪。核对解析和 DNSSEC 后，在管理父域的 DNS 服务商，为以下子域名添加 NS 记录。不要更改整个主域名在注册商的 NS。','Your zone is ready. Check the records and DNSSEC, then delegate this subdomain with NS records in its parent DNS zone. Do not change the registered domain’s nameservers.')
+      ns.length ? <p>{delegation==='parent_dns'
+          ? t('核对解析和 DNSSEC 后，在管理父域的 DNS 服务商，为以下子域名添加 NS 记录。不要更改整个主域名在注册商的 NS。','After checking records and DNSSEC, delegate this subdomain with NS records in its parent DNS zone. Do not change the registered domain’s nameservers.')
           : delegation==='registrar'
-          ? t('托管区已就绪。核对解析和 DNSSEC 后，可在注册商将本域名的 NS 改为下列服务器。','Your zone is ready. After checking records and DNSSEC, set these authoritative nameservers at your registrar.')
-          : t('核对解析和 DNSSEC 后再手动委派：子域名在父区添加 NS，注册域名在注册商设置 NS。','Check DNS and DNSSEC before manual delegation. Delegate a subdomain in its parent DNS zone; for a registered domain use the registrar.')}</p>
-          {delegation==='parent_dns'&&<p className="ext-hint">{t('委派名称：','Delegation owner: ')}<strong>{zone.name}.</strong></p>}
-          <div className="ext-ns">{ns.map(n=><code key={n}>{n}</code>)}</div>
-        </>:<p className="ext-hint">{t('尚未确认本区的权威 NS。请勿更改现有委派。','Authoritative nameservers are not confirmed. Do not change the existing delegation.')}</p>}</details>
+          ? t('核对解析和 DNSSEC 后，可在注册商将本域名的 NS 改为下列服务器。','After checking records and DNSSEC, set these authoritative nameservers at your registrar.')
+          : t('核对解析和 DNSSEC 后再手动委派：子域名在父区添加 NS，注册域名在注册商设置 NS。','Check DNS and DNSSEC before manual delegation. Delegate a subdomain in its parent DNS zone; for a registered domain use the registrar.')}</p> :
+      <p className="ext-hint">{t('尚未确认本区的权威 NS。请勿更改现有委派。','Authoritative nameservers are not confirmed. Do not change the existing delegation.')}</p>}
+      {health?.observed_nameservers?.length&&matches&&health.reason==='parent_mismatch'&&<p className="ext-hint">{t('父区当前发布：','Currently published by parent: ')}<code>{health.observed_nameservers.join(', ')}</code></p>}
+    </div>}
+    {!!ns.length&&<>
+      {delegation==='parent_dns'&&<p className="ext-hint">{t('委派名称：','Delegation owner: ')}<strong>{zone.name}.</strong></p>}
+      <div className="ext-ns">{ns.map(n=><code key={n}>{n}</code>)}</div>
+    </>}
+    <p className="delegation-last"><span>{t('页面打开时会自动复查，不会修改 DNS 记录。','Automatically rechecks while this page is visible. DNS records are never changed.')}</span>
+      {checked&&matches&&<time dateTime={checked.toISOString()}>{t('最近核对：','Last checked: ')}{checked.toLocaleString()}</time>}</p>
+  </details>
 }
