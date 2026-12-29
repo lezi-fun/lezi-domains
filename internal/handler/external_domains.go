@@ -154,14 +154,25 @@ func (h *ExternalDomainHandler) List(c *gin.Context) {
 	}
 	db := h.db.WithContext(c.Request.Context())
 	var zones []models.ExternalDomain
-	var claims []models.ExternalDomainClaim
-	if db.Where("user_id=?", uid).Order("name").Find(&zones).Error != nil || db.Where("user_id=? AND expires_at>?", uid, time.Now().UTC()).Order("id").Find(&claims).Error != nil {
+	// The portfolio needs metadata, not verification tokens, private import plans,
+	// or per-zone authority reads. Existing zones stay visible with intake off.
+	if db.Select("id", "name", "state", "created_at", "updated_at").Where("user_id=?", uid).Order("name").Find(&zones).Error != nil {
 		extRespond(c, errors.New("database"))
 		return
 	}
 	zoneRows := make([]extZoneView, 0, len(zones))
 	for _, z := range zones {
 		zoneRows = append(zoneRows, extZoneDTO(z))
+	}
+	c.Header("Cache-Control", "private, no-store")
+	if c.Query("view") == "inventory" {
+		c.JSON(200, gin.H{"enabled": h.allowed(db), "domains": zoneRows})
+		return
+	}
+	var claims []models.ExternalDomainClaim
+	if db.Where("user_id=? AND expires_at>?", uid, time.Now().UTC()).Order("id").Find(&claims).Error != nil {
+		extRespond(c, errors.New("database"))
+		return
 	}
 	rows := []gin.H{}
 	for _, q := range claims {

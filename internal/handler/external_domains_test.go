@@ -357,6 +357,26 @@ func testExternalWorkflow(t *testing.T, zoneName string) {
 	}
 	// Admin turning off onboarding must not remove existing users' control.
 	db.Model(&s).Update("setting_value", "false")
+	// Disabling intake must not remove an existing member zone from the
+	// unified portfolio. Its light projection contains neither claims nor
+	// operator-only ownership markers and performs no provider writes.
+	own := call(u.ID, "GET", "?view=inventory", nil, 200)
+	if _, claims := own["claims"]; claims || own["enabled"] != false {
+		t.Fatalf("unexpected inventory shape: %v", own)
+	}
+	zones := own["domains"].([]any)
+	if len(zones) != 1 || zones[0].(map[string]any)["name"] != zoneName || zones[0].(map[string]any)["state"] != "ready" {
+		t.Fatalf("missing owned zone: %v", zones)
+	}
+	for _, key := range []string{"marker", "user_id", "token", "import_plan"} {
+		if _, disclosed := zones[0].(map[string]any)[key]; disclosed {
+			t.Fatalf("inventory includes %s", key)
+		}
+	}
+	if len(call(other.ID, "GET", "?view=inventory", nil, 200)["domains"].([]any)) != 0 {
+		t.Fatal("another member saw a zone")
+	}
+
 	call(other.ID, "POST", "/claims", gin.H{"name": "new-domain.net"}, 403)
 	set := gin.H{"name": "www", "type": "A", "ttl": 300, "values": []string{"192.0.2.4"}}
 	call(other.ID, "POST", setPath, set, 404)

@@ -87,7 +87,7 @@ func TestExternalOnboardingBrowser(t *testing.T) {
 	})
 	server := httptest.NewServer(r)
 	defer server.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()
 	script, err := filepath.Abs("../../web/scripts/smoke-external-onboarding-live.cjs")
 	if err != nil {

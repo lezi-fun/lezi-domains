@@ -1,6 +1,8 @@
 'use client'
 
 import PluginConnection from './PluginConnection'
+import { HostedDomainDetails } from '@/components/external-domains'
+import { useHostedInventory } from '@/lib/hosted-domains'
 import { useUi } from '@/components/providers'
 import { confirmDialog } from '@/features/confirm'
 
@@ -8,7 +10,7 @@ import { SharedText, useDomainPreview } from '@/components/shared-element'
 import { isLifetime } from '@/lib/api'
 import { LifetimeLabel } from '@/components/lifetime-label'
 
-import { Fragment } from 'react'
+import { Fragment, useEffect, useRef } from 'react'
 import Link from '@/components/route-link'
 import { observer } from 'mobx-react-lite'
 import clsx from 'clsx'
@@ -70,11 +72,18 @@ function DomainTitle({ domain }) {
   </span>
 }
 
-export default observer(function Domains(props) {
+export default function Domains() {
+  const { session } = useUi()
+  return <DomainPortfolio key={session?.user?.id ?? 'guest'} />
+}
+
+const DomainPortfolio = observer(function DomainPortfolio() {
   const route = useRoute()
   const router = useRouter()
   const { t, te, locale } = useI18n()
-  const { config } = useUi()
+  const { config, session, t: tr } = useUi()
+  const hosted = useHostedInventory(!!session?.signedIn)
+  const registeredError = useBox(false)
   const defaultNS = domain => domain?.root_domain?.dns_plugin_id
     ? readNS(domain.root_domain.nameservers) : readNS(config?.default_nameservers)
   const toast = useToast()
@@ -88,9 +97,11 @@ export default observer(function Domains(props) {
   const fetched = useBox([])
   const loading = useBox(true)
   const previous = useDomainPreview(loading.value ? undefined : fetched.value)
-  const initialId = useBox(Number(route.query.d) || previous?.[0]?.id)
+  const initialId = useBox(route.query.d || previous?.[0]?.id)
   const previewing = loading.value && !fetched.value.length && Boolean(previous?.length)
-  const domains = derived(() => previewing ? previous : fetched.value)
+  const domains = derived(() => [...(previewing ? previous : fetched.value), ...hosted.rows])
+  const waiting = loading.value || hosted.loading
+  const connectEnabled = hosted.data?.enabled ?? config?.allow_external_domains
   const submitting = useBox(false)
 
   // Modal states
@@ -343,11 +354,12 @@ export default observer(function Domains(props) {
   })
   const fetchDomains = async () => {
     loading.value = true
+    registeredError.value = false
     try {
       const response = await axios.get('/api/domains')
       fetched.value = response.data.domains ?? []
     } catch (error) {
-      console.error('Failed to fetch domains:', error)
+      registeredError.value = true
     } finally {
       loading.value = false
     }
@@ -357,17 +369,32 @@ export default observer(function Domains(props) {
   const selected = derived(() => {
     const list = domains.value
     if (!list.length) return null
-    const q = Number(route.query.d)
-    return list.find((d) => d.id === q) || list[0]
+    const q = route.query.d
+    return q ? list.find(d => String(d.id) === q) || null : (loading.value && !previewing ? null : list[0])
   })
   // Until the API confirms ownership, only draw the list and the heading.
-  const activeDomain = derived(() => previewing ? null : selected.value)
+  const activeDomain = derived(() => previewing || selected.value?.hosted ? null : selected.value)
   // Only an explicit selection changes the URL. A late response must not
   // replace a navigation already in flight. This is local state, no RSC fetch.
+  const detailsRef = useRef(null)
+  const shouldFocus = useRef(Boolean(route.query.d))
+  const focusDetails = () => {
+    if (!window.matchMedia('(max-width: 1023px)').matches || !detailsRef.current) return
+    detailsRef.current.focus({preventScroll:true})
+    detailsRef.current.scrollIntoView({block:'start'})
+  }
+  const selectedKey = selected.value?.id
+  useEffect(() => {
+    if (!selectedKey || previewing || !shouldFocus.current || !detailsRef.current) return
+    shouldFocus.current = false
+    focusDetails()
+  }, [selectedKey, previewing])
   const selectDomain = (domain) => {
     const url = new URL(window.location.href)
-    if (url.searchParams.get('d') === String(domain.id)) return
+    if (url.searchParams.get('d') === String(domain.id)) { focusDetails(); return }
+    shouldFocus.current = true
     url.searchParams.set('d', String(domain.id))
+    url.searchParams.delete('setup')
     window.history.replaceState(null, '', url)
   }
   function readNS(raw) {
@@ -497,6 +524,7 @@ export default observer(function Domains(props) {
 
   // The glowing dot marks names that are live: custom NS, or synced/known to have records.
   const dotActive = (domain) => {
+    if (domain.hosted) return domain.hosted.state === 'ready'
     if (domain.status !== 'active' || domain.dns_reconciliation) return false
     if (!domain.use_default_nameservers) return true
     const n = recordCounts.value[domain.id]
@@ -504,6 +532,7 @@ export default observer(function Domains(props) {
     return !!domain.dns_synced
   }
   const listStatus = (domain) => {
+    if (domain.hosted) return domain.hosted.state === 'ready' ? tr('外部托管', 'Hosted DNS') : tr('待确认', 'Pending import')
     if (domain.status !== 'active') return statusLabel(domain.status)
     if (domain.dns_reconciliation) return t('uiDomains.dnsReview')
     if (!domain.use_default_nameservers) return t('app2.domains.segCustom')
@@ -982,19 +1011,19 @@ export default observer(function Domains(props) {
     return typeof q === 'number' ? q : null
   })
   const slotsLeft = derived(() =>
-    domainQuota.value === null ? null : Math.max(0, domainQuota.value - domains.value.length),
+    domainQuota.value === null || registeredError.value || loading.value ? null : Math.max(0, domainQuota.value - fetched.value.length),
   )
   const quotaPercent = derived(() => {
-    if (!domainQuota.value) return null
-    return Math.min(100, Math.round((domains.value.length / domainQuota.value) * 100))
+    if (!domainQuota.value || registeredError.value || loading.value) return null
+    return Math.min(100, Math.round((fetched.value.length / domainQuota.value) * 100))
   })
   const isRestricted = (domain) => domain.status === 'suspended' || domain.status === 'abuse'
-  const isExpiringSoon = (domain) => !isLifetime(domain) && domain.status === 'active' && getDaysUntilExpiry(domain.expires_at) <= 30
+  const isExpiringSoon = (domain) => !domain.hosted && !isLifetime(domain) && domain.status === 'active' && getDaysUntilExpiry(domain.expires_at) <= 30
   const hasDeletionNotice = (domain) =>
     !!domain.first_failed_at && getDaysUntilDeletion(domain.first_failed_at) !== null
   const hasSSLNotice = (domain) => !!domain.first_ssl_failed_at
   const needsAttention = (domain) =>
-    domain.status !== 'active' || hasDeletionNotice(domain) || hasSSLNotice(domain) || isExpiringSoon(domain)
+    domain.hosted ? domain.hosted.state !== 'ready' : domain.status !== 'active' || hasDeletionNotice(domain) || hasSSLNotice(domain) || isExpiringSoon(domain)
   const expiringCount = derived(() => domains.value.filter(isExpiringSoon).length)
   const attentionCount = derived(() => domains.value.filter(needsAttention).length)
   const searchQuery = useBox('')
@@ -1008,7 +1037,7 @@ export default observer(function Domains(props) {
     {
       key: 'active',
       label: t('uiDomains.filterActive'),
-      count: domains.value.filter((d) => d.status === 'active').length,
+      count: domains.value.filter(d => d.status === 'active' || d.status === 'hosted_ready').length,
     },
     {
       key: 'attention',
@@ -1065,7 +1094,7 @@ export default observer(function Domains(props) {
     const q = searchQuery.value.trim().toLowerCase()
     return domains.value
       .filter((d) => {
-        if (statusFilter.value === 'active' && d.status !== 'active') return false
+        if (statusFilter.value === 'active' && d.status !== 'active' && d.status !== 'hosted_ready') return false
         if (statusFilter.value === 'attention' && !needsAttention(d)) return false
         return !q || (d.full_domain || '').toLowerCase().includes(q)
       })
@@ -1204,7 +1233,11 @@ export default observer(function Domains(props) {
     <>
       <div>
         <div className="y-page-wide">
-          {loading.value && !domains.value.length ? (
+          {(registeredError.value || hosted.error) && <div role="alert" className="feedback error mb-4">
+            {registeredError.value ? tr('注册域名暂时无法加载。','Registered domains could not be loaded.') : ''} {hosted.error ? tr('托管域名暂时无法加载。','Hosted domains could not be loaded.') : ''}
+            <button type="button" className="text-button" onClick={() => {if(registeredError.value) void fetchDomains(); if(hosted.error) hosted.reload()}}>{tr('重试','Retry')}</button>
+          </div>}
+          {waiting && !domains.value.length ? (
             <div className="domain-layout flex flex-col gap-8 lg:flex-row lg:items-start" role="status" aria-label={t('uiDomains.loading')}>
               <aside className="flex w-full flex-col gap-4 lg:w-80 lg:shrink-0">
                 <h1 className="text-[26px] font-semibold leading-8 tracking-[-0.03em] text-y-text">
@@ -1214,7 +1247,7 @@ export default observer(function Domains(props) {
               </aside>
               <div className="y-panel flex-1 p-6" aria-hidden><div className="pending-rows" /></div>
             </div>
-          ) : domains.value.length === 0 ? (
+          ) : domains.value.length === 0 && (registeredError.value || hosted.error) ? null : domains.value.length === 0 ? (
             <section className="y-panel">
               <EmptyState
                 title={t('app2.domains.emptyDetailTitle')}
@@ -1223,11 +1256,12 @@ export default observer(function Domains(props) {
                 <Link href="/" className="btn btn-primary gap-1.5">
                   <Plus size={16} strokeWidth={1.5} /> {t('app2.domains.newSubdomain')}
                 </Link>
+                {connectEnabled && <Link href="/external-domains" className="btn btn-outline">{tr('接入外部域名','Connect an external domain')}</Link>}
               </EmptyState>
             </section>
           ) : (
             <main className="domain-layout flex flex-col gap-8 lg:flex-row lg:items-start">
-              <aside inert={previewing} className="flex w-full flex-col gap-4 lg:w-80 lg:shrink-0">
+              <aside id="domain-picker" tabIndex={-1} inert={previewing} className="flex w-full flex-col gap-4 lg:w-80 lg:shrink-0">
                 <h1 className="text-[26px] font-semibold leading-8 tracking-[-0.03em] text-y-text">
                   {t('app2.domains.title')}
                 </h1>
@@ -1336,7 +1370,7 @@ export default observer(function Domains(props) {
                   <div className="flex items-baseline justify-between text-[13px] text-y-muted">
                     <span>{t('app2.domains.usage')}</span>
                     <span className="font-mono text-y-text">
-                      {domains.value.length}
+                      {registeredError.value || loading.value ? '—' : fetched.value.length}
                       {domainQuota.value !== null ? (
                         <span className="text-y-faint"> / {domainQuota.value}</span>
                       ) : null}
@@ -1346,7 +1380,7 @@ export default observer(function Domains(props) {
                     <div
                       role="img"
                       aria-label={t('app2.domains.usageAria', {
-                        used: domains.value.length,
+                        used: fetched.value.length,
                         quota: domainQuota.value,
                       })}
                       className="h-1.5 overflow-hidden rounded-full bg-y-surface-2"
@@ -1378,6 +1412,7 @@ export default observer(function Domains(props) {
                 <Link href="/" className="btn btn-primary w-full gap-1.5">
                   <Plus size={16} strokeWidth={1.5} /> {t('app2.domains.newSubdomain')}
                 </Link>
+                {connectEnabled && <Link href="/external-domains" className="btn btn-outline btn-sm w-full">{tr('接入外部域名','Connect an external domain')}</Link>}
                 {fossbillingEnabled.value ? (
                   <button
                     type="button"
@@ -1388,7 +1423,14 @@ export default observer(function Domains(props) {
                   </button>
                 ) : null}
               </aside>
-              {previewing ? (
+              {selected.value?.hosted ? (
+                <section key={selected.value.id} ref={detailsRef} tabIndex={-1} className="domain-detail flex min-w-0 flex-1 flex-col gap-5">
+                  <button type="button" className="text-button self-start lg:hidden" onClick={()=>{const list=document.getElementById('domain-picker');list?.focus({preventScroll:true});list?.scrollIntoView({block:'start'})}}>{tr('返回域名列表','Back to domain list')}</button>
+                  <HostedDomainDetails zone={selected.value.hosted} enabled={Boolean(connectEnabled)} />
+                </section>
+              ) : !selected.value ? (
+                <p className="y-panel p-5 flex-1" role="status">{waiting ? tr('正在读取域名…','Loading domain…') : tr('没有找到这个域名，请从列表选择。','Domain not found. Choose one from the list.')}</p>
+              ) : previewing ? (
                 <section className="min-w-0 flex-1" role="status" aria-label={t('uiDomains.loading')}>
                   <div className="domain-heading">
                     <div className="flex min-w-0 items-center gap-2.5">
@@ -1405,7 +1447,7 @@ export default observer(function Domains(props) {
                   <div className="pending-rows mt-5" aria-hidden />
                 </section>
               ) : activeDomain.value ? (
-                <section key={activeDomain.value.id} className="domain-detail flex min-w-0 flex-1 flex-col gap-5"
+                <section key={activeDomain.value.id} ref={detailsRef} tabIndex={-1} className="domain-detail flex min-w-0 flex-1 flex-col gap-5"
                   data-previewed={previous?.length && initialId.value === activeDomain.value.id ? '' : undefined}>
                   <div className="domain-heading">
                     <div className="flex min-w-0 items-center gap-2.5">
@@ -1713,6 +1755,7 @@ export default observer(function Domains(props) {
           )}
         </div>
         <dialog
+          inert={!showCpModal.value} aria-hidden={!showCpModal.value}
           className={clsx({
             modal: true,
             'modal-open': showCpModal.value,
@@ -1957,6 +2000,7 @@ export default observer(function Domains(props) {
           />
         </dialog>
         <dialog
+          inert={!showCpDeleteConfirm.value} aria-hidden={!showCpDeleteConfirm.value}
           className={clsx({
             modal: true,
             'modal-open': showCpDeleteConfirm.value,
@@ -1988,6 +2032,7 @@ export default observer(function Domains(props) {
           </div>
         </dialog>
         <dialog
+          inert={!showNSModal.value} aria-hidden={!showNSModal.value}
           className={clsx({
             modal: true,
             'modal-open': showNSModal.value,
@@ -2122,6 +2167,7 @@ export default observer(function Domains(props) {
           </form>
         </dialog>
         <dialog
+          inert={!showRenewModal.value} aria-hidden={!showRenewModal.value}
           className={clsx({
             modal: true,
             'modal-open': showRenewModal.value,
@@ -2305,6 +2351,7 @@ export default observer(function Domains(props) {
           </form>
         </dialog>
         <dialog
+          inert={!showTransferModal.value} aria-hidden={!showTransferModal.value}
           className={clsx({
             modal: true,
             'modal-open': showTransferModal.value,
@@ -2377,6 +2424,7 @@ export default observer(function Domains(props) {
           </form>
         </dialog>
         <dialog
+          inert={!showSyncModal.value} aria-hidden={!showSyncModal.value}
           className={clsx({
             modal: true,
             'modal-open': showSyncModal.value,
@@ -2513,6 +2561,7 @@ export default observer(function Domains(props) {
           </form>
         </dialog>
         <dialog
+          inert={!showHealthDetailsModal.value} aria-hidden={!showHealthDetailsModal.value}
           className={clsx({
             modal: true,
             'modal-open': showHealthDetailsModal.value,
@@ -2622,6 +2671,7 @@ export default observer(function Domains(props) {
           </form>
         </dialog>
         <dialog
+          inert={!showScanDetailsModal.value} aria-hidden={!showScanDetailsModal.value}
           className={clsx({
             modal: true,
             'modal-open': showScanDetailsModal.value,
@@ -2817,6 +2867,7 @@ export default observer(function Domains(props) {
           </form>
         </dialog>
         <dialog
+          inert={!showSuspendedInfoModal.value} aria-hidden={!showSuspendedInfoModal.value}
           className={clsx({
             modal: true,
             'modal-open': showSuspendedInfoModal.value,
@@ -2862,6 +2913,7 @@ export default observer(function Domains(props) {
           </form>
         </dialog>
         <dialog
+          inert={!showDeleteModal.value} aria-hidden={!showDeleteModal.value}
           className={clsx({
             modal: true,
             'modal-open': showDeleteModal.value,

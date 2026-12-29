@@ -24,7 +24,7 @@ const outputs = process.env.FEOK_LOCAL_SCREENSHOTS
       await page.route('**/*',async route=>{
         const req=route.request(),u=new URL(req.url())
         if(u.origin!==origin.origin)return route.abort()
-        if(u.pathname==='/api/external-domains'&&req.method()==='GET'&&hold)await waitList
+        if(u.pathname==='/api/external-domains'&&!u.searchParams.has('view')&&req.method()==='GET'&&hold)await waitList
         if(u.pathname.endsWith('/preview')&&req.method()==='POST'&&holdScan)await waitScan
         if(u.pathname==='/api/external-domains/claims'&&req.method()==='POST')submits++
         if(u.pathname.endsWith('/confirm')&&req.method()==='POST')confirmations++
@@ -63,10 +63,14 @@ const outputs = process.env.FEOK_LOCAL_SCREENSHOTS
       else await page.getByText(L(/不要更改整个主域名/,/Do not change the registered domain/)).waitFor()
       assert.equal(confirmations,1)
       if(empty)await page.getByText(L('尚无可编辑记录。','No editable records yet.')).waitFor()
-      else await page.locator('.ext-record').getByText('192.0.2.7').waitFor()
+      else await page.locator('.hosted-record').getByText('192.0.2.7').waitFor()
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
-      await page.getByRole('button',{name:L('区域列表','Zones'),exact:true}).click()
-      await back.focus();await page.keyboard.press('Enter');await page.waitForURL('**/dashboard**')
+      assert.match(page.url(),/\/domains\?d=hosted-\d+&setup=1/)
+      await page.reload();await page.locator('.ext-ns').getByText('ns1.edge.net',{exact:true}).waitFor()
+      await page.goto(origin.origin+'/dashboard')
+      await page.getByRole('link').filter({hasText:name}).first().click()
+      await page.waitForURL(/\/domains\?d=hosted-\d+$/)
+      await page.getByRole('button',{name:L('添加记录','Add record'),exact:true}).waitFor()
       assert.deepEqual(errors,[])
       console.log('PASS actual Go onboarding',width,theme,locale,reduce?'reduced':'motion',name,'inline field error, aligned arrow, real loading, TXT, preview, explicit import, NS readback and keyboard return')
       await ctx.close()

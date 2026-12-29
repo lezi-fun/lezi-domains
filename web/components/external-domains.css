@@ -66,3 +66,22 @@
   @keyframes ext-turn {to{transform:rotate(1turn)}}
   @keyframes ext-zone-in {from{opacity:.7;transform:translateY(4px)}to{opacity:1;transform:none}}
 }
+
+.ext-work.ext-managed {width:100%;max-width:none;margin:0;min-width:0}
+.ext-managed .domain-heading h2 {font-size:clamp(1.35rem,3vw,1.65rem)}
+.ext-managed .section-heading,.ext-managed .section-heading>.row {flex-wrap:wrap}
+.ext-managed .section-heading h2 {margin-bottom:.2rem}
+.hosted-delegation summary {cursor:pointer;font-weight:600;min-height:1.5rem}
+.hosted-delegation[open]>:not(summary) {margin-top:.85rem}
+.ext-managed .record-table {max-width:100%;min-width:0;overflow-x:auto}
+.ext-managed .record-table td {overflow-wrap:anywhere}
+@media (max-width:640px) {
+  .ext-managed .hosted-record {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.4rem .75rem;padding:.75rem 0}
+  .ext-managed .record-table table,.ext-managed .record-table tbody {display:block;width:100%;min-width:0}
+  .ext-managed .record-table thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .ext-managed .hosted-record td {display:block;border:none;padding:.2rem 0}
+  .ext-managed .hosted-record td:nth-child(2) {grid-column:1/-1;grid-row:2}
+  .ext-managed .hosted-record td:nth-child(3)::before {content:"TTL ";opacity:.65}
+  .ext-managed .hosted-record td:last-child {grid-column:1/-1}
+  .ext-managed .hosted-record button {min-height:44px}
+}
