@@ -25,6 +25,7 @@ if(origin.protocol!=='http:'||!['localhost','127.0.0.1'].includes(origin.hostnam
    if(p==='/api/public/site-config')return json({site_name:'Fixture',allow_external_domains:false})
    if(p==='/api/user/profile')return json({id:1,username:'test',is_admin:false,domain_quota:5})
    if(p==='/api/domains')return json({domains:emptyReg?[]:[registered]})
+   if(p.endsWith('/delegation-health')&&m==='GET')return json({state:'unknown',reason:'parent_unconfirmed',next_check_at:new Date(Date.now()+60000).toISOString()})
    if(p==='/api/external-domains'&&u.searchParams.get('view')==='inventory')return offline?json({error:'offline'},503):json({enabled:ready,domains:[hosted,pending]})
    if(p==='/api/external-domains')return json({enabled:ready,domains:[hosted,pending],claims:[],nameservers:[]})
    if(p==='/api/external-domains/7/records'){

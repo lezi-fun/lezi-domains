@@ -2,6 +2,7 @@ package plugins_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,14 +11,19 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"net"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"opendomain/internal/config"
 	"opendomain/internal/handler"
 	"opendomain/internal/models"
 	"opendomain/internal/wasmstore"
 	"opendomain/plugins"
 	"os"
+	"os/exec"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -70,7 +76,8 @@ func TestFreeDNSPortalCheckoutPostgres(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(func(c *gin.Context) { c.Set("user_id", u.ID); c.Next() })
-	r.POST("/api/domains", handler.NewDomainHandler(db, cfg).RegisterDomain)
+	domains := handler.NewDomainHandler(db, cfg)
+	r.POST("/api/domains", domains.RegisterDomain)
 	post := func(fields map[string]string) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(map[string]any{"root_domain_id": root.ID, "subdomain": "sample", "registrar": map[string]any{"digest": digest, "fields": fields}})
 		rec := httptest.NewRecorder()
@@ -86,9 +93,40 @@ func TestFreeDNSPortalCheckoutPostgres(t *testing.T) {
 	if creates, ns := calls(); creates != 0 || ns != 0 {
 		t.Fatal("invalid order triggered write")
 	}
-	rec = post(map[string]string{"apex_ipv4": "1.1.1.1", "apex_ipv6": "2606:4700:4700::1111", "apex_txt": "key=sample"})
-	if rec.Code != 200 {
-		t.Fatalf("valid checkout %d %s", rec.Code, rec.Body.String())
+	if os.Getenv("FEOK_FREEDNS_CHECKOUT_BROWSER") == "1" {
+		next, err := url.Parse(os.Getenv("FEOK_PREVIEW_ORIGIN"))
+		if err != nil || next.Scheme != "http" || next.User != nil || !net.ParseIP(next.Hostname()).IsLoopback() {
+			t.Fatal("loopback Next preview required")
+		}
+		r.GET("/api/public/root-domains", domains.ListRootDomains)
+		r.GET("/api/public/site-config", func(c *gin.Context) { c.JSON(200, gin.H{"site_name": "Fixture", "payment_configured": true}) })
+		r.GET("/api/user/profile", func(c *gin.Context) {
+			c.JSON(200, gin.H{"id": u.ID, "username": u.Username, "email_verified": true, "domain_quota": 5})
+		})
+		r.POST("/api/orders/calculate", handler.NewOrderHandler(db, cfg).CalculatePrice)
+		r.GET("/api/domains", domains.ListMyDomains)
+		proxy := httputil.NewSingleHostReverseProxy(next)
+		r.NoRoute(func(c *gin.Context) {
+			if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+				c.JSON(404, gin.H{})
+				return
+			}
+			proxy.ServeHTTP(c.Writer, c.Request)
+		})
+		server := httptest.NewServer(r)
+		defer server.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "node", "../web/scripts/smoke-freedns-record-checkout-live.cjs", server.URL, fmt.Sprint(root.ID), digest).CombinedOutput()
+		if err != nil {
+			t.Fatalf("browser checkout: %v\n%s", err, out)
+		}
+		t.Log(string(out))
+	} else {
+		rec = post(map[string]string{"apex_ipv4": "1.1.1.1", "apex_ipv6": "2606:4700:4700::1111", "apex_txt": "key=sample"})
+		if rec.Code != 200 {
+			t.Fatalf("valid checkout %d %s", rec.Code, rec.Body.String())
+		}
 	}
 	var d models.Domain
 	deadline := time.Now().Add(10 * time.Second)

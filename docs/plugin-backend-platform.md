@@ -31,3 +31,9 @@
 上传 FreeDNS 注册商包会先显示「核对插件权限」，列出其固定 HTTPS 接口：GET 读取委派和记录，POST 创建域名或设置 NS。此时未安装；取消不会留下模块。用户勾选后才提交对该包摘要的确认。确认安装不等于启用或配置凭据。
 
 若安装回执丢失，界面只按文件的 SHA-256 重新读取模块列表；「重新核对列表」不会上传第二次。相同文件已存在时无需再安装；同 ID 的不同文件不会覆盖。若浏览器不能取得独立 WASM 加附属文件的打包摘要且没有服务端回执，请人工核对已安装列表，而不要连续上传。
+
+### Checkout field presentation
+
+The member checkout renders the provider's validated order schema and retains exactly its field keys and types in the registrar snapshot. For `freedns-v1`, the record template lists only the manifest's `apex_ipv4` (A), `apex_ipv6` (AAAA), and `apex_txt` (TXT) fields. It starts with one address row, supports selecting or adding/removing singleton record types, and never submits placeholder addresses. At least one valid public address is required; optional empty values remain omitted. These UI checks are advisory; the Go registrar still validates the manifest, record values, ownership and digest independently. Other protocols use their declared schema fields without inventing DNS record semantics.
+
+Run `node web/scripts/test-provider-checkout-validation.mjs` for address checks, `web/scripts/smoke-provider-checkout.cjs` against a local production Next preview (synthetic routes), and `FEOK_FREEDNS_CHECKOUT_BROWSER=1 FEOK_PREVIEW_ORIGIN=http://127.0.0.1:3001 bash scripts/test_freedns_checkout.sh` for the real Go/temporary PostgreSQL registration flow with isolated provider and authority fixtures.

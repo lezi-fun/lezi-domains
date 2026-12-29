@@ -102,7 +102,7 @@ export function configFromForm(schema, form, allowSecrets=false) {
   return new TextEncoder().encode(JSON.stringify(out)).byteLength <= 32768 ? out : null
 }
 
-function EnumField({id, name, title, field, required, busy,onEdit}) {
+function EnumField({id, name, title, field, required, busy,onEdit,descriptionId,invalid,checkout}) {
   const {t} = useUi()
   const [value,setValue] = useState('')
   const options = choicesFor(field).map((choice,i) => ({value:String(i),label:typeof choice === 'boolean'
@@ -110,12 +110,12 @@ function EnumField({id, name, title, field, required, busy,onEdit}) {
   if (!required) options.unshift({value:'',label:t('未设置','Not set')})
   return <>
     <ChoiceSelect id={id} aria-label={title} value={value} options={options} onValueChange={v=>{setValue(v);onEdit?.()}}
-      disabled={busy} required={required} placeholder={t('请选择','Select')} />
+      disabled={busy} required={required} aria-invalid={invalid} aria-describedby={descriptionId} className={checkout?'provider-control':undefined} placeholder={t('请选择','Select')} />
     <input type="hidden" name={name} value={value}/>
   </>
 }
 
-function ListField({id,name,field,required,busy,descriptionId,onEdit}) {
+function ListField({id,name,field,required,busy,descriptionId,onEdit,invalid,checkout}) {
   const {t}=useUi()
   const [mode,setMode]=useState('lines'),[raw,setRaw]=useState(''),[explain,setExplain]=useState(false)
   const opts=field.items.enum
@@ -135,7 +135,7 @@ function ListField({id,name,field,required,busy,descriptionId,onEdit}) {
   }
   return <>
     <textarea id={id} name={name} rows={4} value={raw} onChange={e=>{setRaw(e.target.value);setExplain(false)}} disabled={busy}
-      required={required && field.minItems>0} aria-required={required} aria-describedby={descriptionId}
+      required={required && field.minItems>0} aria-required={required} aria-invalid={invalid} aria-describedby={descriptionId} className={checkout?'textarea textarea-bordered provider-control':undefined}
       spellCheck={false} maxLength={32768} placeholder={mode==='json'?'["a", "b"]':t('每行一项','One item per line')}/>
     <input type="hidden" name={'list-mode/'+name} value={mode}/>
     {explain && <small role="status">{t('请保留 JSON 模式，或将每一项改成不含换行的非空字符串。','Stay in JSON mode, or use non-empty strings without line breaks to convert.')}</small>}
@@ -144,7 +144,7 @@ function ListField({id,name,field,required,busy,descriptionId,onEdit}) {
   </>
 }
 
-export default function WasmPluginFields({schema, busy,onEdit,allowSecrets=false}) {
+export default function WasmPluginFields({schema, busy,onEdit,allowSecrets=false,checkout=false,presentation={},errors={}}) {
   const {t} = useUi()
   const prefix = useId()
   const fields = schemaFields(schema,allowSecrets)
@@ -153,20 +153,34 @@ export default function WasmPluginFields({schema, busy,onEdit,allowSecrets=false
     {!fields.length && <p>{t('不需要额外参数。','No additional settings required.')}</p>}
     {fields.map(({key,field,required},i) => {
       const id = prefix + '-field-' + i
-      const title = field.title || key
-      const descriptionId = field.description ? id + '-desc' : undefined
-      return <div className="y-field wasm-field" key={key}>
-        <label htmlFor={id}>{title}{required && <span aria-hidden="true"> *</span>}</label>
+      const meta = presentation[key] || {}
+      const title = meta.title || field.title || key
+      const error = errors[key]
+      const descriptionId = field.description || meta.description || meta.hint ? id + '-desc' : undefined
+      const errorId = error ? id+'-error' : undefined
+      const describedBy = [descriptionId,errorId].filter(Boolean).join(' ') || undefined
+      const invalid=Boolean(error)||undefined
+      const control=checkout?'input input-bordered provider-control':undefined
+      const kind=meta.type || (choicesFor(field)?t('选项','Select'):field.format==='ipv4'?'IPv4':field.format==='ipv6'?'IPv6':field.format==='hostname'?t('主机名','Hostname'):field.type==='array'?t('列表','List'):field.type==='integer'?t('整数','Number'):t('文本','Text'))
+      return <div className={'y-field wasm-field'+(checkout?' provider-field':'')} data-field={key} data-invalid={invalid} key={key}>
+        {checkout ? <div className="provider-field-top">
+          <div className="provider-field-title">
+            <span className="provider-kind" data-record={meta.record||undefined}>{meta.record ? <><strong>{meta.record}</strong><span className="provider-host">@</span></> : kind}</span>
+            <label htmlFor={id}>{title}</label>
+          </div>
+          <span className={'provider-requirement'+(required||meta.oneOf?' required':'')}>{required?t('必填','Required'):meta.oneOf?t('至少一项','One of group'):t('可选','Optional')}</span>
+        </div>:<label htmlFor={id}>{title}{required && <span aria-hidden="true"> *</span>}</label>}
         {field.writeOnly ? <input id={id} name={key} type="password" required={required} disabled={busy}
-            autoComplete="new-password" autoCapitalize="none" spellCheck={false} maxLength={2048} aria-describedby={descriptionId}
-            placeholder={t('密钥 · 加密保存，不回显','Secret · encrypted, never prefilled')}/>
-          : choicesFor(field) ? <EnumField id={id} name={key} title={title} field={field} required={required} busy={busy} onEdit={onEdit}/>
-          : field.type === 'array' ? <ListField id={id} name={key} field={field} required={required} busy={busy} descriptionId={descriptionId} onEdit={onEdit}/>
+            autoComplete="new-password" autoCapitalize="none" spellCheck={false} maxLength={2048} aria-describedby={describedBy}
+            aria-invalid={invalid} className={control} placeholder={t('密钥 · 加密保存，不回显','Secret · encrypted, never prefilled')}/>
+          : choicesFor(field) ? <EnumField id={id} name={key} title={title} field={field} required={required} busy={busy} onEdit={onEdit} descriptionId={describedBy} invalid={invalid} checkout={checkout}/>
+          : field.type === 'array' ? <ListField id={id} name={key} field={field} required={required} busy={busy} descriptionId={describedBy} onEdit={onEdit} invalid={invalid} checkout={checkout}/>
           : field.type === 'integer' ? <input id={id} name={key} type="number" required={required} disabled={busy}
-            step="1" min={field.minimum} max={field.maximum} aria-describedby={descriptionId} inputMode="numeric" autoComplete="off"/>
+            step="1" min={field.minimum} max={field.maximum} aria-describedby={describedBy} aria-invalid={invalid} className={control} inputMode="numeric" autoComplete="off" placeholder={meta.placeholder || (checkout?t('输入数值','Enter a number'):undefined)}/>
           : <input id={id} name={key} type="text" disabled={busy} required={required && field.minLength > 0}
-            aria-required={required} aria-describedby={descriptionId} autoComplete="off" spellCheck={false} placeholder={field.format==='ipv4'?'192.0.2.1':field.format==='ipv6'?'2001:db8::1':field.format==='hostname'?'example.net':undefined} maxLength={32768}/>}
-        {field.description && <small id={descriptionId} className="wasm-field-description">{field.description}</small>}
+            aria-required={required} aria-describedby={describedBy} aria-invalid={invalid} className={control} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder={meta.placeholder ?? (field.format==='ipv4'?'192.0.2.1':field.format==='ipv6'?'2001:db8::1':field.format==='hostname'?'example.net':checkout?t('输入内容','Enter a value'):undefined)} maxLength={32768}/>}
+        {descriptionId && <small id={descriptionId} className="wasm-field-description">{meta.description||field.description}{meta.hint&&<> {meta.hint}</>}</small>}
+        {error && <small id={errorId} className="provider-field-error">{error}</small>}
       </div>
     })}
   </>

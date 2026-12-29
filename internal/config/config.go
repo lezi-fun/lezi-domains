@@ -64,9 +64,10 @@ type JWTConfig struct {
 }
 
 type PowerDNSConfig struct {
-	APIURL      string
-	APIKey      string
-	TSIGKeyName string
+	HostedApexAlias string // auto (standalone), confirmed (verified topology), or off
+	APIURL          string
+	APIKey          string
+	TSIGKeyName     string
 }
 
 type EmailConfig struct {
@@ -200,9 +201,10 @@ func Load() (*Config, error) {
 		},
 
 		PowerDNS: PowerDNSConfig{
-			APIURL:      viper.GetString("POWERDNS_API_URL"),
-			APIKey:      viper.GetString("POWERDNS_API_KEY"),
-			TSIGKeyName: viper.GetString("POWERDNS_TSIG_KEY_NAME"),
+			HostedApexAlias: viper.GetString("POWERDNS_HOSTED_APEX_ALIAS"),
+			APIURL:          viper.GetString("POWERDNS_API_URL"),
+			APIKey:          viper.GetString("POWERDNS_API_KEY"),
+			TSIGKeyName:     viper.GetString("POWERDNS_TSIG_KEY_NAME"),
 		},
 
 		Email: EmailConfig{

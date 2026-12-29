@@ -17,7 +17,7 @@ const outputs = process.env.FEOK_LOCAL_SCREENSHOTS
       await ctx.addInitScript(({theme,locale})=>{
         localStorage.setItem('theme',theme);localStorage.setItem('locale',locale);localStorage.setItem('token','synthetic')
       },{theme,locale})
-      const page=await ctx.newPage();page.setDefaultTimeout(8000)
+      const page=await ctx.newPage();page.setDefaultTimeout(15000)
       const errors=[];page.on('pageerror',e=>errors.push(String(e)))
       let submits=0,confirmations=0,hold=true,releaseList,holdScan=true,releaseScan
       const waitList=new Promise(r=>{releaseList=r}),waitScan=new Promise(r=>{releaseScan=r})

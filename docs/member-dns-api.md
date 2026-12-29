@@ -43,4 +43,6 @@ curl -fsS -X PUT --header "Authorization: Bearer $LEZI_DNS_KEY" \
 
 更新时，在上面的请求中加上 `"revision":"复制 GET 返回的 revision"`，`values` 填目标 RRset 的**完整**值集合。收到 409 请重新读取对比；502 或网络中断时**先核对再重试**，不要盲目重复提交。
 
+托管区的 GET 包含 `apex_alias: {available, reason?}`。能力为真时，用 `{"name":"@","type":"CNAME","ttl":300,"values":["edge.example.net"]}` 新建根域别名；也接受显式 `ALIAS`。GET 返回实际类型 `ALIAS` 和规范化目标，PUT/DELETE 必须交回 GET 的 `revision`。真 CNAME 仍只在非区顶提供。接口不会自动覆盖冲突记录，也不会更改 DNSSEC 或父区委派。参见[部署要求](external-dns.md#让根域跟随其他主机)。
+
 **限制和运维。** 每个有效密钥共用数据库配额，每分钟最多 60 次。入口还有基于实际连接对端的有界速率限制；多实例请在可信反向代理另设流量限制。429 请遵从 Retry-After。服务只存随机凭据的 SHA-256 校验值、公开标识及末四位；列表不返回原文或校验值。反向代理不要记录 Authorization 或请求体。数据库迁移 000046 回退前必须先撤销所有有效个人密钥，删除的数据不等于可恢复的旧密钥。

@@ -71,3 +71,50 @@
 .hosted-details .domain-heading h2 {font-size:clamp(1.35rem,3vw,1.65rem)}
 .hosted-delegation summary {cursor:pointer;font-weight:600;min-height:1.5rem}
 .hosted-delegation[open]>:not(summary) {margin-top:.85rem}
+
+.hosted-delegation {min-width:0}
+.hosted-delegation>summary {display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between;min-width:0}
+.hosted-delegation>summary::-webkit-details-marker {display:none}
+.hosted-delegation-title {display:flex;gap:7px;align-items:center;min-width:0;font-weight:650;font-size:14px}
+.hosted-delegation-title:before {content:'';width:7px;height:7px;flex:0 0 7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .18s ease}
+.hosted-delegation[open] .hosted-delegation-title:before {transform:rotate(45deg)}
+.delegation-pill {display:inline-flex;flex-shrink:0;align-items:center;gap:5px;border-radius:999px;padding:4px 8px;font-size:12px;line-height:1.4;background:var(--raised);border:1px solid var(--line);color:var(--muted);font-weight:550}
+.delegation-pill.healthy {color:var(--positive);border-color:color-mix(in srgb,var(--positive) 35%,var(--line))}
+.delegation-pill.needs_attention {color:var(--danger);border-color:color-mix(in srgb,var(--danger) 40%,var(--line))}
+.delegation-pill.checking {color:var(--accent)}
+.delegation-pill svg {width:14px;height:14px;flex-shrink:0}
+.hosted-delegation[data-healthy=true]:not([open]) {padding-block:10px}
+.delegation-action {display:grid;gap:9px;min-width:0}
+.delegation-action code {overflow-wrap:anywhere}
+.delegation-last {display:flex;flex-wrap:wrap;gap:7px 12px;justify-content:space-between;font-size:12px;color:var(--muted)}
+.delegation-last time {font-variant-numeric:tabular-nums}
+@media(prefers-reduced-motion:reduce){.hosted-delegation-title:before{transition:none}}
+
+.hosted-details .hosted-remove-button {justify-self:end;white-space:normal;color:var(--danger);min-height:42px;font-weight:550}
+.hosted-remove-button svg,.removal-warning svg,.removal-status svg,.removal-backup svg {flex:none}
+.hosted-removal-dialog {width:min(510px,calc(100vw - 28px))}
+.hosted-removal-dialog .removal-icon {color:var(--danger);background:color-mix(in srgb,var(--danger) 10%,transparent)}
+.removal-name {display:grid;gap:7px;padding:12px 14px;background:var(--raised);border:1px solid var(--line);border-radius:12px;min-width:0}
+.removal-name strong {overflow-wrap:anywhere}
+.removal-name p,.removal-warning,.removal-check {font-size:13px;line-height:1.65}
+.removal-name p {color:var(--muted)}
+.removal-warning {display:flex;align-items:flex-start;gap:10px;padding:12px;border:1px solid color-mix(in srgb,var(--danger) 26%,var(--line));border-radius:12px;background:color-mix(in srgb,var(--danger) 5%,var(--surface))}
+.removal-warning svg {color:var(--danger);margin-top:2px}
+.removal-ns {display:grid;gap:7px;font-size:13px;min-width:0}
+.removal-ns code {overflow-wrap:anywhere;max-width:100%;font-size:12px}
+.removal-backup {justify-self:start;max-width:100%}
+.removal-input {min-width:0;width:100%;background:var(--bg);color:var(--ink);border:1px solid var(--line-strong);border-radius:10px;padding:12px 13px;font-size:14px}
+.removal-input:focus {outline:2px solid var(--accent)!important;outline-offset:2px}
+.removal-check {display:flex;align-items:flex-start;gap:9px;padding:4px 0;cursor:pointer}
+.removal-check input {width:18px;height:18px;accent-color:var(--accent);flex:none;margin-top:3px}
+.removal-status {display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
+.removal-error {overflow-wrap:anywhere}
+.removal-confirm {background:color-mix(in srgb,var(--danger) 12%,var(--surface));border:1px solid color-mix(in srgb,var(--danger) 42%,var(--line));color:var(--danger)}
+.removal-confirm:not(:disabled):hover {background:color-mix(in srgb,var(--danger) 20%,var(--surface))}
+.removal-confirm:disabled {opacity:.45}
+@media(max-width:550px) {
+  .hosted-removal-dialog {width:100%}
+  .hosted-removal-dialog footer .removal-confirm {flex:1}
+  .hosted-details .domain-heading:has(.hosted-remove-button) {grid-template-columns:minmax(0,1fr)}
+  .hosted-details .hosted-remove-button {justify-self:start}
+}

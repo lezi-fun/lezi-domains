@@ -29,6 +29,7 @@ if (origin.protocol !== 'http:' || !['127.0.0.1','localhost'].includes(origin.ho
         if(p==='/api/admin/settings')return json({settings:[{setting_key:'allow_external_domains',setting_value:String(enabled)}]})
         if(p==='/api/admin/settings/allow_external_domains'&&m==='PUT'){assert.equal(req.postDataJSON().value,'true');enabled=true;adminWrites++;return json({setting:{setting_value:'true'}})}
         if(p==='/api/domains')return json({domains:[]})
+        if(p.endsWith('/delegation-health')&&m==='GET')return json({state:'unknown',reason:'parent_unconfirmed',next_check_at:new Date(Date.now()+60000).toISOString()})
         if(p==='/api/external-domains/status')return json({has_zones:has})
         if(p==='/api/external-domains')return json({enabled,claims:claimExists&&!has?[claim]:[],domains:has?[zone]:[],nameservers:ns})
         if(p==='/api/external-domains/claims'&&m==='POST'){assert.deepEqual(req.postDataJSON(),{name:claim.name});claimExists=true;return json(claim,201)}

@@ -249,6 +249,8 @@ func extValue(t, s string) (string, bool) {
 			return "", false
 		}
 		return ip.String(), true
+	case "ALIAS":
+		return extAliasTarget(s)
 	case "CNAME":
 		return extHost(s, false)
 	case "MX", "SRV":
@@ -301,6 +303,9 @@ func extNormalize(zone string, r ExternalRRset) (ExternalRRset, bool) {
 	r.Name = name
 	r.Type = strings.ToUpper(r.Type)
 	if r.Type == "CNAME" && (r.Name == "@" || len(r.Values) != 1) {
+		return r, false
+	}
+	if r.Type == "ALIAS" && (r.Name != "@" || len(r.Values) != 1) {
 		return r, false
 	}
 	vals := make([]string, 0, len(r.Values))

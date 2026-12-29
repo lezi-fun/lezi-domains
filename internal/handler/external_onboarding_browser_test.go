@@ -2,10 +2,12 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -52,6 +54,9 @@ func TestExternalOnboardingBrowser(t *testing.T) {
 	cfg.PowerDNS.APIURL = ns.URL
 	cfg.PowerDNS.APIKey = "fixture"
 	h := NewExternalDomainHandler(db, cfg)
+	h.delegationAsk = func(context.Context, netip.Addr, string, dnsmessage.Type) (dnsmessage.Message, error) {
+		return dnsmessage.Message{}, errors.New("offline browser fixture")
+	}
 	h.lookup = func(_ context.Context, n string, typ dnsmessage.Type) ([]dnsmessage.Resource, error) {
 		if n, proof := strings.CutPrefix(n, "_lezi-verify."); proof && typ == dnsmessage.TypeTXT {
 			var q models.ExternalDomainClaim

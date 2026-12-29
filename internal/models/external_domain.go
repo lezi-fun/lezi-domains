@@ -3,16 +3,19 @@ package models
 import "time"
 
 // Deliberately NOT a Domain: external zones have no registrar, parent, price,
-// expiration or automatic deletion lifecycle.
+// expiration or automatic deletion lifecycle. Removal is explicit and owner-confirmed.
 type ExternalDomain struct {
-	ID         uint      `gorm:"primaryKey" json:"id"`
-	UserID     uint      `gorm:"not null;index" json:"-"`
-	Name       string    `gorm:"size:253;not null;uniqueIndex" json:"name"`
-	State      string    `gorm:"size:16;not null" json:"state"`
-	Marker     string    `gorm:"size:80;not null" json:"-"`
-	ImportPlan string    `gorm:"type:text;not null" json:"-"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID                 uint       `gorm:"primaryKey" json:"id"`
+	UserID             uint       `gorm:"not null;index" json:"-"`
+	Name               string     `gorm:"size:253;not null;uniqueIndex" json:"name"`
+	State              string     `gorm:"size:16;not null" json:"state"`
+	Marker             string     `gorm:"size:80;not null" json:"-"`
+	ImportPlan         string     `gorm:"type:text;not null" json:"-"`
+	RemovalNameservers string     `gorm:"type:text;not null;default:''" json:"-"`
+	RemovalRevision    string     `gorm:"size:64;not null;default:''" json:"-"`
+	RemovalStartedAt   *time.Time `json:"-"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 type ExternalDomainClaim struct {
 	ID           uint      `gorm:"primaryKey" json:"id"`
@@ -25,4 +28,12 @@ type ExternalDomainClaim struct {
 	Preview      string    `gorm:"type:text;not null" json:"-"`
 	PreviewUntil time.Time `json:"-"`
 	CreatedAt    time.Time `json:"-"`
+}
+
+// An owner-scoped receipt makes a lost successful response idempotent.
+type ExternalDomainRemoval struct {
+	DomainID    uint      `gorm:"primaryKey;autoIncrement:false"`
+	UserID      uint      `gorm:"not null"`
+	Name        string    `gorm:"size:253;not null"`
+	CompletedAt time.Time `gorm:"not null"`
 }

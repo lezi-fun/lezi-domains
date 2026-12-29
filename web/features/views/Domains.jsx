@@ -84,6 +84,7 @@ const DomainPortfolio = observer(function DomainPortfolio() {
   const { config, session, t: tr } = useUi()
   const hosted = useHostedInventory(!!session?.signedIn)
   const registeredError = useBox(false)
+  const removedHosted = useBox([])
   const defaultNS = domain => domain?.root_domain?.dns_plugin_id
     ? readNS(domain.root_domain.nameservers) : readNS(config?.default_nameservers)
   const toast = useToast()
@@ -99,7 +100,7 @@ const DomainPortfolio = observer(function DomainPortfolio() {
   const previous = useDomainPreview(loading.value ? undefined : fetched.value)
   const initialId = useBox(route.query.d || previous?.[0]?.id)
   const previewing = loading.value && !fetched.value.length && Boolean(previous?.length)
-  const domains = derived(() => [...(previewing ? previous : fetched.value), ...hosted.rows])
+  const domains = derived(() => [...(previewing ? previous : fetched.value), ...hosted.rows.filter(d => !removedHosted.value.includes(d.id))])
   const waiting = loading.value || hosted.loading
   const connectEnabled = hosted.data?.enabled ?? config?.allow_external_domains
   const submitting = useBox(false)
@@ -532,7 +533,7 @@ const DomainPortfolio = observer(function DomainPortfolio() {
     return !!domain.dns_synced
   }
   const listStatus = (domain) => {
-    if (domain.hosted) return domain.hosted.state === 'ready' ? tr('外部托管', 'Hosted DNS') : tr('待确认', 'Pending import')
+    if (domain.hosted) return domain.hosted.state === 'ready' ? tr('外部托管', 'Hosted DNS') : domain.hosted.state==='deleting' ? tr('删除待确认','Removal pending') : tr('待确认', 'Pending import')
     if (domain.status !== 'active') return statusLabel(domain.status)
     if (domain.dns_reconciliation) return t('uiDomains.dnsReview')
     if (!domain.use_default_nameservers) return t('app2.domains.segCustom')
@@ -1409,10 +1410,10 @@ const DomainPortfolio = observer(function DomainPortfolio() {
                     </p>
                   ) : null}
                 </div>
-                <Link href="/" className="btn btn-primary w-full gap-1.5">
+                <Link href="/" className="btn btn-primary w-full gap-1.5 portfolio-register-action">
                   <Plus size={16} strokeWidth={1.5} /> {t('app2.domains.newSubdomain')}
                 </Link>
-                {connectEnabled && <Link href="/external-domains" className="btn btn-outline btn-sm w-full">{tr('接入外部域名','Connect an external domain')}</Link>}
+                {connectEnabled && <Link href="/external-domains" className="btn btn-outline btn-sm w-full portfolio-connect-action">{tr('接入外部域名','Connect an external domain')}</Link>}
                 {fossbillingEnabled.value ? (
                   <button
                     type="button"
@@ -1426,7 +1427,8 @@ const DomainPortfolio = observer(function DomainPortfolio() {
               {selected.value?.hosted ? (
                 <section key={selected.value.id} ref={detailsRef} tabIndex={-1} className="domain-detail flex min-w-0 flex-1 flex-col gap-5">
                   <button type="button" className="text-button self-start lg:hidden" onClick={()=>{const list=document.getElementById('domain-picker');list?.focus({preventScroll:true});list?.scrollIntoView({block:'start'})}}>{tr('返回域名列表','Back to domain list')}</button>
-                  <HostedDomainDetails zone={selected.value.hosted} enabled={Boolean(connectEnabled)} />
+                  <HostedDomainDetails zone={selected.value.hosted} enabled={Boolean(connectEnabled)} onRefresh={hosted.reload}
+                    onRemoved={id=>{const key='hosted-'+id;removedHosted.value=[...removedHosted.value,key];hosted.reload();const url=new URL(window.location.href);if(url.searchParams.get('d')===key){url.searchParams.delete('d');url.searchParams.delete('setup');window.history.replaceState(null,'',url)}toast?.success?.(tr('已删除托管区','Hosted zone removed'))}} />
                 </section>
               ) : !selected.value ? (
                 <p className="y-panel p-5 flex-1" role="status">{waiting ? tr('正在读取域名…','Loading domain…') : tr('没有找到这个域名，请从列表选择。','Domain not found. Choose one from the list.')}</p>

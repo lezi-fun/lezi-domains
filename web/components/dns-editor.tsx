@@ -1,11 +1,12 @@
 'use client'
 
 import { ChoiceSelect } from '@/components/choice-select'
-import { LoaderCircle, Plus, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { LoaderCircle, PencilLine, Plus, RefreshCw, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, errorText } from '@/lib/api'
 import { useJson } from '@/lib/client'
 import { useUi } from './providers'
+import { useToast } from '@/features/hooks'
 
 const recordTypes = ['A', 'AAAA', 'CNAME', 'ALIAS', 'MX', 'TXT', 'NS', 'SRV', 'CAA'] as const
 type RecordType = typeof recordTypes[number]
@@ -38,7 +39,9 @@ interface DnssecStatus { enabled: boolean; can_enable?: boolean }
 const hostedTypes = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA'] as const
 
 interface HostedSet { name: string; type: RecordType; ttl: number; values: string[]; revision: string }
+type HostedAlias = { available: boolean; reason?: string }
 export interface HostedAuthority {
+  apex_alias?: HostedAlias
   domain?: { delegation_target?: 'parent_dns' | 'registrar' }
   nameservers?: string[]
   protected_sets?: number
@@ -89,17 +92,17 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
   const [deleting, setDeleting] = useState<DnsRecord>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [feedback, setFeedback] = useState('')
+  const toast = useToast() as { success: (text: string) => void } | null
   const [query, setQuery] = useState('')
   const attempts = useRef(0)
   const [mustRefresh, setMustRefresh] = useState(false)
   const writeLock = useRef(false)
   const records = hosted ? ((data?.records ?? []) as HostedSet[]).map(normalizeHosted) : (data?.records ?? []) as DnsRecord[]
   const blocked = busy || loading || !!listError || mustRefresh
-  const refresh = () => { attempts.current = 0; setEditing(undefined); setDeleting(undefined); setError(''); setFeedback(''); setMustRefresh(false); reload(); if (!hosted) reloadDnssec() }
+  const refresh = () => { attempts.current = 0; setEditing(undefined); setDeleting(undefined); setError(''); setMustRefresh(false); reload(); if (!hosted) reloadDnssec() }
   useEffect(() => { if (data && !loading) onCount?.(records.length) }, [data, onCount, records.length, loading])
   const search = query.trim().toLowerCase()
-  const shown = records.filter(record => [record.name, record.type, record.content].some(value => value.toLowerCase().includes(search)))
+  const shown = records.filter(record => [record.name, hosted && record.type === 'ALIAS' ? 'CNAME ALIAS' : record.type, record.content].some(value => value.toLowerCase().includes(search)))
   const pending = records.some(record => record.is_active && !record.synced_to_powerdns && !record.sync_error)
 
   useEffect(() => {
@@ -116,7 +119,6 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
     writeLock.current = true
     setBusy(true)
     setError('')
-    setFeedback('')
     try {
       if (action === 'save' && form) {
         if (hosted) {
@@ -133,7 +135,7 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
             { method: editing && editing !== 'new' ? 'PUT' : 'POST', body, authenticated: true })
         }
         setEditing(undefined)
-        setFeedback(hosted ? t('已核对权威记录。', 'Authoritative record confirmed.') : t('记录已保存。', 'Record saved.'))
+        toast?.success(hosted ? t('已核对权威记录。', 'Authoritative record confirmed.') : t('记录已保存。', 'Record saved.'))
       } else if (action === 'delete' && deleting) {
         if (hosted) {
           if (!deleting.revision) throw Error('Missing RRset revision')
@@ -142,16 +144,17 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
           await api(`${endpoint}/${deleting.id}`, { method: 'DELETE', authenticated: true })
         }
         setDeleting(undefined)
-        setFeedback(hosted ? t('已核对记录已删除。', 'Removal confirmed.') : t('记录已删除。', 'Record deleted.'))
+        toast?.success(hosted ? t('已核对记录已删除。', 'Removal confirmed.') : t('记录已删除。', 'Record deleted.'))
       } else if (action === 'sync' && !hosted) {
         await api(endpoint + '/sync-from-powerdns', { method: 'POST', authenticated: true })
-        setFeedback(t('已从 PowerDNS 刷新记录。', 'Records refreshed from PowerDNS.'))
+        toast?.success(t('已从 PowerDNS 刷新记录。', 'Records refreshed from PowerDNS.'))
       }
       attempts.current = 0
       reload()
     } catch (failure) {
       setError(errorText(failure, t('操作失败。请重试。', 'Could not complete the action. Try again.')))
       // No automatic retry after a hosted conflict or unknown write result.
+      if (action === 'delete') setDeleting(undefined)
       if (hosted) setMustRefresh(true)
     } finally {
       writeLock.current = false
@@ -226,13 +229,12 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
           onClick={() => { setDeleting(undefined); setError(''); setEditing('new') }}><Plus size={16} aria-hidden />{t('添加记录', 'Add record')}</button>
       </div>
     </div>
-    {feedback && <p className="feedback positive" role="status">{feedback}</p>}
     {error && <p className="feedback error" role="alert">{error}</p>}
     {mustRefresh && <p className="muted" role="status">{t('请先刷新，核对权威记录后再继续。', 'Refresh and check the authoritative records before continuing.')}</p>}
     {listError ? <p className="feedback error" role="alert">{errorText(listError, t('无法加载 DNS 记录。', 'Could not load DNS records.'))}</p> : null}
     {loading && <p role="status">{t('正在加载记录。', 'Loading records.')}</p>}
     {editing && <RecordForm key={editing === 'new' ? 'new' : editing.id} record={editing === 'new' ? undefined : editing}
-      busy={busy} blocked={blocked} hosted={hosted} dnssecEnabled={dnssec?.enabled} dnssecAvailable={dnssec?.can_enable === true ? true : dnssec ? false : undefined} cancel={() => setEditing(undefined)} save={saveRecord} />}
+      busy={busy} blocked={blocked} hosted={hosted} hostedAlias={data?.apex_alias} apexTypes={records.filter(r => r.name === '@').map(r => r.type)} dnssecEnabled={dnssec?.enabled} dnssecAvailable={dnssec?.can_enable === true ? true : dnssec ? false : undefined} cancel={() => setEditing(undefined)} save={saveRecord} />}
     {pendingApexCname && <div className="dnssec-dialog-scrim" onClick={() => { if (!enablingDnssec) setPendingApexCname(undefined) }}>
       <div className="dnssec-dialog" role="alertdialog" aria-modal="true" aria-labelledby="dnssec-dialog-title"
         onClick={event => event.stopPropagation()}
@@ -253,11 +255,8 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
         </div>
       </div>
     </div>}
-    {deleting && <div className="feedback stack">
-      <p>{hosted ? t('删除整个记录集？', 'Delete this entire RRset?') : t('确认删除记录', 'Delete record')} <strong className="mono">{deleting.type} {deleting.name}</strong>{hosted && (deleting.values?.length ?? 0) > 1 ? ' (' + deleting.values!.length + ')' : ''}</p>
-      <div className="row"><button type="button" className="button button-danger" disabled={blocked} onClick={() => void perform('delete')}>{t('确认删除', 'Confirm deletion')}</button>
-        <button type="button" className="button button-quiet" disabled={busy} onClick={() => setDeleting(undefined)}>{t('取消', 'Cancel')}</button></div>
-    </div>}
+    {deleting && <DeleteRecordDialog record={deleting} hosted={hosted} blocked={blocked} busy={busy}
+      cancel={() => setDeleting(undefined)} confirm={() => void perform('delete')} />}
     {records.length > 0 && <input type="search" className="field record-filter" aria-label={t('筛选记录', 'Filter records')}
       placeholder={t('按名称、类型或内容筛选', 'Filter by name, type or value')} value={query}
       onChange={event => setQuery(event.target.value)} />}
@@ -266,17 +265,21 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
         <thead><tr><th scope="col">{t('类型 / 名称', 'Type / name')}</th><th scope="col">{t('记录值', 'Value')}</th>
           <th scope="col">TTL</th><th scope="col">{t('状态', 'Status')}</th><th scope="col">{t('操作', 'Actions')}</th></tr></thead>
         <tbody>{shown.map(record => <tr key={record.id} className={hosted ? 'hosted-record dns-record' : 'dns-record'}>
-          <td><span className="record-type mono">{record.type}</span><span className="mono break-word">{record.name}</span></td>
+          <td><span className="record-type mono">{hosted && record.type === 'ALIAS' ? t('CNAME · 扁平化', 'CNAME · flattened') : record.type}</span><span className="mono break-word">{record.name}</span></td>
           <td className="mono break-word">{record.values ? record.values.map(value => <span className="record-value" key={value}>{value}</span>) : <>{needsPriority(record.type) && record.priority != null ? record.priority + ' ' : ''}{record.content}</>}</td>
           <td className="mono">{record.ttl}</td>
           <td>{hosted ? <span className={mustRefresh || loading ? 'muted' : 'positive'}>{mustRefresh || loading ? t('待核对', 'Check pending') : t('权威已确认', 'Authority confirmed')}</span> : record.sync_error ? <details className="error"><summary>{t('同步失败', 'Sync failed')}</summary><p className="break-word">{record.sync_error}</p></details>
             : !record.is_active ? t('已停用', 'Disabled')
               : record.synced_to_powerdns ? <span className="positive">{t('已同步', 'Synced')}</span> : <span className="syncing"><LoaderCircle size={14} className="spin" aria-hidden />{t('同步中', 'Syncing')}</span>}</td>
-          <td><div className="row">
-            <button type="button" className="text-button" disabled={blocked}
-              onClick={() => { setDeleting(undefined); setError(''); setEditing(record) }}>{t('编辑', 'Edit')}</button>
-            <button type="button" className="text-button error" disabled={blocked}
-              onClick={() => { setEditing(undefined); setError(''); setDeleting(record) }}>{t('删除', 'Delete')}</button>
+          <td><div className="dns-record-actions">
+            <button type="button" className="dns-record-action" disabled={blocked}
+              onClick={() => { setDeleting(undefined); setError(''); setEditing(record) }}>
+              <PencilLine size={14} strokeWidth={1.7} aria-hidden /><span>{t('编辑', 'Edit')}</span>
+            </button>
+            <button type="button" className="dns-record-action dns-record-action-danger" disabled={blocked}
+              onClick={() => { setEditing(undefined); setError(''); setDeleting(record) }}>
+              <Trash2 size={14} strokeWidth={1.7} aria-hidden /><span>{t('删除', 'Delete')}</span>
+            </button>
           </div></td>
         </tr>)}</tbody>
       </table>
@@ -285,6 +288,19 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
     {hosted && (data?.protected_sets ?? 0) > 0 && <p className="muted">{t('另有不可编辑的记录集，已保留：','Additional protected RRsets preserved: ')}{data?.protected_sets}</p>}
     {!hosted && <button type="button" className="button button-quiet sync-button" disabled={blocked} onClick={() => void perform('sync')}>{t('从 PowerDNS 同步', 'Sync from PowerDNS')}</button>}
   </section>{hosted && renderAuthority?.({authority: loading ? undefined : data, loading, failed: !!listError || mustRefresh})}</>
+}
+
+function DeleteRecordDialog({record, hosted, busy, blocked, cancel, confirm}: {record:DnsRecord; hosted:boolean; busy:boolean; blocked:boolean; cancel:()=>void; confirm:()=>void}) {
+  const { t } = useUi()
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => { const dialog=ref.current; dialog?.showModal(); return () => dialog?.close() }, [])
+  return <dialog ref={ref} className="record-delete-dialog" aria-labelledby="record-delete-title"
+    onCancel={e => { e.preventDefault(); if (!busy) cancel() }}>
+    <div className="stack"><h3 id="record-delete-title">{hosted ? t('删除整个记录集？','Delete this entire RRset?') : t('确认删除记录','Delete record?')}</h3>
+    <p><strong className="mono">{record.type} {record.name}</strong>{hosted && (record.values?.length ?? 0) > 1 ? ' (' + record.values!.length + ')' : ''}</p>
+    <div className="row"><button type="button" autoFocus className="button button-quiet" onClick={cancel} disabled={busy}>{t('取消','Cancel')}</button>
+      <button type="button" className="button button-danger" disabled={blocked} onClick={confirm}>{t('确认删除','Confirm deletion')}</button></div></div>
+  </dialog>
 }
 
 function valuesFrom(form: FormData, type: RecordType, hosted = false) {
@@ -303,18 +319,20 @@ function valuesFrom(form: FormData, type: RecordType, hosted = false) {
   }
 }
 
-function RecordForm({ record, busy, blocked, hosted, dnssecEnabled, dnssecAvailable, cancel, save }: {
+function RecordForm({ record, busy, blocked, hosted, hostedAlias, apexTypes, dnssecEnabled, dnssecAvailable, cancel, save }: {
   record?: DnsRecord
   busy: boolean
   blocked: boolean
   hosted: boolean
+  hostedAlias?: HostedAlias
+  apexTypes: RecordType[]
   dnssecEnabled?: boolean
   dnssecAvailable?: boolean
   cancel: () => void
   save: (form: ReturnType<typeof valuesFrom>) => Promise<void>
 }) {
   const { t } = useUi()
-  const [type, setType] = useState<RecordType>(record?.type ?? 'A')
+  const [type, setType] = useState<RecordType>(hosted && record?.type === 'ALIAS' ? 'CNAME' : record?.type ?? 'A')
   const [name, setName] = useState(record?.name ?? '')
   const [entries, setEntries] = useState(() => (record?.values ?? [record?.content ?? '']).map((raw, id) => {
     const match = hosted && !!record && needsPriority(record.type) ? raw.match(/^(\d+)\s+(.*)$/) : null
@@ -332,7 +350,12 @@ function RecordForm({ record, busy, blocked, hosted, dnssecEnabled, dnssecAvaila
   const isApexCname = type === 'CNAME' && (name.trim() === '' || name.trim() === '@')
   const apexCnameNeedsDnssec = !hosted && isApexCname && dnssecEnabled === false
   const unsupportedApex = apexCnameNeedsDnssec && dnssecAvailable === false
-  const invalid = unsupportedApex || hosted && (isApexCname || type === 'CNAME' && entries.length > 1)
+  const apex = name.trim() === '' || name.trim() === '@'
+  const aliasConflict = hosted && apex && ((isApexCname && apexTypes.some(x => x === 'A' || x === 'AAAA')) ||
+    ((type === 'A' || type === 'AAAA') && apexTypes.includes('ALIAS')))
+  const unavailable = hosted && isApexCname && hostedAlias?.available !== true
+  const multipleCname = hosted && type === 'CNAME' && entries.length > 1
+  const invalid = unsupportedApex || aliasConflict || unavailable || multipleCname
   const types = hosted ? hostedTypes : recordTypes
   const fieldPriority = (entry: typeof entries[number]) => <label>{t('优先级', 'Priority')}<input name="priority" type="number" min={0} max={65535}
     defaultValue={entry.priority ?? (type === 'MX' ? 10 : 0)} required disabled={blocked} /></label>
@@ -369,7 +392,15 @@ function RecordForm({ record, busy, blocked, hosted, dnssecEnabled, dnssecAvaila
     {hosted && <>
       {type !== 'CNAME' && <button type="button" className="button button-quiet sync-button" disabled={blocked || entries.length >= 48}
         onClick={() => setEntries(rows => [...rows, {id: nextEntry.current++, content: '', priority: undefined}])}><Plus size={15} aria-hidden/>{t('添加记录值','Add value')}</button>}
-      {invalid && <p role="alert" className="feedback error">{isApexCname ? t('外部托管的根域不支持 CNAME。','External hosting does not support an apex CNAME.') : t('CNAME 只能有一个值，请先移除多余值。','CNAME permits one value. Remove the extra values first.')}</p>}
+      {isApexCname && <p className="muted">{t('根域别名会跟随目标的 IPv4 / IPv6 地址；NS、SOA 和邮件等记录保持不变。','An apex alias follows the target’s IPv4 / IPv6 addresses. NS, SOA and mail records remain unchanged.')}</p>}
+      {unavailable && <p role="alert" className="feedback error">{hostedAlias?.reason === 'signed'
+        ? t('此区域已启用 DNSSEC，当前权威服务不支持对根域别名在线签名。可保留 DNSSEC 并使用 A/AAAA。','This zone is signed. The authority cannot live-sign flattened answers; use A/AAAA to keep DNSSEC.')
+        : hostedAlias?.reason === 'secondaries' ? t('管理员尚未确认所有权威节点支持根域别名。','The administrator has not verified apex aliases on all authoritative servers.')
+        : hostedAlias?.reason === 'resolver' ? t('权威服务未配置别名展开或递归解析器。请联系管理员。','Alias expansion or the recursive resolver is not configured on the authority. Contact your administrator.')
+        : hostedAlias?.reason === 'disabled' ? t('管理员已停用根域别名。','The administrator has disabled apex aliases.')
+        : t('未能确认权威服务支持根域别名，请刷新或联系管理员。','Apex alias support could not be confirmed. Refresh or contact your administrator.')}</p>}
+      {aliasConflict && <p role="alert" className="feedback error">{t('根域别名不能与同名 A/AAAA 并存。请先核对并单独删除冲突记录，不会自动覆盖。','An apex alias cannot coexist with A/AAAA. Review and remove conflicts separately; nothing is overwritten.')}</p>}
+      {multipleCname && <p role="alert" className="feedback error">{t('CNAME 只能有一个值，请先移除多余值。','CNAME permits one value. Remove the extra values first.')}</p>}
       {type === 'TXT' && <p className="muted">{t('普通文本自动加引号，已加引号的分段值保持不变。','Plain text is quoted automatically; quoted chunks are preserved.')}</p>}
       {record && <p className="muted">{t('外接域名按记录集修改，同一名称和类型的记录值一次保存。','Hosted records are edited as a set: values for the same name and type are saved together.')}</p>}
     </>}

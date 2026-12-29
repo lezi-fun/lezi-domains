@@ -238,6 +238,7 @@ services:
       DEFAULT_NS2: ${DEFAULT_NS2:-bravo.feok.uk}
       DEFAULT_NS3: ${DEFAULT_NS3:-charlie.feok.uk}
       DEFAULT_NS4: ${DEFAULT_NS4:-delta.feok.uk}
+      POWERDNS_HOSTED_APEX_ALIAS: ${POWERDNS_HOSTED_APEX_ALIAS:-auto}
       POWERDNS_TSIG_KEY_NAME: ${POWERDNS_TSIG_KEY_NAME:-}
 
       # NodeLoc 支付

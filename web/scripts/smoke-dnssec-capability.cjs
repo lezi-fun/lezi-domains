@@ -23,6 +23,7 @@ try{for(const width of [1280,320]){
   if(p==='/api/domains')return json({domains})
   if(p==='/api/admin/root-domains')return json({root_domains:zones})
   if(p==='/api/admin/plugins')return json({plugins:[]})
+  if(p.endsWith('/delegation-health')&&m==='GET')return json({state:'unknown',reason:'parent_unconfirmed',next_check_at:new Date(Date.now()+60000).toISOString()})
   if(p==='/api/external-domains')return json({enabled:false,domains:[{id:2,name:'hosted.example.net',state:'ready'}],claims:[]})
   if(p==='/api/external-domains/2/records')return json({records:[],nameservers:['ns1.example.net','ns2.example.net'],protected_sets:0})
   if(/^\/api\/dns\/\d+\/records$/.test(p)&&m==='GET')return json({records:[]})
@@ -59,7 +60,7 @@ try{for(const width of [1280,320]){
  await page.getByText(/删除 DS 记录并等待/).waitFor();await b('确认停用').click()
  await page.locator('.dnssec-card').waitFor({state:'detached'})
  await open('hosted-2');assert.equal(await b('启用 DNSSEC').count(),0)
- await apex();await panel.getByText(/外部托管的根域不支持 CNAME/).waitFor()
+ await apex();await panel.getByText(/未能确认权威服务支持根域别名/).waitFor()
  assert(await b('保存记录').isDisabled());assert.equal(await b('一键开启 DNSSEC 并保存').count(),0)
  // Admin roots must use the same explicit capability. Reset fixture for the page.
  status[2].enabled=false;status[4].enabled=true
