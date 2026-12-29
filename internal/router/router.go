@@ -22,7 +22,7 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 	// 全局中间件
 	// Never record a mistakenly pasted DNS key via URL or query in application access logs.
 	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{Skip: func(c *gin.Context) bool {
-		return strings.HasPrefix(c.Request.URL.Path, "/api/member/v1/") || strings.HasPrefix(c.Request.URL.Path, "/api/user/dns-keys")
+		return strings.HasPrefix(c.Request.URL.Path, "/api/member/v1/") || strings.HasPrefix(c.Request.URL.Path, "/api/user/dns-keys") || strings.HasPrefix(c.Request.URL.Path, "/api/oauth/")
 	}}))
 	r.Use(gin.Recovery())
 	r.Use(middleware.I18nMiddleware())
@@ -144,6 +144,12 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 			auth.GET("/nodeloc/callback", oauthHandler.NodelocCallback)
 		}
 
+		// feok.uk 作为 OAuth 提供方（乐子Mail「通过乐子Domain登录」）
+		oauthProviderHandler := handler.NewOAuthProviderHandler(db, cfg)
+		api.GET("/oauth/authorize", oauthProviderHandler.Authorize)
+		api.POST("/oauth/token", oauthProviderHandler.Token)
+		api.GET("/oauth/userinfo", oauthProviderHandler.Userinfo)
+
 		// 需要认证的路由
 		protected := api.Group("")
 		protected.Use(middleware.AuthMiddleware(db, cfg))
@@ -153,6 +159,9 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 			Update: externalDNS.UpdateRRset, Delete: externalDNS.DeleteRRset,
 		})
 		{
+			// OAuth 授权确认（同意页以用户 JWT 提交决定）
+			protected.POST("/oauth/authorize", oauthProviderHandler.AuthorizeApprove)
+
 			// 用户相关
 			user := protected.Group("/user")
 			{

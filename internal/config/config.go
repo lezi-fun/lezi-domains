@@ -26,20 +26,21 @@ type Config struct {
 	SupportEmail        string
 	PluginEncryptionKey string
 
-	Database    DatabaseConfig
-	Redis       RedisConfig
-	JWT         JWTConfig
-	PowerDNS    PowerDNSConfig
-	Email       EmailConfig
-	Scanner     ScannerConfig
-	Payment     PaymentConfig
-	DNS         DNSConfig
-	OAuth       OAuthConfig
-	Telegram    TelegramConfig
-	FOSSBilling FOSSBillingConfig
-	CyberPanel  CyberPanelConfig
-	Zerexa      ZerexaConfig
-	Noxc        NoxcConfig
+	Database      DatabaseConfig
+	Redis         RedisConfig
+	JWT           JWTConfig
+	PowerDNS      PowerDNSConfig
+	Email         EmailConfig
+	Scanner       ScannerConfig
+	Payment       PaymentConfig
+	DNS           DNSConfig
+	OAuth         OAuthConfig
+	Telegram      TelegramConfig
+	FOSSBilling   FOSSBillingConfig
+	CyberPanel    CyberPanelConfig
+	Zerexa        ZerexaConfig
+	Noxc          NoxcConfig
+	OAuthProvider OAuthProviderConfig
 }
 
 type DatabaseConfig struct {
@@ -142,6 +143,14 @@ type ZerexaConfig struct {
 type NoxcConfig struct {
 	BaseURL string
 	APIKey  string
+}
+
+// OAuthProviderConfig registers feok.uk as an OAuth provider for 乐子Mail.
+// The client secret lives only in the server .env (0600).
+type OAuthProviderConfig struct {
+	MailClientID     string
+	MailClientSecret string
+	MailRedirectURIs string // comma-separated exact-match allowlist
 }
 
 type CyberPanelConfig struct {
@@ -270,6 +279,12 @@ func Load() (*Config, error) {
 			BaseURL: viper.GetString("NOXC_API_BASE"),
 			APIKey:  viper.GetString("NOXC_PARTNER_KEY"),
 		},
+
+		OAuthProvider: OAuthProviderConfig{
+			MailClientID:     viper.GetString("OAUTH_PROVIDER_MAIL_CLIENT_ID"),
+			MailClientSecret: viper.GetString("OAUTH_PROVIDER_MAIL_CLIENT_SECRET"),
+			MailRedirectURIs: viper.GetString("OAUTH_PROVIDER_MAIL_REDIRECT_URIS"),
+		},
 	}
 
 	return cfg, nil
@@ -306,6 +321,8 @@ func setDefaults() {
 	viper.SetDefault("DEFAULT_NS4", "delta.feok.uk")
 
 	viper.SetDefault("FOSSBILLING_ENABLED", false)
+	viper.SetDefault("OAUTH_PROVIDER_MAIL_CLIENT_ID", "lezi-mail")
+	viper.SetDefault("OAUTH_PROVIDER_MAIL_REDIRECT_URIS", "https://mail.lezi.chat/api/auth/feok/callback")
 	viper.SetDefault("CYBERPANEL_ENCRYPTION_KEY", "change-this-secret-key-32-chars!")
 }
 
