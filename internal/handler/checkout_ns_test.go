@@ -2,9 +2,7 @@ package handler
 
 import (
 	"archive/zip"
-	"encoding/json"
 	"io"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -79,94 +77,44 @@ func checkoutTestSetup(t *testing.T) (*gorm.DB, *config.Config, *models.User, *m
 	}
 	return db, cfg, u, rd, hash
 }
-func TestCheckoutNameserversInputsAndSnapshot(t *testing.T) {
+func TestCheckoutInheritsDefaultNameservers(t *testing.T) {
 	db, cfg, u, rd, hash := checkoutTestSetup(t)
-	other := createTestUser(t, db, "another@example.test", true)
 	r := gin.New()
-	r.Use(func(c *gin.Context) {
-		id := u.ID
-		if c.GetHeader("Other") == "1" {
-			id = other.ID
+	r.Use(withUser(u.ID))
+	r.POST("/orders", NewOrderHandler(db, cfg).CreateOrder)
+	r.POST("/domains", NewDomainHandler(db, cfg).RegisterDomain)
+	// An otherwise valid older client must refresh instead of ordering with
+	// an unexpected delegation. No plugin runs before registration.
+	for _, path := range []string{"/orders", "/domains"} {
+		code, body := doJSON(r, "POST", path, gin.H{
+			"subdomain": "skill", "root_domain_id": rd.ID, "years": 1,
+			"initial_ns": gin.H{"id": "checkout-ns", "digest": hash, "input": gin.H{"pool": "green", "apex": "192.0.2.9"}, "nameservers": []string{"green1.example.net", "green2.example.net"}},
+		})
+		if code != 409 || body["code"] != "default_nameservers_only" {
+			t.Fatalf("stale request %s %d %v", path, code, body)
 		}
-		c.Set("user_id", id)
-	})
-	h := NewOrderHandler(db, cfg)
-	r.POST("/preview", h.PreviewNameservers)
-	r.POST("/orders", h.CreateOrder)
-	do := func(path string, s *models.InitialNSSelection, label string, want int, other bool) map[string]any {
-		t.Helper()
-		b, e := json.Marshal(gin.H{"subdomain": label, "root_domain_id": rd.ID, "years": 1, "initial_ns": s})
-		if e != nil {
-			t.Fatal(e)
-		}
-		req := httptest.NewRequest("POST", path, strings.NewReader(string(b)))
-		req.Header.Set("Content-Type", "application/json")
-		if other {
-			req.Header.Set("Other", "1")
-		}
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		if w.Code != want {
-			t.Fatalf("%s %d expected %d: %s", path, w.Code, want, w.Body.String())
-		}
-		var data map[string]any
-		_ = json.Unmarshal(w.Body.Bytes(), &data)
-		return data
 	}
-	green := []string{"green1.example.net", "green2.example.net"}
-	blue := []string{"blue1.example.net", "blue2.example.net"}
-	s := &models.InitialNSSelection{ID: "checkout-ns", Digest: hash, Input: json.RawMessage(`{"pool":"green","apex":"192.0.2.9"}`), Nameservers: green}
-	do("/preview", s, "skill", 200, false)
-	do("/preview", s, "skill", 409, true)
-	invalid := *s
-	invalid.Input = json.RawMessage(`{"pool":"green"}`)
-	do("/preview", &invalid, "skill", 409, false)
-	do("/orders", &invalid, "skill", 409, false)
-	invalid = *s
-	invalid.Input = json.RawMessage(`{"pool":"green","apex":"192.0.2.9","extra":"a"}`)
-	do("/preview", &invalid, "skill", 409, false)
-	invalid = *s
-	invalid.Input = json.RawMessage(`{"pool":"green","apex":"garbage"}`)
-	do("/preview", &invalid, "skill", 409, false)
-	invalid = *s
-	invalid.Digest = strings.Repeat("a", 64)
-	do("/orders", &invalid, "skill", 409, false)
-	invalid = *s
-	invalid.Nameservers = blue
-	do("/orders", &invalid, "skill", 409, false)
-	var count int64
-	db.Model(&models.Order{}).Count(&count)
-	if count != 0 {
-		t.Fatal("unexpected order on invalid preview")
+	for _, row := range []any{&models.Order{}, &models.Domain{}} {
+		var count int64
+		if err := db.Model(row).Count(&count).Error; err != nil || count != 0 {
+			t.Fatal("stale checkout left data", err)
+		}
 	}
-	if err := db.Create(&models.Domain{UserID: other.ID, RootDomainID: rd.ID, Subdomain: "held", FullDomain: "held.site.test", Status: "active"}).Error; err != nil {
-		t.Fatal(err)
+	if code, body := doJSON(r, "POST", "/orders", gin.H{"subdomain": "skill", "root_domain_id": rd.ID, "years": 1}); code != 201 {
+		t.Fatal(code, body)
 	}
-	do("/preview", s, "held", 409, false)
-	do("/orders", s, "skill", 201, false)
 	var order models.Order
-	if err := db.Where("full_domain=?", "skill.site.test").First(&order).Error; err != nil {
-		t.Fatal(err)
+	if err := db.Where("full_domain=?", "skill.site.test").First(&order).Error; err != nil || order.InitialNameservers != "" {
+		t.Fatal("new order overrode DNS", err)
 	}
-	if order.InitialNameservers != `["green1.example.net","green2.example.net"]` {
-		t.Fatal(order.InitialNameservers)
-	}
-	// A paid order is an explicit DNS snapshot, not a queued plugin invocation.
-	no := false
-	if err := wasmstore.SetState(db, cfg, s.ID, nil, &no); err != nil {
-		t.Fatal(err)
-	}
-	do("/orders", s, "newname", 409, false)
 	if err := db.Transaction(func(tx *gorm.DB) error { return NewPaymentHandler(db, cfg).createDomainFromOrder(tx, &order) }); err != nil {
 		t.Fatal(err)
 	}
 	var domain models.Domain
-	if err := db.First(&domain, *order.DomainID).Error; err != nil {
-		t.Fatal(err)
+	if err := db.First(&domain, *order.DomainID).Error; err != nil || domain.UserID != u.ID || !domain.UseDefaultNameservers || domain.Nameservers != rd.Nameservers {
+		t.Fatal("paid registration did not use defaults", err)
 	}
-	if domain.UserID != u.ID || domain.UseDefaultNameservers || domain.Nameservers != `["green1.example.net","green2.example.net"]` {
-		t.Fatalf("wrong DNS on completion: %s %t", domain.Nameservers, domain.UseDefaultNameservers)
-	}
+
 	// Historical order behavior and paid callback snapshot remain independently covered.
 	order2 := models.Order{OrderNumber: "second", UserID: u.ID, RootDomainID: rd.ID, Subdomain: "paidtest", FullDomain: "paidtest.site.test", Status: "pending", Years: 1, InitialNameservers: `["blue1.example.net","blue2.example.net"]`, ExpiresAt: time.Now().Add(time.Hour)}
 	if err := db.Create(&order2).Error; err != nil {
@@ -188,13 +136,16 @@ func TestCheckoutNameserversInputsAndSnapshot(t *testing.T) {
 	}
 }
 
-func TestCheckoutDefaultChoiceNotSilentlyRebound(t *testing.T) {
-	db, cfg, u, rd, hash := checkoutTestSetup(t)
-	cfg.DNS.DefaultNS1 = "green1.example.net"
-	cfg.DNS.DefaultNS2 = "green2.example.net"
-	s := &models.InitialNSSelection{ID: "checkout-ns", Digest: hash, Input: json.RawMessage(`{"pool":"green","apex":"192.0.2.1"}`), Nameservers: []string{"green1.example.net", "green2.example.net"}}
-	err := db.Transaction(func(tx *gorm.DB) error { _, err := initialNSSnapshot(tx, cfg, rd.ID, u.ID, "skill", s); return err })
-	if err != errInitialNS {
-		t.Fatalf("plugin default should require explicit site-managed choice: %v", err)
+func TestFreeRegistrationInheritsDefaultNameservers(t *testing.T) {
+	db, root := newQuotaTestDB(t)
+	u := createTestUser(t, db, "newname@example.test", true, func(u *models.User) { u.DomainQuota = 3 })
+	router := quotaRouter(NewDomainHandler(db, testConfig()), u.ID)
+	code, body := doJSON(router, "POST", "/api/domains", gin.H{"subdomain": "fresh", "root_domain_id": root.ID})
+	if code != 200 {
+		t.Fatal(code, body)
+	}
+	var domain models.Domain
+	if err := db.Where("full_domain = ?", "fresh."+root.Domain).First(&domain).Error; err != nil || domain.UserID != u.ID || !domain.UseDefaultNameservers || domain.Nameservers != root.Nameservers {
+		t.Fatal("free registration did not use defaults", err)
 	}
 }

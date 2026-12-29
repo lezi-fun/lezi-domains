@@ -1,6 +1,6 @@
 // Mutating HTTP is separate from the 2.1 GET host list. A grant names an
 // exact method and HTTPS resource. No host wildcards, URL templates, query
-// parameters, headers, cookies, host credentials or arbitrary content types.
+// parameters, arbitrary headers, cookies, host credentials or arbitrary content types.
 package wasmplugin
 
 import (
@@ -18,7 +18,7 @@ type HTTPWriteRule struct {
 	Methods []string `json:"methods"`
 }
 
-func writeVersion(v string) bool { return v == "2.2.0" || v == "^2.2.0" }
+func writeVersion(v string) bool { return v == "2.2.0" || v == "^2.2.0" || secretVersion(v) }
 func writeVerb(method string) bool {
 	switch method {
 	case "POST", "PUT", "PATCH", "DELETE":

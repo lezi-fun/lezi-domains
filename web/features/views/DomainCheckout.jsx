@@ -1,8 +1,7 @@
 'use client'
 
 import { SharedText, usePreview } from '@/components/shared-element'
-import { Fragment,useState } from 'react'
-import CheckoutNameservers from './CheckoutNameservers'
+import { Fragment } from 'react'
 import { observer } from 'mobx-react-lite'
 import clsx from 'clsx'
 import {
@@ -41,7 +40,6 @@ export default observer(function DomainCheckout(props) {
   const couponCode = useBox('')
   const priceInfo = useBox(null)
   const couponError = useBox('')
-  const [initialNS,setInitialNS]=useState({ready:true,selection:null})
 
   // 支付通道未开通且订单需付款时禁用支付（优惠码抵到 0 的订单仍可完成）
   const paymentUnavailable = derived(
@@ -140,11 +138,15 @@ export default observer(function DomainCheckout(props) {
     await calculatePrice()
   }
   const createOrderAndPay = async () => {
-    if(!initialNS.ready || creating.value)return
+    if (creating.value) return
     creating.value = true
     try {
       if(rootDomain.value?.is_free){
-        await axios.post('/api/domains',{subdomain:subdomain.value,root_domain_id:rootDomainId.value,...(couponCode.value?.trim()?{coupon_code:couponCode.value.trim()}:{}),...(initialNS.selection?{initial_ns:initialNS.selection}:{})})
+        await axios.post('/api/domains', {
+          subdomain: subdomain.value,
+          root_domain_id: rootDomainId.value,
+          ...(couponCode.value?.trim() ? {coupon_code: couponCode.value.trim()} : {}),
+        })
         router.push('/domains');return
       }
       // 创建订单
@@ -153,7 +155,6 @@ export default observer(function DomainCheckout(props) {
         root_domain_id: rootDomainId.value,
         years: isLifetime.value ? 0 : years.value,
         is_lifetime: isLifetime.value,
-        ...(initialNS.selection?{initial_ns:initialNS.selection}:{})
       }
       if (couponCode.value && priceInfo.value?.coupon_applied) {
         orderPayload.coupon_code = couponCode.value.trim()
@@ -233,7 +234,6 @@ export default observer(function DomainCheckout(props) {
                   </div>
                 </section>
                 {loading.value ? <YLoader label={t('uiUser.common.loading')} /> : <>
-                <CheckoutNameservers key={fullDomain.value} root={rootDomain.value} domain={fullDomain.value} label={subdomain.value} busy={creating.value} onChoice={setInitialNS}/>
                 {!rootDomain.value?.is_free && <section className="y-panel">
                   <div className="y-panel-header">
                     <h2 className="y-h3">{t('uiUser.checkout.termTitle')}</h2>
@@ -425,7 +425,7 @@ export default observer(function DomainCheckout(props) {
                   ) : null}
                   <button
                     type="button"
-                    disabled={creating.value || !priceInfo.value || paymentUnavailable.value || !initialNS.ready}
+                    disabled={creating.value || !priceInfo.value || paymentUnavailable.value}
                     onClick={createOrderAndPay}
                     className="btn btn-primary w-full"
                   >

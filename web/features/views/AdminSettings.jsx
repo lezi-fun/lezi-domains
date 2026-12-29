@@ -591,25 +591,16 @@ export default observer(function AdminSettings(props) {
             {sysLoading.value ? (
               <YLoader size={32} />
             ) : (
-              <dl>
-                <div className="flex items-center gap-3 border-b border-y-line px-5 py-3.5">
-                  <dt>
-                    <span className="y-tag">NS1</span>
-                  </dt>
-                  <dd className="y-domain text-sm">{sysInfo.value.dns?.ns1 || '-'}</dd>
-                </div>
-                <div className="flex items-center gap-3 border-b border-y-line px-5 py-3.5">
-                  <dt>
-                    <span className="y-tag">NS2</span>
-                  </dt>
-                  <dd className="y-domain text-sm">{sysInfo.value.dns?.ns2 || '-'}</dd>
-                </div>
-                <div className="flex items-center gap-3 px-5 py-3.5">
-                  <dt>
-                    <span className="y-tag">NS3</span>
-                  </dt>
-                  <dd className="y-domain text-sm">{sysInfo.value.dns?.ns3 || '-'}</dd>
-                </div>
+              <dl className="divide-y divide-y-line">
+                {Object.entries(sysInfo.value.dns || {})
+                  .filter(([key, value]) => /^ns[1-9]\d*$/.test(key) && value)
+                  .sort(([a], [b]) => Number(a.slice(2)) - Number(b.slice(2)))
+                  .map(([key, value]) => (
+                    <div key={key} className="flex items-center gap-3 px-5 py-3.5">
+                      <dt><span className="y-tag">{key.toUpperCase()}</span></dt>
+                      <dd className="y-domain min-w-0 break-all text-sm">{value}</dd>
+                    </div>
+                  ))}
               </dl>
             )}
           </div>

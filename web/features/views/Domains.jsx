@@ -76,7 +76,7 @@ export default observer(function Domains(props) {
   const { t, te, locale } = useI18n()
   const { config } = useUi()
   const defaultNS = domain => domain?.root_domain?.dns_plugin_id
-    ? parseNameservers(domain.root_domain) : config?.default_nameservers || []
+    ? readNS(domain.root_domain.nameservers) : readNS(config?.default_nameservers)
   const toast = useToast()
   const { formatPrice } = useCurrency()
   const siteConfig = useSiteConfigStore()
@@ -370,16 +370,19 @@ export default observer(function Domains(props) {
     url.searchParams.set('d', String(domain.id))
     window.history.replaceState(null, '', url)
   }
-  const parseNameservers = (domain) => {
-    if (domain?.nameservers) {
-      try {
-        const ns = JSON.parse(domain.nameservers)
-        if (Array.isArray(ns) && ns.length > 0) return ns.slice()
-      } catch (e) {
-        // fall through to blanks
-      }
-    }
-    return ['', '']
+  function readNS(raw) {
+    try {
+      const list = typeof raw === 'string' ? JSON.parse(raw) : raw
+      return Array.isArray(list) ? list.filter(ns => typeof ns === 'string' && ns.trim()) : []
+    } catch { return [] }
+  }
+  function parseNameservers(domain) {
+    // Editing defaults starts from the full, current list. Keep existing
+    // custom sets independent and never mutate the shared site configuration.
+    const current = domain?.use_default_nameservers ? defaultNS(domain) : []
+    if (current.length) return current
+    const saved = readNS(domain?.nameservers)
+    return saved.length ? saved : ['', '']
   }
 
   // Reset the inline DNS-mode editor whenever the selection (or its saved state) changes.
@@ -534,20 +537,8 @@ export default observer(function Domains(props) {
   const openModifyNS = (domain) => {
     selectedDomain.value = domain
 
-    // Parse existing nameservers from domain
-    if (domain.nameservers) {
-      try {
-        const ns = JSON.parse(domain.nameservers)
-        nameservers.value = ns.length > 0 ? ns : ['', '']
-        useCustomNS.value = !domain.use_default_nameservers
-      } catch (e) {
-        nameservers.value = ['', '']
-        useCustomNS.value = true
-      }
-    } else {
-      nameservers.value = ['', '']
-      useCustomNS.value = true
-    }
+    nameservers.value = parseNameservers(domain)
+    useCustomNS.value = !domain.use_default_nameservers
     showNSModal.value = true
   }
   const addNameserver = () => {

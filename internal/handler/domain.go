@@ -345,6 +345,10 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if req.InitialNS != nil {
+		c.JSON(http.StatusConflict, gin.H{"code": "default_nameservers_only", "error": checkoutDefaultNSOnly})
+		return
+	}
 
 	// 获取根域名
 	var rootDomain models.RootDomain
@@ -498,14 +502,8 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 			usedCoupon = &freshCoupon
 		}
 
-		initialNS, err := initialNSSnapshot(tx, h.cfg, req.RootDomainID, userID, req.Subdomain, req.InitialNS)
-		if err != nil {
-			return err
-		}
+		// New registrations and restored names both inherit the suffix policy.
 		nameserverJSON, useDefault := rootDomain.Nameservers, rootDomain.UseDefaultNameservers
-		if initialNS != "" {
-			nameserverJSON, useDefault = initialNS, false
-		}
 		if hasSoftDeleted {
 			// 恢复软删除记录并重新分配给当前用户
 			updates := map[string]interface{}{
@@ -602,8 +600,6 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 
 	if err != nil {
 		switch {
-		case errors.Is(err, errInitialNS):
-			c.JSON(409, gin.H{"error": errInitialNS.Error()})
 		case errors.Is(err, errQuotaExceeded):
 			c.JSON(http.StatusForbidden, gin.H{
 				"error":          "Domain quota exceeded. Please use a coupon or purchase a domain.",
@@ -743,6 +739,14 @@ func (h *DomainHandler) ListMyDomains(c *gin.Context) {
 	responses := make([]map[string]interface{}, len(domains))
 	for i, domain := range domains {
 		resp := domain.ToResponse()
+		// Default delegations follow current site/provider settings. The
+		// registration-time snapshot can predate a nameserver rotation.
+		if domain.UseDefaultNameservers {
+			if ns := plugins.DefaultNS(h.cfg, domain.RootDomain); len(ns) > 0 {
+				encoded, _ := json.Marshal(ns)
+				resp.Nameservers = string(encoded)
+			}
+		}
 		domainMap := map[string]interface{}{
 			"id":                      resp.ID,
 			"user_id":                 resp.UserID,
@@ -850,7 +854,7 @@ func (h *DomainHandler) domainDNSSECStatus(domain *models.Domain) gin.H {
 	}
 	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
 	if resolveErr != nil {
-		status["error"] = resolveErr.Error()
+		status["error"] = "DNS provider unavailable"
 		return status
 	}
 	if domain.RootDomain != nil && !plugins.RemoteParent(domain.RootDomain) {
@@ -862,13 +866,20 @@ func (h *DomainHandler) domainDNSSECStatus(domain *models.Domain) gin.H {
 
 	status["external_parent"] = plugins.RemoteParent(domain.RootDomain)
 	zone, err := pdns.GetZoneInfo(domain.FullDomain)
-	if err != nil || !zone.DNSsec {
+	if err != nil {
+		if !powerdns.IsNotFound(err) {
+			status["error"] = "Could not read signing status"
+		}
+		return status
+	}
+	if !zone.DNSsec {
 		return status
 	}
 	status["enabled"] = true
 
 	cryptoKeys, err := pdns.GetCryptoKeys(domain.FullDomain)
 	if err != nil {
+		status["ds_check_failed"] = true
 		return status
 	}
 	status["keys"] = dnssecKeyView(cryptoKeys)
@@ -876,25 +887,13 @@ func (h *DomainHandler) domainDNSSECStatus(domain *models.Domain) gin.H {
 	if domain.RootDomain == nil || plugins.RemoteParent(domain.RootDomain) {
 		return status
 	}
-	expected := map[string]bool{}
-	for _, k := range cryptoKeys {
-		if k.Active && k.Published {
-			for _, ds := range k.DS {
-				expected[strings.ToLower(strings.Join(strings.Fields(ds), " "))] = true
-			}
-		}
-	}
 	published, err := pdns.GetRRset(domain.RootDomain.Domain, domain.FullDomain, "DS")
-	if err != nil || len(published) == 0 || len(expected) == 0 {
+	if err != nil {
+		status["ds_check_failed"] = true
 		return status
 	}
-	dsPublished := false
-	for _, r := range published {
-		if !r.Disabled && expected[strings.ToLower(strings.Join(strings.Fields(r.Content), " "))] {
-			dsPublished = true
-			break
-		}
-	}
+	dsPublished, missing := dsCoverage(cryptoKeys, published)
+	status["ds_pending"] = missing && canAutoPublishDS(domain)
 	status["ds_published"] = dsPublished
 	status["chain_valid"] = dsPublished && status["parent_signed"] == true
 	return status
@@ -934,7 +933,12 @@ func (h *DomainHandler) GetDomainDNSSEC(c *gin.Context) {
 	if !ok {
 		return
 	}
-	c.JSON(http.StatusOK, h.domainDNSSECStatus(domain))
+	status := h.domainDNSSECStatus(domain)
+	if status["error"] != nil {
+		c.JSON(http.StatusBadGateway, status)
+		return
+	}
+	c.JSON(http.StatusOK, status)
 }
 
 // EnableDomainDNSSEC 为域名启用 DNSSEC
@@ -963,39 +967,34 @@ func (h *DomainHandler) EnableDomainDNSSEC(c *gin.Context) {
 		return
 	}
 
-	// A child zone is not reachable (and cannot form a DNSSEC chain) until its
-	// NS RRset is also published at the signed parent delegation point.
-	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
-	if resolveErr != nil {
-		pluginResult(c, resolveErr)
+	// Publish immediately after activation. The periodic reconciler repairs
+	// delayed key availability, provider errors and subsequent key changes.
+	pending := false
+	err := h.withDNSSECUpdate(c.Request.Context(), domain, func(d *models.Domain, pdns *powerdns.Client) error {
+		if d.ReconciliationCode() != "" {
+			return errors.New("unfinished delegation")
+		}
+		nameservers := ensureCanonicalNS(plugins.DefaultNS(h.cfg, d.RootDomain))
+		if err := ensureDomainZone(pdns, d, nameservers); err != nil {
+			return err
+		}
+		if err := pdns.EnableDNSSEC(d.FullDomain); err != nil {
+			return err
+		}
+		if !plugins.RemoteParent(d.RootDomain) {
+			pending = pdns.PublishDSToParentZone(d.FullDomain, d.RootDomain.Domain) != nil
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Could not confirm DNSSEC activation. Refresh the domain status."})
 		return
 	}
-	nameservers := ensureCanonicalNS(plugins.DefaultNS(h.cfg, domain.RootDomain))
-	if err := ensureDomainZone(pdns, domain, nameservers); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to prepare delegated DNS zone: " + err.Error()})
-		return
-	}
-
-	if err := pdns.EnableDNSSEC(domain.FullDomain); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to enable DNSSEC: " + err.Error()})
-		return
-	}
-
-	if plugins.RemoteParent(domain.RootDomain) {
-		c.JSON(http.StatusOK, h.domainDNSSECStatus(domain))
-		return
-	}
-	// The parent zone is hosted here too, so the DS can be published right away.
-	// Without it the child stays "insecure" from a validator's point of view.
-	if err := pdns.PublishDSToParentZone(domain.FullDomain, domain.RootDomain.Domain); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "DNSSEC keys were created but publishing DS records to the parent zone failed: " + err.Error()})
-		return
-	}
-
 	status := h.domainDNSSECStatus(domain)
-	status["message"] = "DNSSEC enabled successfully"
-	if status["parent_signed"] != true {
-		status["warning"] = fmt.Sprintf("Parent zone %s is not DNSSEC signed yet; the chain of trust will be incomplete until it is", domain.RootDomain.Domain)
+	if pending {
+		status["ds_pending"] = true
+		c.JSON(http.StatusAccepted, status)
+		return
 	}
 	c.JSON(http.StatusOK, status)
 }
@@ -1014,23 +1013,21 @@ func (h *DomainHandler) DisableDomainDNSSEC(c *gin.Context) {
 		return
 	}
 
-	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
-	if resolveErr != nil {
-		pluginResult(c, resolveErr)
-		return
-	}
-	// Break the chain at the parent before removing the child's signing key.
-	if domain.RootDomain != nil && !plugins.RemoteParent(domain.RootDomain) {
-		if err := pdns.UnpublishDSFromParentZone(domain.FullDomain, domain.RootDomain.Domain); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to remove parent DS records: " + err.Error()})
-			return
+	err := h.withDNSSECUpdate(c.Request.Context(), domain, func(d *models.Domain, pdns *powerdns.Client) error {
+		// Keep the registration locked until both steps finish, so a
+		// concurrent repair cannot republish DS between them.
+		if !plugins.RemoteParent(d.RootDomain) {
+			if err := pdns.UnpublishDSFromParentZone(d.FullDomain, d.RootDomain.Domain); err != nil {
+				return err
+			}
 		}
-	}
-
-	// A missing child zone (e.g. domain moved to custom nameservers) means
-	// there is nothing left to unsign.
-	if err := pdns.DisableDNSSEC(domain.FullDomain); err != nil && !powerdns.IsNotFound(err) {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to disable DNSSEC: " + err.Error()})
+		if err := pdns.DisableDNSSEC(d.FullDomain); err != nil && !powerdns.IsNotFound(err) {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Could not confirm DNSSEC deactivation. Refresh the domain status."})
 		return
 	}
 
@@ -1041,54 +1038,6 @@ func (h *DomainHandler) DisableDomainDNSSEC(c *gin.Context) {
 		"ds_published": false,
 		"chain_valid":  false,
 	})
-}
-
-// PublishDomainDSRecords 将子域名的 DS 记录（重新）发布到父 zone
-// @Summary 发布 DS 记录到父 zone
-// @Tags Domain
-// @Produce json
-// @Param id path int true "域名 ID"
-// @Success 200 {object} map[string]interface{}
-// @Router /api/domains/{id}/dnssec/publish-ds [post]
-// @Security Bearer
-func (h *DomainHandler) PublishDomainDSRecords(c *gin.Context) {
-	domain, ok := h.loadOwnedDomain(c)
-	if !ok {
-		return
-	}
-
-	if domain.RootDomain == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Parent zone not found"})
-		return
-	}
-	if !domain.UseDefaultNameservers {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "DNSSEC is managed by the custom nameserver provider"})
-		return
-	}
-
-	if plugins.RemoteParent(domain.RootDomain) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Publish DS through the registration provider"})
-		return
-	}
-	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, domain.RootDomain, h.pdns)
-	if resolveErr != nil {
-		pluginResult(c, resolveErr)
-		return
-	}
-	defaultNS := ensureCanonicalNS(plugins.DefaultNS(h.cfg, domain.RootDomain))
-	if err := pdns.EnsureDelegatedZone(domain.FullDomain, domain.RootDomain.Domain, defaultNS); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to prepare delegated DNS zone: " + err.Error()})
-		return
-	}
-
-	if err := pdns.PublishDSToParentZone(domain.FullDomain, domain.RootDomain.Domain); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to publish DS records: " + err.Error()})
-		return
-	}
-
-	status := h.domainDNSSECStatus(domain)
-	status["message"] = fmt.Sprintf("DS records published to %s successfully", domain.RootDomain.Domain)
-	c.JSON(http.StatusOK, status)
 }
 
 // DeleteDomain 删除域名

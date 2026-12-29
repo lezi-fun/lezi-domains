@@ -17,7 +17,7 @@ Zerexa 和 Noxc 随程序内置。其余六个示例需要手动安装，初始�
 
 如需让其他站点调用本站，请看[合作方 API](partner-api.md)。两类接入使用独立的开关和密钥。
 
-独立可执行的 `.ldplugin` 包不使用下面的内置驱动清单；其操作范围与部署要求见[可执行插件的安装与权限](wasm-plugin-operations.md)，编写并打包`dns.nameservers`、2.1 `plugin.task` 与[宿主能力](plugin-host-api.md)扩展见[TinyGo SDK 示例](plugin-sdk.md)。
+独立可执行的 `.ldplugin` 包不使用下面的内置驱动清单；其操作范围与部署要求见[可执行插件的安装与权限](wasm-plugin-operations.md)，编写并打包 `dns.nameservers`、`plugin.task` 和[宿主能力](plugin-host-api.md)扩展见 [TinyGo SDK 示例](plugin-sdk.md)。Host API 2.3 支持[插件专属密钥与 Authorization](plugin-host-api.md#plugin-credentials)，与下文 JSON v1 驱动的凭据分开管理。
 
 ## 插件图标
 

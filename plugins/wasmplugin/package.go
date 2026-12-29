@@ -72,7 +72,7 @@ func parseManifest(b []byte) (m Manifest, user bool, err error) {
 		}
 	}
 	if _, present := d["domain_input"]; present {
-		// Checkout is an unowned candidate, so no host calls may inspect it.
+		// Per-domain form input remains restricted to pure nameserver adapters.
 		if m.Permissions.Any() || !slices.Contains(m.Capabilities, "dns.nameservers") || len(m.Capabilities) != 1 ||
 			m.DomainInput == nil {
 			return m, false, ErrPackage
@@ -173,7 +173,8 @@ func ParsePackage(raw []byte) (*Package, error) {
 	if e != nil {
 		return nil, e
 	}
-	a, e := parseSchema(files["config.schema.json"])
+	allowSecrets := m.Permissions.Secrets || m.Permissions.Authorization
+	a, e := parseConfigSchema(files["config.schema.json"], allowSecrets)
 	if e != nil {
 		return nil, e
 	}
@@ -183,10 +184,13 @@ func ParsePackage(raw []byte) (*Package, error) {
 	}
 	var us *configSchema
 	if exists {
-		us, e = parseSchema(u)
+		us, e = parseConfigSchema(u, allowSecrets)
 		if e != nil {
 			return nil, e
 		}
+	}
+	if m.Permissions.Secrets && !a.hasSecrets() && !us.hasSecrets() {
+		return nil, ErrSchema
 	}
 	for _, k := range []string{"locales/en-US.json", "locales/zh-CN.json"} {
 		if b, ok := files[k]; ok {

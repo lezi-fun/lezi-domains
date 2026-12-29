@@ -78,23 +78,31 @@ function Settings({p,personal,path,busy,close,change}) {
   const request=permissionsFor(p.manifest)
   const [error,setError]=useState('')
   const id=encodeURIComponent(p.manifest.id)
-  const valid=!!schemaFields(schema)
+  const allowSecrets=!!(request?.secrets || request?.authorization)
+  const fields=schemaFields(schema,allowSecrets)
+  const hasSecrets=fields?.some(({field})=>field.writeOnly)
+  const valid=!!fields && (!hasSecrets || /^[a-f0-9]{64}$/.test(p.digest))
   async function submit(e) {
     e.preventDefault()
     if (busy || !valid) return
-    const config=configFromForm(schema,new FormData(e.currentTarget))
+    const config=configFromForm(schema,new FormData(e.currentTarget),allowSecrets)
     if (!config) return setError(t('请核对必填字段、选项和数值范围。','Check the required fields, choices and limits.'))
     setError('')
-    await change(() => axios.put(path+'/'+id+'/config',{config}),setError)
+    await change(() => axios.put(path+'/'+id+'/config',hasSecrets?{config,digest:p.digest}:{config}),setError)
   }
   return <Panel title={p.manifest.name} close={close} busy={busy} onSubmit={submit} footer={<button className="button button-primary" type="submit" disabled={!valid || busy}>
     {busy ? <LoaderCircle className="animate-spin" size={16}/> : <Settings2 size={16}/>} {p.configured?t('替换配置','Replace settings'):t('保存配置','Save settings')}
   </button>}>
     <p className="wasm-eyebrow">{personal?t('个人参数','Personal settings'):t('站点参数','Site settings')} · {p.manifest.id}</p>
     {p.configured && <p className="plugin-warning">{t('保存会替换整份配置。原值不会回显；请重新填写需要保留的参数。','Saving replaces all settings. Existing values are not displayed; re-enter any values to keep.')}</p>}
-    <p>{t('插件能读取这些参数，计算出的域名服务器可能公开。不要输入密码、密钥或其他敏感信息。','The module can read these values; nameservers may be public. Never enter passwords, tokens or private data.')}</p>
-    {(request?.network.length>0 || request?.writes.length>0) && <p className="plugin-warning">{t('这些参数可能由模块发送至已批准的 HTTPS 主机。','The module may send these settings to approved HTTPS hosts.')}</p>}
-    <WasmPluginFields schema={schema} busy={busy}/>
+    {hasSecrets ? <>
+      <p>{t('仅在标记为密钥的输入框中填写凭据。保存后不会回显，留空的可选密钥会被清除。','Only enter credentials in secret fields. Saved values are never prefilled. Leaving an optional secret blank clears it.')}</p>
+      <HostPermissions p={p} personal={personal} scope={personal?'user':'admin'}/>
+    </> : <>
+      <p>{t('插件能读取这些参数，计算出的域名服务器可能公开。不要输入密码、密钥或其他敏感信息。','The module can read these settings and may return public nameservers. Never enter passwords, tokens or private data.')}</p>
+      {(request?.network.length>0 || request?.writes.length>0) && <p className="plugin-warning">{t('这些参数可能由模块发送至已批准的 HTTPS 主机。','The module may send these settings to approved HTTPS hosts.')}</p>}
+    </>}
+    <WasmPluginFields schema={schema} busy={busy} allowSecrets={allowSecrets}/>
     {error && <p role="alert">{error}</p>}
   </Panel>
 }

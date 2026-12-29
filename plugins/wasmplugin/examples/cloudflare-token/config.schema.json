@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "api_token": {
+      "type": "string",
+      "title": "Cloudflare API Token",
+      "description": "填写 Cloudflare 用户 API 令牌本身，不含 Bearer 前缀。",
+      "writeOnly": true
+    }
+  },
+  "required": [
+    "api_token"
+  ]
+}

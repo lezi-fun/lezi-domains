@@ -163,7 +163,11 @@ func TestHostBrokerUsesOnlyExactApprovedContext(t *testing.T) {
 		zone:  &ZoneContext{Domain: "owned.example.net", Kind: "external", Status: "active"},
 	}
 	calls := 0
-	h.fetch = func(_ context.Context, hosts []string, input json.RawMessage) (json.RawMessage, error) {
+	h.request = func(_ context.Context, per wasmplugin.Permissions, method string, input json.RawMessage, auth string) (json.RawMessage, error) {
+		if method != "GET" || auth != "" {
+			t.Fatal("unexpected method or credentials")
+		}
+		hosts := per.Network
 		calls++
 		if len(hosts) != 1 || hosts[0] != "api.example.org" || string(input) != `{"url":"https://api.example.org/check"}` {
 			t.Fatal("unreviewed host data", hosts, string(input))
@@ -228,7 +232,7 @@ func TestWriteGuestNeedsCurrentSiteGrantAndMemberConsent(t *testing.T) {
 	hits := 0
 	run := func(scope string, actor uint, want bool) {
 		t.Helper()
-		h, err := newHostInvocation(db, cfg, row, pkg, scope, "run", actor, nil)
+		h, err := newHostInvocation(db, cfg, row, pkg, scope, "run", actor, nil, nil)
 		if !want {
 			if !errors.Is(err, ErrDenied) || h != nil {
 				t.Fatal(scope, actor, err)
@@ -238,7 +242,10 @@ func TestWriteGuestNeedsCurrentSiteGrantAndMemberConsent(t *testing.T) {
 		if err != nil || h == nil {
 			t.Fatal(err)
 		}
-		h.write = func(_ context.Context, per wasmplugin.Permissions, method string, inp json.RawMessage) (json.RawMessage, error) {
+		h.request = func(_ context.Context, per wasmplugin.Permissions, method string, inp json.RawMessage, auth string) (json.RawMessage, error) {
+			if auth != "" {
+				t.Fatal("unexpected credentials")
+			}
 			resource, _, ok := per.ValidateHTTPWrite(method, inp)
 			if !ok || method != "POST" || resource != "https://api.example.com/v1/notices" {
 				t.Fatal(method, resource)

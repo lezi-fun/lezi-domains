@@ -40,23 +40,37 @@ var errHTTP = errors.New("plugin HTTP request unavailable")
 // No queue of waiting goroutines. Per-invocation limits are additionally enforced by the ABI.
 var outboundSlots = make(chan struct{}, 8)
 
-// Get implements http.get({"url":"https://api.example.org/path"}). approved is
-// the caller's intersection of manifest and installation grants, never guest input.
-// There are deliberately no host credentials, arbitrary headers, cookies, bodies
-// or write methods. The response is {"status":number,"body":JSON}; HTTP error
-// statuses expose only their status. Redirects and malformed responses fail closed.
-// The plugin can send its own data in the path/query: approve only trusted API
-// origins with read-only semantics, not arbitrary or shared public relays.
-func Get(ctx context.Context, approved []string, request json.RawMessage) (json.RawMessage, error) {
-	d := net.Dialer{Timeout: 750 * time.Millisecond}
-	return httpPolicy{lookup: net.DefaultResolver.LookupNetIP, dial: d.DialContext}.get(ctx, approved, request)
+// Get and Write retain the original unauthenticated entry points.
+func Get(ctx context.Context, approved []string, raw json.RawMessage) (json.RawMessage, error) {
+	return Request(ctx, wasmplugin.Permissions{Network: approved}, http.MethodGet, raw, "")
+}
+func Write(ctx context.Context, permissions wasmplugin.Permissions, verb string, raw json.RawMessage) (json.RawMessage, error) {
+	if verb == http.MethodGet {
+		return nil, errHTTP
+	}
+	return Request(ctx, permissions, verb, raw, "")
 }
 
-// Write is only for a manual task with explicit per-resource, per-method grants.
-func Write(ctx context.Context, permissions wasmplugin.Permissions, verb string, raw json.RawMessage) (json.RawMessage, error) {
+// Request receives only sanitized request parameters and an optional
+// Authorization value from the approved invocation. Browser and application
+// credentials are never forwarded. Destination rules are checked again here.
+func Request(ctx context.Context, permissions wasmplugin.Permissions, verb string, raw json.RawMessage, authorization string) (json.RawMessage, error) {
 	d := net.Dialer{Timeout: 750 * time.Millisecond}
-	return (httpPolicy{lookup: net.DefaultResolver.LookupNetIP, dial: d.DialContext}).write(ctx, permissions, verb, raw)
+	return (httpPolicy{lookup: net.DefaultResolver.LookupNetIP, dial: d.DialContext}).request(ctx, permissions, verb, raw, authorization)
 }
+
+func (p httpPolicy) request(ctx context.Context, permissions wasmplugin.Permissions, verb string, raw json.RawMessage, authorization string) (json.RawMessage, error) {
+	if authorization != "" && (!permissions.Authorization || !wasmplugin.ValidAuthorization(authorization)) {
+		return nil, errHTTP
+	}
+	// The receiver is a value copy for this single RoundTrip.
+	p.authorization = authorization
+	if verb == http.MethodGet {
+		return p.get(ctx, permissions.Network, raw)
+	}
+	return p.write(ctx, permissions, verb, raw)
+}
+
 func (p httpPolicy) write(parent context.Context, permissions wasmplugin.Permissions, verb string, raw json.RawMessage) (json.RawMessage, error) {
 	resource, body, ok := permissions.ValidateHTTPWrite(verb, raw)
 	if !ok {
@@ -75,10 +89,11 @@ func (p httpPolicy) write(parent context.Context, permissions wasmplugin.Permiss
 }
 
 type httpPolicy struct {
-	lookup     func(context.Context, string, string) ([]netip.Addr, error)
-	dial       func(context.Context, string, string) (net.Conn, error)
-	interfaces func() ([]net.Addr, error) // nil in production: OS interface addresses
-	roots      *x509.CertPool             // nil in production: OS trust store; no client certificate
+	authorization string
+	lookup        func(context.Context, string, string) ([]netip.Addr, error)
+	dial          func(context.Context, string, string) (net.Conn, error)
+	interfaces    func() ([]net.Addr, error) // nil in production: OS interface addresses
+	roots         *x509.CertPool             // nil in production: OS trust store; no client certificate
 }
 
 func requestedURL(raw []byte, approved []string) (*url.URL, bool) {
@@ -316,6 +331,9 @@ func (p httpPolicy) send(parent context.Context, u *url.URL, verb string, payloa
 	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if p.authorization != "" {
+		req.Header.Set("Authorization", p.authorization)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "LeziDomains-PluginHost/1")

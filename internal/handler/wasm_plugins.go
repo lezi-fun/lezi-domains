@@ -264,10 +264,13 @@ func (h wasmEndpoints) upload(c *gin.Context) {
 }
 func (h wasmEndpoints) save(c *gin.Context, scope string, uid uint) {
 	var config json.RawMessage
-	if !wasmBody(c, map[string]any{"config": &config}) {
+	var digest string
+	if !wasmBody(c, map[string]any{"config": &config, "digest": &digest}) {
 		return
 	}
-	wasmResult(c, h.tx(c, func(tx *gorm.DB) error { return wasmstore.SaveConfig(tx, h.cfg, c.Param("id"), scope, uid, config) }))
+	wasmResult(c, h.tx(c, func(tx *gorm.DB) error {
+		return wasmstore.SaveConfigForDigest(tx, h.cfg, c.Param("id"), scope, uid, config, digest)
+	}))
 }
 func (h wasmEndpoints) adminResolve(c *gin.Context, test bool) {
 	actor, ok := middleware.GetUserID(c)

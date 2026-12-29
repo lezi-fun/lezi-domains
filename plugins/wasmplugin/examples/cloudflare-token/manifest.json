@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "id": "cloudflare-token",
+  "name": "Cloudflare Token Check",
+  "description": "手动检查当前空间的 Cloudflare 用户 API 令牌是否有效。仅请求令牌验证接口，不读写 DNS 记录。",
+  "version": "1.0.0",
+  "runtime": "wasm",
+  "entrypoint": "plugin.wasm",
+  "host_api": "2.3.0",
+  "icon": "key",
+  "capabilities": [
+    "plugin.task"
+  ],
+  "permissions": {
+    "network": [
+      "api.cloudflare.com"
+    ],
+    "authorization": true
+  },
+  "config": {
+    "admin": "config.schema.json",
+    "user": "user-config.schema.json"
+  }
+}

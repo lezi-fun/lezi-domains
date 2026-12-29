@@ -14,13 +14,16 @@ const schema={type:'object',additionalProperties:false,required:['region','weigh
   note:{type:'string',title:'备注',maxLength:50},
 }}
 const ns=['a.dns.test','b.dns.test']
-const domain={id:3,full_domain:'demo.site.test',root_domain:{domain:'site.test'},status:'active',subdomain:'demo',use_default_nameservers:true,nameservers:'[]'}
+const defaults=['alpha.ns.test','bravo.ns.test','charlie.ns.test','delta.ns.test']
+const previous=['alpha.old.test','bravo.old.test','charlie.old.test']
+const domain={id:3,full_domain:'demo.site.test',root_domain:{domain:'site.test'},status:'active',subdomain:'demo',use_default_nameservers:true,nameservers:JSON.stringify(previous)}
 const perms={schema_version:2,id:'edge-demo',name:'Edge Resolver',version:'1.0.0',runtime:'wasm',host_api:'^2.0.0',capabilities:['dns.nameservers'],icon:'layers'}
 const native={manifest:{id:'native-demo',name:'Native Resolver',version:'1.1.0',driver:'nameservers-v1',description:'demo'},kind:'nameservers',source:'database',configured:true,enabled:true,user_enabled:true}
 const adminRoot='/api/admin/wasm-plugins'
 const userRoot='/api/user/wasm-plugins'
 async function exercise(page,width) {
   const errs=[],writes=[],external=[]
+  let listedDomain=domain
   let installed=false,adminConfig=false,open=false,userOff=false,userConfig=false,site=false,wrongPreview=false,conflict=false,partial=false,badSchema=false,locked=false
   const record={manifest:perms,digest,admin_schema:schema,user_schema:schema,configured:false,enabled:false,user_enabled:false}
   await page.addInitScript(w=>{
@@ -30,6 +33,7 @@ async function exercise(page,width) {
   page.on('pageerror',e=>errs.push(e.message))
   await page.route('**/*',async route=>{
     const r=route.request(),u=new URL(r.url()),p=u.pathname,method=r.method()
+    if(u.origin==='https://cloudflare-dns.com'&&p==='/dns-query'&&method==='GET')return route.fulfill({json:{Answer:[]}})
     if(u.origin!==origin.origin){ external.push(u.hostname);return route.abort() }
     if(!p.startsWith('/api/'))return route.continue()
     const ok=(json,status=200)=>route.fulfill({status,json})
@@ -40,11 +44,13 @@ async function exercise(page,width) {
         configured:userConfig,user_enabled:open&&!userOff,enabled:userConfig&&open&&!userOff&&!locked}]})
       if(p===userRoot+'/edge-demo/domains/3/nameservers')return ok({domain:wrongPreview?'wrong.example':domain.full_domain,nameservers:ns})
       const maps={
-        '/api/public/site-config':{site_name:'Feok',oauth:{github:true,nodeloc:false},login_plugins:[{id:'team-id',name:'Team ID',icon:'key'},{id:'bad-id',name:'Other ID',icon:'https://not-a-real-host.invalid/other.svg'}]},
+        '/api/public/status':{status:'operational',nameservers:defaults,root_domains:[]},
+        '/api/public/site-config':{site_name:'Feok',default_nameservers:defaults,oauth:{github:true,nodeloc:false},login_plugins:[{id:'team-id',name:'Team ID',icon:'key'},{id:'bad-id',name:'Other ID',icon:'https://not-a-real-host.invalid/other.svg'}]},
         '/api/user/profile':{id:1,is_admin:true,username:'fixture',email_verified:true},
         '/api/admin/plugins':{plugins:[native],examples:[],can_encrypt:true},
         '/api/user/plugins':{plugins:[{...native,source:'personal'}],can_encrypt:true},
-        '/api/domains':{domains:[domain]},
+        '/api/domains':{domains:[listedDomain]},
+        '/api/domains/3/dnssec':{enabled:true,keys:[],parent_signed:true,ds_pending:true,ds_published:false,chain_valid:false},
       }
       return ok(maps[p]||{})
     }
@@ -127,7 +133,19 @@ async function exercise(page,width) {
   conflict=false;await option(dlg.locator('#ns-source'),domain.full_domain)
   await btn(dlg,'确认更换 NS').click();await dlg.waitFor({state:'hidden'})
   assert.deepEqual(writes.pop(),['/api/domains/3/nameservers',{nameservers:ns,wasm_user_plugin_id:'edge-demo'}])
-  await go('/domains?d=3');await page.locator('.y-seg button[aria-pressed=false]').first().click()
+  await go('/status')
+  const statusNS=page.locator('.y-card .y-domain')
+  await statusNS.nth(3).waitFor()
+  assert.deepEqual(await statusNS.allTextContents(),defaults)
+  await go('/domains?d=3')
+  await page.getByText('DS 记录等待自动同步。',{exact:true}).waitFor()
+  assert.equal(await btn(page,'发布 DS').count(),0)
+  await page.locator('.y-seg button[aria-pressed=false]').first().click()
+  const fields=page.locator('input[aria-label^="名称服务器 "]')
+  await fields.nth(3).waitFor()
+  const values=()=>fields.evaluateAll(xs=>xs.map(x=>x.value))
+  assert.deepEqual(await values(),defaults)
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2))
   await btn(page,'使用插件设置 NS').click();await option(dlg.locator('#ns-source'),'Edge Resolver · WASM')
   await dlg.getByText(ns[1],{exact:true}).waitFor()
   partial=true;await btn(dlg,'确认更换 NS').click()
@@ -136,6 +154,19 @@ async function exercise(page,width) {
   assert(!await dlg.getByText('internal provider detail should not be echoed').count())
   assert.deepEqual(writes.pop(),['/api/domains/3/nameservers',{nameservers:ns,wasm_user_plugin_id:'edge-demo'}])
   await btn(dlg,'取消').click();partial=false;assert.equal(writes.length,0)
+  const provider=defaults.map(host=>host.replace('.ns.', '.provider.'))
+  listedDomain={...domain,root_domain:{...domain.root_domain,dns_plugin_id:'provider',nameservers:JSON.stringify(provider)}}
+  await go('/domains?d=3')
+  await page.locator('.y-seg button[aria-pressed=false]').first().click()
+  await fields.nth(3).waitFor()
+  assert.deepEqual(await values(),provider)
+  listedDomain={...listedDomain,use_default_nameservers:false}
+  await go('/domains?d=3')
+  await fields.nth(2).waitFor()
+  assert.deepEqual(await values(),previous)
+  assert.equal(writes.length,0)
+  listedDomain=domain
+  console.log('Status and default NS agree, provider and custom NS preserved',width)
   badSchema=true;await go('/plugins');await btn(card(),'配置插件').click()
   await dlg.getByRole('alert').waitFor();assert.equal(await dlg.locator('[type=password]').count(),0)
   assert(await btn(dlg,'替换配置').isDisabled());await close()

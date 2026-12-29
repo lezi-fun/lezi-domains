@@ -70,7 +70,7 @@ func (z *ZoneContext) valid() bool {
 
 func requiresHostReview(m wasmplugin.Manifest) bool {
 	p := m.Permissions
-	if p.Any() || p.Secrets {
+	if p.Any() {
 		return true
 	}
 	for _, c := range m.Capabilities {
@@ -83,7 +83,7 @@ func requiresHostReview(m wasmplugin.Manifest) bool {
 
 func needsHostReview(p *wasmplugin.Package) bool {
 	perms := p.HostPermissions()
-	return p.HasCapability("plugin.task") || perms.Any() || perms.Secrets
+	return p.HasCapability("plugin.task") || perms.Any()
 }
 func hasGrant(tx *gorm.DB, id, hash, scope string) (bool, error) {
 	var n int64
@@ -258,11 +258,11 @@ type hostInvocation struct {
 	staged                  map[string]string
 	failed                  error
 	writeAttempted          bool
-	write                   func(context.Context, wasmplugin.Permissions, string, json.RawMessage) (json.RawMessage, error)
-	fetch                   func(context.Context, []string, json.RawMessage) (json.RawMessage, error)
+	secrets                 wasmplugin.SecretValues
+	request                 func(context.Context, wasmplugin.Permissions, string, json.RawMessage, string) (json.RawMessage, error)
 }
 
-func newHostInvocation(tx *gorm.DB, cfg *config.Config, r *PackageRecord, p *wasmplugin.Package, scope, action string, actor uint, z *ZoneContext) (*hostInvocation, error) {
+func newHostInvocation(tx *gorm.DB, cfg *config.Config, r *PackageRecord, p *wasmplugin.Package, scope, action string, actor uint, z *ZoneContext, data json.RawMessage) (*hostInvocation, error) {
 	if !needsHostReview(p) {
 		return nil, nil
 	}
@@ -289,10 +289,16 @@ func newHostInvocation(tx *gorm.DB, cfg *config.Config, r *PackageRecord, p *was
 		return nil, ErrBusy
 	}
 	perms := p.HostPermissions()
-	if perms.Secrets {
-		return nil, ErrDenied
+	// invocationConfig decrypted the data for this plugin, digest, scope
+	// and owner. Bind only those fields after grant and consent checks.
+	var secrets wasmplugin.SecretValues
+	if perms.Secrets || perms.Authorization {
+		secrets, err = p.BindSecrets(scope, data)
+		if err != nil {
+			return nil, ErrInvalid
+		}
 	}
-	return &hostInvocation{tx: tx, cfg: cfg, id: r.ID, hash: r.Digest, scope: scope, action: action, actor: actor, zone: z, perms: perms, staged: make(map[string]string), write: wasmhost.Write, fetch: wasmhost.Get}, nil
+	return &hostInvocation{secrets: secrets, tx: tx, cfg: cfg, id: r.ID, hash: r.Digest, scope: scope, action: action, actor: actor, zone: z, perms: perms, staged: make(map[string]string), request: wasmhost.Request}, nil
 }
 
 const MaxStorageEntries = 32
@@ -445,23 +451,37 @@ func (h *hostInvocation) call(ctx context.Context, scope, action, method string,
 	}
 	var key, value string
 	switch method {
-	case "http.post", "http.put", "http.patch", "http.delete":
+	case "secrets.get":
+		if !exactParams(params, map[string]*string{"key": &key}) {
+			return nil, ErrInvalid
+		}
+		result, err := h.secrets.Read(h.perms, key)
+		if err != nil {
+			return nil, ErrDenied
+		}
+		return result, nil
+	case "http.get", "http.post", "http.put", "http.patch", "http.delete":
 		verb := strings.ToUpper(strings.TrimPrefix(method, "http."))
-		if h.action != "run" || h.writeAttempted || h.write == nil {
+		clean, auth, ok := h.perms.PrepareHTTP(verb, params, h.secrets)
+		if !ok || h.request == nil {
 			return nil, ErrDenied
 		}
-		if _, _, ok := h.perms.ValidateHTTPWrite(verb, params); !ok {
-			return nil, ErrDenied
+		if verb != "GET" {
+			if h.action != "run" || h.writeAttempted {
+				return nil, ErrDenied
+			}
+			h.writeAttempted = true
 		}
-		h.writeAttempted = true
-		return h.write(ctx, h.perms, verb, params)
-	case "http.get":
-		if len(h.perms.Network) == 0 {
-			return nil, ErrDenied
+		reply, err := h.request(ctx, h.perms, verb, clean, auth)
+		if err != nil {
+			return nil, err
 		}
-		// The entire declaration was explicitly approved for this exact digest
-		// and scope; these are the immutable hosts, not caller-supplied grants.
-		return h.fetch(ctx, h.perms.Network, params)
+		// Do not turn a provider's reflected header into a secrets.get
+		// capability for a module that only requested header injection.
+		if h.secrets.ReflectsCredentials(reply, auth) {
+			return nil, ErrInvalid
+		}
+		return reply, nil
 	case "domain.read":
 		if !h.perms.DomainRead || !h.zone.valid() {
 			return nil, ErrDenied
@@ -493,6 +513,9 @@ func (h *hostInvocation) call(ctx context.Context, scope, action, method string,
 		if !exactParams(params, map[string]*string{"key": &key, "value": &value}) || !storageKey.MatchString(key) {
 			return nil, ErrInvalid
 		}
+		if h.secrets.ContainsJSON(params) {
+			return nil, ErrInvalid
+		}
 		if err := h.stage(ctx, key, value); err != nil {
 			return nil, err
 		}
@@ -505,7 +528,7 @@ func (h *hostInvocation) call(ctx context.Context, scope, action, method string,
 // InvokeWithHost is used only for immutable reviewed packages. Pure 2.0 DNS
 // guests continue down the original import-free path.
 func execute(ctx context.Context, tx *gorm.DB, cfg *config.Config, r *PackageRecord, p *wasmplugin.Package, scope, action string, actor uint, z *ZoneContext, data, input json.RawMessage) (json.RawMessage, *hostInvocation, error) {
-	h, err := newHostInvocation(tx, cfg, r, p, scope, action, actor, z)
+	h, err := newHostInvocation(tx, cfg, r, p, scope, action, actor, z, data)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -558,7 +558,9 @@ func InvokeWithHost(ctx context.Context, p *Package, scope, action string, confi
 		}
 		clean["domain_input"] = normalized
 	}
-	cv, _ := readJSON(config, MaxConfigSize) // Emit a canonical compact envelope.
+	// Secret fields never enter the ordinary invocation envelope, including
+	// when both raw access and host-side Authorization are approved.
+	cv, secrets := p.splitConfig(scope, config)
 	req, e := json.Marshal(struct {
 		Action string         `json:"action"`
 		Config any            `json:"config"`
@@ -586,7 +588,7 @@ func InvokeWithHost(ctx context.Context, p *Package, scope, action string, confi
 	var calls *hostBridge
 	if p.permissions.Any() {
 		domain, _ := clean["domain"].(string)
-		calls = &hostBridge{call: host, perms: p.permissions, scope: scope, action: action, domain: domain}
+		calls = &hostBridge{call: host, perms: p.permissions, secrets: secrets, scope: scope, action: action, domain: domain}
 		_, e = r.NewHostModuleBuilder(hostModule).NewFunctionBuilder().WithFunc(calls.dispatch).Export(hostImport).Instantiate(ctx)
 		if e != nil {
 			return nil, ErrExecution
@@ -633,12 +635,16 @@ func InvokeWithHost(ctx context.Context, p *Package, scope, action string, confi
 	// Decode now and re-encode only the promised nameserver result; no wasm
 	// stack trace, vendor text, other data, or reference to guest memory escapes.
 	if dns {
-		return output(b)
+		result, err := output(b)
+		if err == nil && secrets.ContainsJSON(result) {
+			return nil, ErrResult
+		}
+		return result, err
 	}
 	v, valid := readJSON(b, maxResult)
 	obj, _ := v.(map[string]any)
 	msg, _ := obj["message"].(string)
-	if !valid || !only(obj, "message") || strings.TrimSpace(msg) == "" || !safeText(msg, 512) {
+	if !valid || !only(obj, "message") || strings.TrimSpace(msg) == "" || !safeText(msg, 512) || secrets.contains(msg) {
 		return nil, ErrResult
 	}
 	return json.Marshal(map[string]string{"message": msg})

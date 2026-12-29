@@ -38,9 +38,8 @@ function allowed(s) {
   return scalar(s)
 }
 
-// Fail closed on non-declarative, secret or unsupported fields. The package
-// parser, config validator and guest sandbox enforce the corresponding rules.
-export function schemaFields(schema) {
+// Only the settings dialog may opt in. Per-domain input stays non-secret.
+export function schemaFields(schema, allowSecrets=false) {
   if (!object(schema) || !textInfo(schema) || schema.type !== 'object' || schema.additionalProperties !== false || !object(schema.properties) ||
       !hasOnly(schema,[...common,'properties','required','additionalProperties'])) return null
   const required = schema.required === undefined ? [] : schema.required
@@ -48,7 +47,11 @@ export function schemaFields(schema) {
   if (entries.length > 32 || !Array.isArray(required) || new Set(required).size!==required.length || required.some(k => typeof k !== 'string' || !Object.hasOwn(schema.properties,k))) return null
   const fields = []
   for (const [key, field] of entries) {
-    if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(key) || Object.hasOwn(Object.prototype,key) || key === 'prototype' || secretKey.test(key.replace(/[_-]/g,'')) || !allowed(field)) return null
+    if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(key) || Object.hasOwn(Object.prototype,key) || key === 'prototype') return null
+    if (field?.writeOnly===true) {
+      if (!allowSecrets || field.type!=='string' || !textInfo(field) || !bounds(field,'minLength','maxLength',1,2048) ||
+        !hasOnly(field,[...common,'writeOnly','minLength','maxLength'])) return null
+    } else if (secretKey.test(key.replace(/[_-]/g,'')) || !allowed(field)) return null
     fields.push({key, field, required:required.includes(key)})
   }
   return fields
@@ -60,14 +63,21 @@ function validItem(s, val) {
   return s.type !== 'string' || (length(val) >= (s.minLength ?? 0) && length(val) <= (s.maxLength ?? 1024))
 }
 
-export function configFromForm(schema, form) {
-  const fields = schemaFields(schema)
+export function configFromForm(schema, form, allowSecrets=false) {
+  const fields = schemaFields(schema,allowSecrets)
   if (!fields) return null
   const out = Object.create(null)
   for (const {key, field, required} of fields) {
     const raw = form.get(key)
     if (typeof raw !== 'string') return null
     if (raw === '' && !required) continue
+    if (field.writeOnly) {
+      const n=length(raw)
+      if (!raw.trim() || /[\p{Cc}\p{Cf}]/u.test(raw) || n<(field.minLength??1) || n>(field.maxLength??2048) ||
+        new TextEncoder().encode(raw).byteLength>2048) return null
+      out[key]=raw
+      continue
+    }
     const choices = choicesFor(field)
     let value
     if (choices) {
@@ -134,10 +144,10 @@ function ListField({id,name,field,required,busy,descriptionId,onEdit}) {
   </>
 }
 
-export default function WasmPluginFields({schema, busy,onEdit}) {
+export default function WasmPluginFields({schema, busy,onEdit,allowSecrets=false}) {
   const {t} = useUi()
   const prefix = useId()
-  const fields = schemaFields(schema)
+  const fields = schemaFields(schema,allowSecrets)
   if (!fields) return <p role="alert">{t('该配置包含不支持或敏感的字段，无法安全显示。','Cannot render this unsupported or sensitive configuration.')}</p>
   return <>
     {!fields.length && <p>{t('不需要额外参数。','No additional settings required.')}</p>}
@@ -147,7 +157,10 @@ export default function WasmPluginFields({schema, busy,onEdit}) {
       const descriptionId = field.description ? id + '-desc' : undefined
       return <div className="y-field wasm-field" key={key}>
         <label htmlFor={id}>{title}{required && <span aria-hidden="true"> *</span>}</label>
-        {choicesFor(field) ? <EnumField id={id} name={key} title={title} field={field} required={required} busy={busy} onEdit={onEdit}/>
+        {field.writeOnly ? <input id={id} name={key} type="password" required={required} disabled={busy}
+            autoComplete="new-password" autoCapitalize="none" spellCheck={false} maxLength={2048} aria-describedby={descriptionId}
+            placeholder={t('密钥 · 加密保存，不回显','Secret · encrypted, never prefilled')}/>
+          : choicesFor(field) ? <EnumField id={id} name={key} title={title} field={field} required={required} busy={busy} onEdit={onEdit}/>
           : field.type === 'array' ? <ListField id={id} name={key} field={field} required={required} busy={busy} descriptionId={descriptionId} onEdit={onEdit}/>
           : field.type === 'integer' ? <input id={id} name={key} type="number" required={required} disabled={busy}
             step="1" min={field.minimum} max={field.maximum} aria-describedby={descriptionId} inputMode="numeric" autoComplete="off"/>

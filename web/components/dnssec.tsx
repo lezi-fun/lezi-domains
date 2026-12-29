@@ -1,7 +1,7 @@
 'use client'
 
 import { ShieldCheck } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api, errorText } from '@/lib/api'
 import { useJson } from '@/lib/client'
 import { useUi } from './providers'
@@ -11,6 +11,8 @@ interface DnssecStatus {
   external_parent?: boolean
   parent_signed: boolean
   ds_published: boolean
+  ds_pending?: boolean
+  ds_check_failed?: boolean
   chain_valid: boolean
   keys: Array<{ id: number; keytype: string; ds: string[] | null; dnskey?: string }>
 }
@@ -23,17 +25,25 @@ export function Dnssec({ domainId }: { domainId: number }) {
   const [confirm, setConfirm] = useState(false)
   const [error, setError] = useState('')
 
-  async function apply(action: 'enable' | 'disable' | 'publish-ds') {
+  useEffect(() => {
+    if (!data?.enabled || data.external_parent || (!data.ds_pending && !data.ds_check_failed)) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') reload()
+    }, 60000)
+    return () => window.clearInterval(timer)
+  }, [data, reload])
+
+  async function apply(action: 'enable' | 'disable') {
     if (busy) return
     setBusy(true)
     setError('')
     try {
       await api(endpoint + '/' + action, { method: 'POST', authenticated: true })
       setConfirm(false)
-      reload()
     } catch (failure) {
       setError(errorText(failure, t('无法更新 DNSSEC。', 'Could not update DNSSEC.')))
     } finally {
+      reload()
       setBusy(false)
     }
   }
@@ -49,11 +59,14 @@ export function Dnssec({ domainId }: { domainId: number }) {
     {error && <p role="alert" className="feedback error">{error}</p>}
     {data && <>
       {data.enabled && <div className="stack">
-        <p className={data.chain_valid ? 'positive' : 'muted'}>{data.chain_valid
-          ? t('DNSSEC 信任链有效。', 'The DNSSEC chain of trust is valid.')
-          : data.external_parent ? t('父区由注册服务商管理，请联系服务商发布 DS 记录。', 'Contact the registration provider to publish DS records in the parent zone.')
-          : data.ds_published ? t('DS 已发布，父域尚未签名。', 'DS is published and the parent zone is unsigned.')
-            : t('当前签名尚未在父域发布匹配的 DS 记录。', 'The parent has no matching DS record for the current signature.')}</p>
+        <p role="status" className={data.chain_valid && !data.ds_pending ? 'positive' : 'muted'}>
+          {data.external_parent ? t('父区由外部服务商管理，请在服务商处发布下方 DS 记录。', 'Publish the DS records below with the external parent provider.')
+            : data.ds_check_failed ? t('暂时无法核对 DS 记录，将自动重试。', 'Could not check DS records. Retrying automatically.')
+            : data.ds_pending ? t('DS 记录等待自动同步。', 'DS records are pending automatic synchronization.')
+            : data.chain_valid ? t('DNSSEC 信任链有效。', 'The DNSSEC chain of trust is valid.')
+            : data.ds_published ? t('DS 已发布，父域尚未签名。', 'DS is published and the parent zone is unsigned.')
+            : t('暂未检测到匹配的 DS 记录。', 'No matching DS records detected yet.')}
+        </p>
         {data.keys.flatMap(key => (key.ds ?? []).map(value => ({ value, id: key.id }))).map(({ id, value }) =>
           <code className="ds-record mono break-word" key={`${id}-${value}`}>{value}</code>)}
       </div>}
@@ -66,8 +79,7 @@ export function Dnssec({ domainId }: { domainId: number }) {
       </div>}
       {!confirm && <div className="row">
         {data.enabled
-          ? <>{!data.external_parent && <button type="button" className="button button-quiet" disabled={busy} onClick={() => void apply('publish-ds')}>{t('发布 DS', 'Publish DS')}</button>}
-            <button type="button" className="button button-danger" disabled={busy} onClick={() => setConfirm(true)}>{t('停用 DNSSEC', 'Disable DNSSEC')}</button></>
+          ? <button type="button" className="button button-danger" disabled={busy} onClick={() => setConfirm(true)}>{t('停用 DNSSEC', 'Disable DNSSEC')}</button>
           : <button type="button" className="button button-primary" disabled={busy} onClick={() => void apply('enable')}>{t('启用 DNSSEC', 'Enable DNSSEC')}</button>}
       </div>}
     </>}

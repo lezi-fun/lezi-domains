@@ -3,7 +3,6 @@ package handler
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -159,6 +158,10 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if req.InitialNS != nil {
+		c.JSON(http.StatusConflict, gin.H{"code": "default_nameservers_only", "error": checkoutDefaultNSOnly})
+		return
+	}
 
 	// 获取根域名并检查等级要求
 	var rootDomain models.RootDomain
@@ -292,18 +295,7 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 		ExpiresAt:      timeutil.Now().Add(15 * time.Minute),
 	}
 
-	if err := h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
-		var err error
-		order.InitialNameservers, err = initialNSSnapshot(tx, h.cfg, req.RootDomainID, userID, req.Subdomain, req.InitialNS)
-		if err != nil {
-			return err
-		}
-		return tx.Create(order).Error
-	}); err != nil {
-		if errors.Is(err, errInitialNS) {
-			c.JSON(409, gin.H{"error": errInitialNS.Error()})
-			return
-		}
+	if err := h.db.WithContext(c.Request.Context()).Create(order).Error; err != nil {
 		fmt.Printf("Failed to create order: %v\n", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to create order: %v", err)})
 		return

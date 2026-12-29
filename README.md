@@ -55,7 +55,7 @@ docker compose --profile powerdns up -d --build
 
 在「管理后台 → 插件中心」下载示例、上传 JSON 清单并配置 OAuth、Zerexa、Noxc、PowerDNS、Cloudflare、腾讯云 DNSPod 和 NS 预设。站点可按根域名配置权威服务器和父区 NS 委派。管理员开放个人使用后，用户可以在「我的插件」保存自己的云服务凭据和 NS 预设，预览并确认更换域名服务器。支持的协议、接入流程与管理接口见[插件开发指南](docs/plugins.md)。其他服务调用本站仍用[合作方 API](docs/partner-api.md)。
 
-也可以上传包含独立代码的 `.ldplugin` 包，无需重新编译 Go 主程序。兼容 2.0 纯计算沙箱；Host API 2.1 还支持 `plugin.task` 手动任务及经摘要、作用域和个人明确授权的有限宿主能力：指定域名的 HTTPS GET、按身份隔离的加密 KV、所选域名的最小元数据。2.2 可为手动任务逐地址申请 POST / PUT / PATCH / DELETE；导入含宿主权限的包时先弹出实际权限、配置字段与文件摘要，确认安装与授予运行权限是两步。默认拒绝，无 WASI、文件、密钥、任意命令或支付接口。管理员试运行不会修改 DNS；个人委派必须先预览再确认。安装与禁用见[可执行插件运维](docs/wasm-plugin-operations.md)，编写和打包 TinyGo 示例见[插件 SDK](docs/plugin-sdk.md)。这里不提供插件市场或在线覆盖升级。
+也可以上传包含独立代码的 `.ldplugin` 包，无需重新编译 Go 主程序。兼容 2.0 纯计算沙箱；Host API 2.1 还支持 `plugin.task` 手动任务及经摘要、作用域和个人明确授权的有限宿主能力：指定域名的 HTTPS GET、按身份隔离的加密 KV、所选域名的最小元数据。2.2 可为手动任务逐地址申请 POST / PUT / PATCH / DELETE。2.3 支持[按插件和作用域读取密钥、发送 Authorization 请求头](docs/plugin-host-api.md#plugin-credentials)。只需要 Bearer 认证时，可让宿主代填，无需授予明文读取权限。导入含宿主权限的包时先弹出实际权限、配置字段与文件摘要，确认安装与授予运行权限是两步。默认拒绝，无 WASI、文件、平台密钥、任意命令或支付接口。管理员试运行不会修改 DNS；个人委派必须先预览再确认。安装与禁用见[可执行插件运维](docs/wasm-plugin-operations.md)，编写和打包 TinyGo 示例见[插件 SDK](docs/plugin-sdk.md)。这里不提供插件市场或在线覆盖升级。
 
 **分支迁移提示：** 另一个 OAuth 主线也使用了 000043 编号。若已应用该分支，暂不要直接部署此分支，先看[迁移协调检查](docs/migration-reconciliation.md)。
 

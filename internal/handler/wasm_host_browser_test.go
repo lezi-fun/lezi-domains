@@ -5,6 +5,7 @@ package handler
 // any external host.
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"opendomain/internal/middleware"
 	"opendomain/internal/models"
 	"opendomain/internal/wasmstore"
+	"opendomain/plugins/wasmplugin"
 )
 
 func TestWasmHostBrowserE2E(t *testing.T) {
@@ -107,7 +109,30 @@ func TestWasmHostBrowserE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.CommandContext(ctx, "node", script, backend.URL, sample).CombinedOutput(); err != nil {
+	// Reuse the local-only workspace guest with separate site and member
+	// schemas. No test credentials are sent to a provider.
+	_, files := importFixture(t, "scoped-keys")
+	var m map[string]any
+	if err := json.Unmarshal(files["manifest.json"], &m); err != nil {
+		t.Fatal(err)
+	}
+	m["name"], m["host_api"] = "Scoped Keys", "2.3.0"
+	m["permissions"] = map[string]any{"network": []string{"api.example.com"}, "authorization": true, "secrets": true, "storage": true}
+	manifest, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := wasmplugin.PackRaw(files["plugin.wasm"], manifest,
+		[]byte(`{"type":"object","additionalProperties":false,"required":["site_token"],"properties":{"site_token":{"type":"string","writeOnly":true}}}`),
+		[]byte(`{"type":"object","additionalProperties":false,"required":["member_token"],"properties":{"member_token":{"type":"string","writeOnly":true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	authSample := filepath.Join(t.TempDir(), "scoped-keys.ldplugin")
+	if err := os.WriteFile(authSample, archive, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(ctx, "node", script, backend.URL, sample, authSample).CombinedOutput(); err != nil {
 		t.Fatalf("browser failed: %v\n%s", err, out)
 	} else {
 		t.Log(string(out))

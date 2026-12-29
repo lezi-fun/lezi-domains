@@ -1,7 +1,6 @@
 package models
 
 import (
-	"encoding/json"
 	"time"
 )
 
@@ -53,14 +52,9 @@ func (Order) TableName() string {
 	return "orders"
 }
 
-// InitialNSSelection is transient. Only the normalized, explicitly confirmed NS
-// snapshot is retained on a paid order; plugin field values never enter order logs.
-type InitialNSSelection struct {
-	ID          string          `json:"id"`
-	Digest      string          `json:"digest"`
-	Input       json.RawMessage `json:"input,omitempty"`
-	Nameservers []string        `json:"nameservers"`
-}
+// InitialNSSelection is a tombstone for old clients. Reject a supplied
+// object at checkout without parsing or retaining any plugin parameters.
+type InitialNSSelection struct{}
 
 // OrderCreateRequest 创建订单请求
 type OrderCreateRequest struct {

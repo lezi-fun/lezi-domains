@@ -8,11 +8,30 @@ import { useUi } from '@/components/providers'
 import axios from '../utils/axios'
 import { permissionsFor } from './wasmPermissions'
 
-export function HostPermissions({p,personal=false}) {
+function secretKeys(p,scope) {
+  const reviewed=p[scope+'_secrets']
+  if (Array.isArray(reviewed)) return reviewed.filter(k=>typeof k==='string')
+  return Object.entries(p[scope+'_schema']?.properties || {}).filter(([,f])=>f?.writeOnly===true).map(([k])=>k)
+}
+
+export function HostPermissions({p,personal=false,scope}) {
   const {t}=useUi(), permissions=permissionsFor(p.manifest)
   if (!permissions) return <p role="alert">{t('此版本无法识别模块的权限声明，暂不能授权或运行。','This version cannot understand the permissions. Approval and execution are unavailable.')}</p>
   if (!permissions.host) return <p className="wasm-no-host"><ShieldCheck size={16}/>{t('无宿主权限请求','No host permissions requested')}</p>
+  const groups=(personal?['user']:scope?[scope]:['admin','user']).map(s=>[s,secretKeys(p,s)]).filter(([,keys])=>keys.length)
   return <ul className="host-permission-list">
+    {permissions.secrets && <li className="host-write-warning"><TriangleAlert aria-hidden="true" size={18}/><div>
+      <strong>{t('读取本插件的密钥明文','Read this plugin’s secrets in plaintext')}</strong>
+      <p>{t('授权后，插件可读取当前空间内为它配置的密钥，也可能处理并外发这些值。仅授权给可信插件。','The plugin can read its own secrets in this scope and may transform or transmit them. Only approve trusted plugins.')}</p>
+    </div></li>}
+    {permissions.authorization && <li><LockKeyhole aria-hidden="true" size={18}/><div>
+      <strong>{t('发送 Authorization 请求头','Send the Authorization header')}</strong>
+      <p>{t('仅限下列 HTTPS 目标。目标服务可收到凭据。','Only the HTTPS destinations below are allowed. They may receive credentials.')}{!permissions.secrets && groups.length>0 && t(' 宿主可代填密钥，插件没有读取明文的权限。',' The host can insert a secret without granting the plugin plaintext access.')}</p>
+    </div></li>}
+    {groups.map(([s,keys])=><li key={s}><LockKeyhole aria-hidden="true" size={18}/><div>
+      <strong>{s==='admin'?t('站点密钥字段','Site secret fields'):t('个人密钥字段','Personal secret fields')}</strong>
+      <ul className="host-list">{keys.map(k=><li key={k}><code dir="ltr">{k}</code></li>)}</ul>
+    </div></li>)}
     {!!permissions.network.length && <li><Globe2 aria-hidden="true" size={18}/><div><strong>{t('指定 HTTPS 主机','Selected HTTPS hosts')}</strong><p>{t('允许模块向所列主机发起 HTTPS 读取请求。模块读取的数据可能随请求发送给这些主机。','The module may issue HTTPS read requests to these hosts. Data visible to the module may be sent to them.')}</p><ul className="host-list">{permissions.network.map(h=><li key={h}><code>{h}</code></li>)}</ul></div></li>}
     {!!permissions.writes.length && <li className="host-write-warning"><TriangleAlert aria-hidden="true" size={18}/><div><strong>{t('向外部服务发送写请求','Send write requests to external services')}</strong><p>{t('点击运行后，模块可向下列确切地址发送不超过 2 KiB 的 JSON，或发出删除请求。实际内容取决于插件代码。外部数据可能被新增、修改或删除，无法由本站撤回。','On Run, the module can send up to 2 KiB of JSON or request deletion at the exact endpoints below. Its code chooses the data. External changes cannot be undone here.')}</p><ul className="host-write-rules">{permissions.writes.map(rule=><li key={rule.url}><span>{rule.methods.map(m=><b key={m}>{m}</b>)}</span><code dir="ltr">{rule.url}</code></li>)}</ul></div></li>}
     {permissions.storage && <li><HardDrive aria-hidden="true" size={18}/><div><strong>{t('独立持久化存储','Isolated persistent storage')}</strong><p>{personal?t('只有本账号的插件空间；任务可读写，DNS 预览及试运行不写入。','Your account’s plugin space only; tasks may read and write. DNS previews and test runs cannot write.'):t('按插件及站点 / 用户空间隔离。任务可读写，DNS 预览及试运行不写入。','Isolated by plugin and site / personal scope. Tasks may read and write. DNS previews and test runs cannot write.')}</p></div></li>}
@@ -52,7 +71,7 @@ export function HostApproval({p,personal,scope,path,busy,close,change}) {
       {busy?<LoaderCircle className="animate-spin" size={16}/>:granted?<LockKeyhole size={16}/>:<Check size={16}/>}
       {granted?t('确认撤销','Confirm revocation'):personal?t('同意所列权限','Consent to listed permissions'):t('批准所列全部权限','Approve all listed permissions')}</button>}>
     <div className="host-scope"><strong>{scopeName}</strong><small>WASM · v{p.manifest.version}</small><span>SHA-256</span><code>{p.digest}</code></div>
-    <HostPermissions p={p} personal={personal}/>
+    <HostPermissions p={p} personal={personal} scope={scope}/>
     <p>{granted ? t('撤销会阻止将来使用这些宿主权限；不会恢复已有域名委派。已有独立存储保留。','Revocation blocks future use of these host permissions; existing delegations are not reverted. Isolated storage remains.')
       :t('授权仅针对当前插件文件摘要和所列范围。安装、配置或启用本身不会获得权限。','Approval applies only to this package digest and the listed scope. Installation, settings and enablement alone grant nothing.')}</p>
     {!personal && scope==='user' && <p className="plugin-warning">{granted?t('撤销后，所有用户必须重新明确同意，才能再次使用。','After revocation, every user must explicitly consent again before using it.'):t('仍需每个用户在个人空间内明确同意，不会自动替他们授权。','Each user must still consent in their own space. This does not consent on their behalf.')}</p>}
@@ -116,7 +135,7 @@ export function HostTask({p,personal,path,close,wasmFailure}) {
   return <HostPanel title={t('运行任务','Run task')+' · '+p.manifest.name} close={close} busy={busy} onSubmit={run}
     footer={<button type="submit" className="button button-primary" disabled={!valid || busy || uncertain || (permissions?.domain && choices===null) || (selection!=='none' && !selected)}>{busy?<LoaderCircle className="animate-spin" size={16}/>:<Play size={16}/>} {permissions?.writes.length?t('确认运行外部写入任务','Run with external writes'):t('运行任务','Run task')}</button>}>
     <p>{t('仅点击运行按钮才执行任务。任务使用已保存的配置和获准权限，不会向页面注入代码。','A task executes only when you click Run. It uses saved configuration and approved permissions and cannot inject code into the page.')}</p>
-    <HostPermissions p={p} personal={personal}/>
+    <HostPermissions p={p} personal={personal} scope={personal?'user':'admin'}/>
     {permissions?.domain && <div className="y-field">
       <label htmlFor="host-domain-choice">{t('域名上下文（可选）','Domain context (optional)')}</label>
       {choices===null?<ResourcePending kind="context" label={t('正在读取可用域名','Loading eligible domains')}/>:<ChoiceSelect id="host-domain-choice" value={selection} options={options} onValueChange={change} disabled={busy||uncertain}/>}

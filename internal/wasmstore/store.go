@@ -208,11 +208,13 @@ func SetIcon(tx *gorm.DB, id, hash string, icon plugins.DisplayIcon) error {
 // ImportReview is produced only from the validated package bytes. No settings
 // values, package bytes, registry rows, grants or execution are created here.
 type ImportReview struct {
-	Manifest    wasmplugin.Manifest `json:"manifest"`
-	Digest      string              `json:"digest"`
-	AdminFields []string            `json:"admin_fields"`
-	UserFields  []string            `json:"user_fields"`
-	Personal    bool                `json:"personal"`
+	AdminSecrets []string            `json:"admin_secrets,omitempty"`
+	UserSecrets  []string            `json:"user_secrets,omitempty"`
+	Manifest     wasmplugin.Manifest `json:"manifest"`
+	Digest       string              `json:"digest"`
+	AdminFields  []string            `json:"admin_fields"`
+	UserFields   []string            `json:"user_fields"`
+	Personal     bool                `json:"personal"`
 }
 
 func (*ImportReview) Error() string { return "plugin permissions must be reviewed before import" }
@@ -257,7 +259,11 @@ func Install(db *gorm.DB, data []byte, acknowledgement ...string) (string, strin
 		return "", "", ErrConflict
 	}
 	if p.HostPermissions().Any() && approved == "" {
-		return "", "", &ImportReview{p.Manifest, hash, configFieldNames(p.AdminSchema), configFieldNames(p.UserSchema), p.UserSchema != nil}
+		return "", "", &ImportReview{
+			Manifest: p.Manifest, Digest: hash, Personal: p.UserSchema != nil,
+			AdminFields: configFieldNames(p.AdminSchema), UserFields: configFieldNames(p.UserSchema),
+			AdminSecrets: p.SecretKeys("admin"), UserSecrets: p.SecretKeys("user"),
+		}
 	}
 	manifest, err := json.Marshal(p.Manifest)
 	if err != nil {
@@ -384,6 +390,10 @@ func open(cfg *config.Config, r *PackageRecord, scope string, user uint, ct stri
 	return value, nil
 }
 func SaveConfig(tx *gorm.DB, cfg *config.Config, id, scope string, user uint, raw json.RawMessage) error {
+	return SaveConfigForDigest(tx, cfg, id, scope, user, raw, "")
+}
+
+func SaveConfigForDigest(tx *gorm.DB, cfg *config.Config, id, scope string, user uint, raw json.RawMessage, digest string) error {
 	if cfg == nil || !plugins.CanEncrypt(cfg) {
 		return ErrKey
 	}
@@ -403,6 +413,11 @@ func SaveConfig(tx *gorm.DB, cfg *config.Config, id, scope string, user uint, ra
 	p, err := verified(r)
 	if err != nil {
 		return err
+	}
+	// A stale form must not hand a key to a different package reusing an ID.
+	// Legacy configs without secret fields still accept the old request shape.
+	if (digest != "" && digest != r.Digest) || (digest == "" && len(p.SecretKeys(scope)) > 0) {
+		return ErrConflict
 	}
 	if p.ValidateConfig(scope, raw) != nil {
 		return ErrInvalid

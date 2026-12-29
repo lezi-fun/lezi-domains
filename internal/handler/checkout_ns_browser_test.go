@@ -41,7 +41,6 @@ func TestCheckoutNameserversBrowser(t *testing.T) {
 	RegisterUserWasmRoutes(api.Group("/user"), db, cfg)
 	orders := NewOrderHandler(db, cfg)
 	api.POST("/orders/calculate", orders.CalculatePrice)
-	api.POST("/orders/nameserver-preview", orders.PreviewNameservers)
 	api.POST("/orders", orders.CreateOrder)
 	// The paid order is real SQLite state, but no actual financial initiation.
 	api.POST("/payments/:id/initiate", func(c *gin.Context) { c.JSON(200, gin.H{"redirect_url": "/fixture-paid"}) })
@@ -72,8 +71,8 @@ func TestCheckoutNameserversBrowser(t *testing.T) {
 		t.Fatalf("expected 2 real orders, got %d", len(found))
 	}
 	for _, o := range found {
-		if o.InitialNameservers != `["green1.example.net","green2.example.net"]` || o.Status != "pending" || o.UserID != u.ID {
-			t.Fatal("wrong immutable snapshot")
+		if o.InitialNameservers != "" || o.Status != "pending" || o.UserID != u.ID {
+			t.Fatal("unexpected checkout nameserver override")
 		}
 	}
 	var n int64

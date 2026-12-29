@@ -18,6 +18,7 @@ type scalar struct {
 	enum         []any
 }
 type field struct {
+	secret bool
 	scalar
 	item               *scalar
 	minItems, maxItems int64
@@ -153,6 +154,10 @@ func (s scalar) valid(v any) bool {
 	return false
 }
 func parseSchema(raw []byte) (*configSchema, error) {
+	return parseConfigSchema(raw, false)
+}
+
+func parseConfigSchema(raw []byte, allowSecrets bool) (*configSchema, error) {
 	v, ok := readJSON(raw, MaxConfigSize)
 	m, _ := v.(map[string]any)
 	if !ok || !only(m, "type", "title", "description", "properties", "required", "additionalProperties") || m["type"] != "object" || m["additionalProperties"] != false || !textInfo(m) {
@@ -164,12 +169,6 @@ func parseSchema(raw []byte) (*configSchema, error) {
 	}
 	cs := &configSchema{fields: map[string]field{}, required: map[string]bool{}}
 	for k, v := range props {
-		fk := strings.ReplaceAll(strings.ReplaceAll(strings.ToLower(k), "_", ""), "-", "")
-		for _, sensitive := range []string{"password", "secret", "token", "apikey", "privatekey", "credential"} {
-			if strings.Contains(fk, sensitive) {
-				return nil, ErrSchema
-			}
-		}
 		if !fieldKey.MatchString(k) || k == "constructor" || k == "prototype" || k == "toString" || k == "valueOf" || k == "hasOwnProperty" || k == "isPrototypeOf" || k == "propertyIsEnumerable" || k == "toLocaleString" {
 			return nil, ErrSchema
 		}
@@ -178,7 +177,19 @@ func parseSchema(raw []byte) (*configSchema, error) {
 			return nil, ErrSchema
 		}
 		var f field
-		if p["type"] == "array" {
+		if _, marked := p["writeOnly"]; marked {
+			if !allowSecrets || p["writeOnly"] != true || p["type"] != "string" || !textInfo(p) ||
+				!only(p, "type", "title", "description", "writeOnly", "minLength", "maxLength") {
+				return nil, ErrSchema
+			}
+			lower, ok1 := bound(p, "minLength", 1, 1, MaxSecretSize)
+			upper, ok2 := bound(p, "maxLength", MaxSecretSize, 1, MaxSecretSize)
+			if !ok1 || !ok2 || lower > upper {
+				return nil, ErrSchema
+			}
+			f.secret = true
+			f.scalar = scalar{typ: "string", lower: lower, upper: upper}
+		} else if p["type"] == "array" {
 			if !only(p, "type", "title", "description", "items", "minItems", "maxItems") || !textInfo(p) {
 				return nil, ErrSchema
 			}
@@ -197,6 +208,12 @@ func parseSchema(raw []byte) (*configSchema, error) {
 				return nil, ErrSchema
 			}
 			f.scalar = s
+		}
+		fk := strings.ReplaceAll(strings.ReplaceAll(strings.ToLower(k), "_", ""), "-", "")
+		for _, sensitive := range []string{"password", "secret", "token", "apikey", "privatekey", "credential"} {
+			if !f.secret && strings.Contains(fk, sensitive) {
+				return nil, ErrSchema
+			}
 		}
 		cs.fields[k] = f
 	}
@@ -235,7 +252,7 @@ func (cs *configSchema) valid(raw []byte) bool {
 			return false
 		}
 		if f.item == nil {
-			if !f.valid(x) {
+			if !f.valid(x) || (f.secret && !validSecret(x)) {
 				return false
 			}
 			continue

@@ -92,7 +92,7 @@ Users select a subdomain prefix and a root domain (e.g., `example.com`), check a
 
 ### DNS Management
 
-Full CRUD support for A, AAAA, CNAME, ALIAS, MX, TXT, NS, SRV, and CAA records. All changes are synced in real time to PowerDNS. DNSSEC is supported, including enable/disable and DS record publishing.
+Full CRUD support for A, AAAA, CNAME, ALIAS, MX, TXT, NS, SRV, and CAA records. All changes are synced in real time to PowerDNS. You can enable or disable DNSSEC. The service publishes DS records automatically for locally managed parent zones.
 
 ### Payments & Orders
 
@@ -225,7 +225,6 @@ Authorization: Bearer <token>
 | GET | `/api/domains/:id/dnssec` | Get DNSSEC info |
 | POST | `/api/domains/:id/dnssec/enable` | Enable DNSSEC |
 | POST | `/api/domains/:id/dnssec/disable` | Disable DNSSEC |
-| POST | `/api/domains/:id/dnssec/publish-ds` | Publish DS records |
 | GET | `/api/domain-scans/:id` | Get scan records for a domain |
 
 ## DNS Record Endpoints (JWT Required)
@@ -307,7 +306,7 @@ Click the `suspended` badge on the domain card to view the reason. Contact the a
 When a domain remains in a failed state beyond the configured grace period, a countdown appears on the domain card. Renew the domain or fix the underlying issue before the timer expires.
 
 **Q: How do I enable DNSSEC?**
-Open the domain detail page, navigate to the DNSSEC section, and click Enable. The system generates a signing key for your zone and publishes the DS record into the parent (root domain) zone automatically. The DNSSEC panel shows whether the parent zone is signed and whether the DS is in place; the chain of trust is only complete when both are true. Domains that use custom nameservers must configure DNSSEC at their nameserver provider instead.
+Open the domain detail page, navigate to DNSSEC, and click Enable. For an active domain using the default nameservers, the service generates a signing key and publishes DS automatically when it manages the parent zone locally. At startup and every 15 minutes, the service checks signed domains for missing DS records after failures or key changes. It verifies the live NS delegation before retrying. The panel shows the parent signing and DS status. External parent zones still require publication by their operator. For custom nameservers, configure DNSSEC at your DNS provider.
 
 **Q: What happens to DNS when a domain is suspended?**
 A suspended domain stops resolving: every record in its zone is disabled (the zone answers NODATA), legacy records in the parent zone are disabled, and for custom-nameserver domains the NS delegation in the parent is disabled (NXDOMAIN). Nothing is deleted, so reactivation restores the previous records. Health scans of suspended domains connect directly to the address stored in the domain's records (or answered by its custom nameservers), so a domain that has been fixed is still detected and restored automatically.

@@ -1,12 +1,11 @@
 // The broker exposes named platform operations, never generic filesystem,
-// environment, socket, SQL, secret or process access.
+// environment, socket, SQL, application credential or process access.
 package wasmplugin
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -26,17 +25,19 @@ const (
 )
 
 // Permissions are requested, never granted, by the package. Empty network
-// lists permit no destinations. Secrets is reserved: true is rejected.
+// lists permit no destinations. Reading secrets and sending Authorization
+// are independent permissions, both introduced in Host API 2.3.
 type Permissions struct {
-	HTTPWrite  []HTTPWriteRule `json:"http_write,omitempty"`
-	Network    []string        `json:"network,omitempty"`
-	Storage    bool            `json:"storage"`
-	DomainRead bool            `json:"domain_read"`
-	Secrets    bool            `json:"secrets"`
+	Authorization bool            `json:"authorization,omitempty"`
+	HTTPWrite     []HTTPWriteRule `json:"http_write,omitempty"`
+	Network       []string        `json:"network,omitempty"`
+	Storage       bool            `json:"storage"`
+	DomainRead    bool            `json:"domain_read"`
+	Secrets       bool            `json:"secrets"`
 }
 
 func (p Permissions) Any() bool {
-	return len(p.HTTPWrite) != 0 || len(p.Network) != 0 || p.Storage || p.DomainRead
+	return len(p.HTTPWrite) != 0 || len(p.Network) != 0 || p.Storage || p.DomainRead || p.Secrets || p.Authorization
 }
 func (p Permissions) clone() Permissions {
 	p.Network = append([]string(nil), p.Network...)
@@ -65,6 +66,7 @@ func (p *Package) HasCapability(name string) bool {
 	return false
 }
 
+func secretVersion(v string) bool { return v == "2.3.0" || v == "^2.3.0" }
 func hostedVersion(v string) bool { return v == "2.1.0" || v == "^2.1.0" || writeVersion(v) }
 func validCapabilities(version string, caps []string) bool {
 	if !hostedVersion(version) {
@@ -102,7 +104,10 @@ func parsePermissions(val any, version string) (Permissions, bool) {
 	p := Permissions{}
 	hosted := hostedVersion(version)
 	m, _ := val.(map[string]any)
-	if !only(m, "network", "storage", "domain_read", "secrets", "http_write") {
+	if !only(m, "network", "storage", "domain_read", "secrets", "http_write", "authorization") {
+		return p, false
+	}
+	if _, exists := m["authorization"]; exists && !secretVersion(version) {
 		return p, false
 	}
 	if v, ok := m["http_write"]; ok {
@@ -130,19 +135,26 @@ func parsePermissions(val any, version string) (Permissions, bool) {
 			p.Network = append(p.Network, name)
 		}
 	}
-	for _, k := range []string{"storage", "domain_read", "secrets"} {
+	for _, k := range []string{"storage", "domain_read", "secrets", "authorization"} {
 		if raw, exists := m[k]; exists {
 			b, ok := raw.(bool)
-			if !ok || b && (!hosted || k == "secrets") {
+			if !ok || b && (!hosted || (k == "secrets" && !secretVersion(version))) {
 				return p, false
 			}
 			switch k {
+			case "secrets":
+				p.Secrets = b
+			case "authorization":
+				p.Authorization = b
 			case "storage":
 				p.Storage = b
 			case "domain_read":
 				p.DomainRead = b
 			}
 		}
+	}
+	if p.Authorization && len(p.Network) == 0 && len(p.HTTPWrite) == 0 {
+		return p, false
 	}
 	return p, true
 }
@@ -157,6 +169,7 @@ type HostCall func(ctx context.Context, scope, action, method string, params jso
 type hostBridge struct {
 	call                      HostCall
 	perms                     Permissions
+	secrets                   SecretValues
 	scope, action, domain     string
 	active, failed, sentWrite bool
 	count                     int
@@ -167,6 +180,9 @@ func (h *hostBridge) permits(method string, p map[string]any) bool {
 		return false
 	}
 	switch method {
+	case "secrets.get":
+		key, _ := p["key"].(string)
+		return h.perms.Secrets && only(p, "key") && h.secrets.declared(key)
 	case "storage.get", "storage.set":
 		key, _ := p["key"].(string)
 		if !h.perms.Storage || !storeKey.MatchString(key) {
@@ -176,46 +192,39 @@ func (h *hostBridge) permits(method string, p map[string]any) bool {
 			return only(p, "key")
 		}
 		v, ok := p["value"].(string)
-		return h.action == "run" && only(p, "key", "value") && ok && len(v) <= maxStoreValue && utf8.ValidString(v)
+		return h.action == "run" && only(p, "key", "value") && ok && len(v) <= maxStoreValue && utf8.ValidString(v) && !h.secrets.contains(v) && !h.secrets.contains(key)
 	case "domain.read":
 		return h.perms.DomainRead && h.domain != "" && len(p) == 0
-	case "http.post", "http.put", "http.patch", "http.delete":
-		if h.action != "run" || h.sentWrite {
+	case "http.get", "http.post", "http.put", "http.patch", "http.delete":
+		if method != "http.get" && (h.action != "run" || h.sentWrite) {
 			return false
 		}
-		_, _, ok := h.perms.writeParams(strings.ToUpper(strings.TrimPrefix(method, "http.")), p)
+		_, _, ok := h.perms.httpParams(strings.ToUpper(strings.TrimPrefix(method, "http.")), p, h.secrets)
 		return ok
-	case "http.get":
-		raw, ok := p["url"].(string)
-		if !only(p, "url") || !ok || len(raw) > 2048 || strings.ContainsAny(raw, "#\\") {
-			return false
-		}
-		u, e := url.Parse(raw)
-		if e != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || !exactPublicHost(u.Host) {
-			return false
-		}
-		for _, host := range h.perms.Network {
-			if u.Host == host {
-				return true
-			}
-		}
 	}
 	return false
 }
 
 // A broker must only return the documented shape, even if richer internal data
 // is available. Malformed/extra fields in broker responses are never returned.
-func (h *hostBridge) validResult(method string, raw []byte) bool {
+func (h *hostBridge) validResult(method string, params map[string]any, raw []byte) bool {
 	x, ok := readJSON(raw, maxHostResponse)
 	m, _ := x.(map[string]any)
 	if !ok || m == nil {
 		return false
 	}
 	switch method {
-	case "storage.get":
+	case "storage.get", "secrets.get":
 		found, ok := m["found"].(bool)
 		if !ok {
 			return false
+		}
+		if method == "secrets.get" {
+			key, _ := params["key"].(string)
+			value := h.secrets.fields[key]
+			if found != (value != "") || (found && m["value"] != value) {
+				return false
+			}
 		}
 		if !found {
 			return only(m, "found")
@@ -232,7 +241,7 @@ func (h *hostBridge) validResult(method string, raw []byte) bool {
 	case "http.get", "http.post", "http.put", "http.patch", "http.delete":
 		code, ok := integer(m["status"])
 		_, has := m["body"]
-		if !only(m, "status", "body") || !ok || !has {
+		if !only(m, "status", "body") || !ok || !has || h.secrets.containsValue(m["body"]) {
 			return false
 		}
 		if code == 204 || code == 205 || (code >= 400 && code <= 599) {
@@ -287,7 +296,7 @@ func (h *hostBridge) dispatch(ctx context.Context, guest api.Module, in, n, out,
 		h.sentWrite = true
 	}
 	r, e := h.call(ctx, h.scope, h.action, method, params)
-	if e != nil || ctx.Err() != nil || !h.validResult(method, r) {
+	if e != nil || ctx.Err() != nil || !h.validResult(method, p, r) {
 		return
 	}
 	// Compact (not escaped or stringified twice) JSON for small embedded guests.
