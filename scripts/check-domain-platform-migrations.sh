@@ -31,6 +31,55 @@ done
 [ "$(psql -c "select count(*) from pg_tables where schemaname='public' and tablename in ('wasm_plugin_packages','wasm_plugin_personal_configs','external_domains','external_domain_claims','member_dns_keys','wasm_plugin_host_grants','wasm_plugin_host_consents','wasm_plugin_host_values')")" = 8 ]
 uid=$(psql -c "insert into users(username,email,password_hash,invite_code) values('stage2fixture','cumulative@example.test','not-a-login','test-cumulative') returning id")
 zoneid=$(psql -c "insert into external_domains(user_id,name,state,marker) values ($uid,'stage2-fixture.net','ready','fixture-only') returning id")
+# Seed an old pending order BEFORE applying either newer checkout schema.
+rootid=$(psql -c "insert into root_domains(domain,nameservers) values('checkout-fixture.test','[]') returning id")
+oid=$(psql -c "insert into orders(order_number,user_id,subdomain,root_domain_id,full_domain,years,base_price,final_price,expires_at) values('fixture-before-49',$uid,'legacy',$rootid,'legacy.checkout-fixture.test',1,1.25,1.25,now()+interval '1 hour') returning id")
+m49="$base/migrations/000049_order_initial_nameservers"
+m50="$base/migrations/000050_backend_adapters"
+psql -1 -f "$m49.up.sql"
+psql -1 -f "$m50.up.sql"
+[ "$(psql -c "select initial_nameservers='' and registrar_snapshot='' and final_price=1.25 and status='pending' from orders where id=$oid")" = t ]
+echo 'PASS: applied through 000050 over a real pre-49 order with unchanged price/status and empty snapshot defaults.'
+# Optional real checkout integration; clone the migrated fixture so browser writes
+# cannot influence the independent rollback assertions below.
+if [[ ${FEOK_REGISTRAR_BROWSER:-0} == 1 ]]; then
+    psql -c 'create database fixture_browser template postgres'
+    (cd "$base" && PGDATABASE=fixture_browser FEOK_REGISTRAR_BROWSER_PG=1 "${GO:-go}" test -count=1 -v ./plugins -run '^TestPGRegistrarBrowserCheckout$')
+    psql -c 'drop database fixture_browser'
+fi
+# Run each down file in ordinary psql autocommit. A concurrent, not-yet-
+# visible writer must finish before deciding whether the schema can be dropped.
+race_down() {
+    local relation=$1 write=$2 file=$3 guard=$4
+    psql -c "BEGIN; $write; SELECT pg_sleep(1); COMMIT" > "$work/write.log" & local writer=$!
+    local held=0
+    for _ in $(seq 1 60); do
+       if [ "$(psql -c "select exists(select from pg_locks where relation='$relation'::regclass and mode='RowExclusiveLock' and granted)")" = t ]; then held=1; break; fi
+       sleep .025
+    done
+    [ "$held" = 1 ] || { echo "fixture writer never acquired lock: $relation"; return 1; }
+    if psql -f "$file.down.sql" > "$work/down.log" 2>&1; then echo "concurrent $relation data lost"; return 1; fi
+    wait "$writer"
+    grep -Fq "$guard" "$work/down.log"
+}
+race_down orders "update orders set registrar_snapshot='fixture-encrypted' where id=$oid" "$m50" 'Reconcile pending registrations'
+[ "$(psql -c "select registrar_snapshot from orders where id=$oid")" = fixture-encrypted ]
+psql -c "update orders set registrar_snapshot='' where id=$oid"
+race_down registrar_dispatches "insert into registrar_dispatches(provider,domain,intent_digest) values('test-provider','legacy.checkout-fixture.test',repeat('a',64))" "$m50" 'Reconcile pending registrations'
+[ "$(psql -c 'select count(*) from registrar_dispatches')" = 1 ]
+psql -c 'delete from registrar_dispatches'
+race_down wasm_plugin_packages "insert into wasm_plugin_packages(id,digest,bundle,manifest,admin_schema) values('backend-fixture',repeat('b',64),decode('00','hex'),'{\"host_api\":\"3.0.0\"}','{}')" "$m50" 'Reconcile pending registrations'
+psql -c "delete from wasm_plugin_packages where id='backend-fixture'"
+psql -f "$m50.down.sql"
+# Newer schema must not invalidate previously confirmed, still-pending DNS.
+race_down orders "update orders set initial_nameservers='[\"ns1.fixture.test\",\"ns2.fixture.test\"]' where id=$oid" "$m49" 'Resolve pending orders'
+[ "$(psql -c "select jsonb_array_length(initial_nameservers::jsonb) from orders where id=$oid")" = 2 ]
+psql -c "update orders set initial_nameservers='' where id=$oid"
+psql -f "$m49.down.sql"
+[ "$(psql -c "select count(*) from information_schema.columns where table_name='orders' and column_name in ('initial_nameservers','registrar_snapshot')")" = 0 ]
+[ "$(psql -c "select to_regclass('public.registrar_dispatches') is null")" = t ]
+[ "$(psql -c "select count(*) from orders where id=$oid and order_number='fixture-before-49'")" = 1 ]
+echo 'PASS: 49/50 autocommit downgrade guards serialize with order snapshots, provider package and dispatch writes; clean downgrade preserves the legacy order.'
 # Migration 47: a larger package is accepted, the new upper bound still
 # holds, and downgrade refuses both larger bundles and independent icons.
 psql -c "insert into wasm_plugin_packages(id,digest,bundle,manifest,admin_schema) values('size-proof',repeat('7',64),decode(repeat('ab',4194305),'hex'),'{}','{}')"
@@ -68,7 +117,7 @@ wait "$grant"; grep -q 'before rolling back 000047' "$work/hostrace.log"
 psql -c "insert into wasm_plugin_host_consents (plugin_id,user_id,digest) values('fixture',$uid,repeat('0',64)); insert into wasm_plugin_host_values(plugin_id,digest,scope,actor_id,key,ciphertext) values('fixture',repeat('0',64),'user',$uid,'fixture','synthetic')"
 
 psql -c "insert into member_dns_keys(user_id,name,zone_kind,zone_id,zone_name,scopes,public_id,verifier,last_four,expires_at) values ($uid,'fixture','external',$zoneid,'stage2-fixture.net',1,'fixture-id',decode(repeat('00',32),'hex'),'0000',now()+interval '1 hour')"
-for n in 43 44 45 46; do
+for n in 44 45 46 47; do
     f=$(printf '%s/migrations/%06d' "$base" "$n"); files=("$f"*.down.sql)
     if psql -f "${files[0]}" > "$work/guard$n.log" 2>&1; then echo "unguarded rollback $n"; exit 4; fi
     grep -Eq 'before rollback|before rolling back' "$work/guard$n.log"
@@ -87,4 +136,4 @@ psql -c 'update member_dns_keys set revoked_at=now()'; psql -f "$base/migrations
 psql -c 'delete from external_domains'; psql -f "$base/migrations/000045_external_domains.down.sql"
 psql -c 'delete from wasm_plugin_personal_configs; delete from wasm_plugin_packages'; psql -f "$base/migrations/000044_wasm_plugins.down.sql"
 [ "$(psql -c "select count(*) from pg_tables where schemaname='public' and tablename in ('wasm_plugin_packages','wasm_plugin_personal_configs','external_domains','external_domain_claims','member_dns_keys','wasm_plugin_host_grants','wasm_plugin_host_consents','wasm_plugin_host_values')")" = 0 ]
-echo 'PASS: migrations through 000048; size and icon downgrade guards; exact digest FK, concurrent grant/install/downgrade and namespace reservations; reverse clean downgrade.'
+echo 'PASS: migrations through 000050; size and icon downgrade guards; exact digest FK, concurrent grant/install/downgrade and namespace reservations; reverse clean downgrade.'

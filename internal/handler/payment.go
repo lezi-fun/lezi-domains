@@ -1,13 +1,16 @@
 package handler
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -26,9 +29,10 @@ import (
 
 // PaymentHandler 支付处理器
 type PaymentHandler struct {
-	db   *gorm.DB
-	cfg  *config.Config
-	pdns *powerdns.Client
+	db               *gorm.DB
+	cfg              *config.Config
+	pdns             *powerdns.Client
+	adapterTransport func(context.Context, string, string, string, string, url.Values, []byte) (json.RawMessage, error)
 }
 
 // NewPaymentHandler 创建支付处理器
@@ -91,8 +95,7 @@ func (h *PaymentHandler) InitiatePayment(c *gin.Context) {
 
 	// 检查订单是否过期
 	if timeutil.Now().After(order.ExpiresAt) {
-		order.Status = "expired"
-		h.db.Save(&order)
+		h.db.Model(&models.Order{}).Where("id=? AND status=?", order.ID, "pending").Update("status", "expired")
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Order has expired"})
 		return
 	}
@@ -105,6 +108,10 @@ func (h *PaymentHandler) InitiatePayment(c *gin.Context) {
 		return
 	}
 
+	if err := h.reserveNative(order.ID); err != nil {
+		bad(c, 409, "Order already bound to another payment method or no longer pending")
+		return
+	}
 	// 检查是否已有支付记录
 	var existingPayment models.Payment
 	if err := h.db.Where("order_id = ? AND status IN (?)", order.ID, []string{"pending", "processing", "completed"}).First(&existingPayment).Error; err == nil {
@@ -317,6 +324,11 @@ func (h *PaymentHandler) HandleCallback(c *gin.Context) {
 		return
 	}
 
+	var route adapterRoute
+	if e := h.db.Where("order_id=?", order.ID).Take(&route).Error; (e != nil && !errors.Is(e, gorm.ErrRecordNotFound)) || (e == nil && route.Method != "nodeloc") {
+		bad(c, 409, "Order uses another payment method")
+		return
+	}
 	// 查找支付记录
 	var payment models.Payment
 	if err := h.db.Where("order_id = ?", order.ID).First(&payment).Error; err != nil {
@@ -543,12 +555,15 @@ func (h *PaymentHandler) processSuccessfulPayment(
 				return fmt.Errorf("root domain not found: %w", err)
 			}
 
+			if e := plugins.FreezeRegistrationDefaults(h.cfg, &rd, order.RegistrarSnapshot); e != nil {
+				return e
+			}
 			nameserverJSON, useDefault, err := orderNS(order, &rd)
 			if err != nil {
 				return err
 			}
 			// 合作方后缀先在上游注册（幂等），失败回滚等回调重试
-			if err := plugins.Register(tx, h.cfg, &rd, order.UserID, order.Subdomain, false); err != nil {
+			if err := plugins.RegisterWithIntent(tx, h.cfg, &rd, order.UserID, order.Subdomain, false, order.RegistrarSnapshot, nil, order.OrderNumber); err != nil {
 				return err
 			}
 
@@ -570,7 +585,7 @@ func (h *PaymentHandler) processSuccessfulPayment(
 					"nameservers":             nameserverJSON,
 					"use_default_nameservers": useDefault,
 					"dns_synced":              false,
-					"dns_sync_error":          nil,
+					"dns_sync_error":          plugins.RegistrarPending(order.RegistrarSnapshot),
 					"first_failed_at":         nil,
 					"suspended_at":            nil,
 					"suspend_reason":          nil,
@@ -594,6 +609,7 @@ func (h *PaymentHandler) processSuccessfulPayment(
 					Nameservers:           nameserverJSON,
 					UseDefaultNameservers: useDefault,
 					DNSSynced:             false,
+					DNSSyncError:          plugins.RegistrarPending(order.RegistrarSnapshot),
 				}
 				if err := tx.Create(domain).Error; err != nil {
 					return fmt.Errorf("failed to create domain %s: %w", order.FullDomain, err)
@@ -896,6 +912,9 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 	if err := tx.First(&rd, order.RootDomainID).Error; err != nil {
 		return err
 	}
+	if e := plugins.FreezeRegistrationDefaults(h.cfg, &rd, order.RegistrarSnapshot); e != nil {
+		return e
+	}
 	rootDomainNS, rootDomainUseDefault, err := orderNS(order, &rd)
 	if err != nil {
 		return err
@@ -914,9 +933,10 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 		Nameservers:           rootDomainNS,
 		UseDefaultNameservers: rootDomainUseDefault,
 		DNSSynced:             false,
+		DNSSyncError:          plugins.RegistrarPending(order.RegistrarSnapshot),
 	}
 
-	if err := plugins.Register(tx, h.cfg, &rd, order.UserID, order.Subdomain, true); err != nil {
+	if err := plugins.RegisterWithIntent(tx, h.cfg, &rd, order.UserID, order.Subdomain, true, order.RegistrarSnapshot, nil, order.OrderNumber); err != nil {
 		return err
 	}
 
@@ -934,7 +954,7 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 			"nameservers":             domain.Nameservers,
 			"use_default_nameservers": domain.UseDefaultNameservers,
 			"dns_synced":              false,
-			"dns_sync_error":          nil,
+			"dns_sync_error":          plugins.RegistrarPending(order.RegistrarSnapshot),
 			// 清除历史挂起/失败记录，防止 scanner 按旧时间戳触发自动删除
 			"first_failed_at": nil,
 			"suspended_at":    nil,

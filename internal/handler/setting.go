@@ -250,7 +250,7 @@ func (h *SettingHandler) GetPublicSiteConfig(c *gin.Context) {
 		"default_nameservers":     h.cfg.DNS.DefaultNameservers(),
 		"allow_external_domains":  models.GetSettingValue(h.db, extSetting, "false") == "true",
 		"currency_symbol":         currencySymbol,
-		"payment_configured":      h.cfg.Payment.NodelocPaymentID != "" && h.cfg.Payment.NodelocSecretKey != "",
+		"payment_configured":      (h.cfg.Payment.NodelocPaymentID != "" && h.cfg.Payment.NodelocSecretKey != "") || activeAdapters(h.db, h.cfg),
 		"oauth": gin.H{
 			"github":  h.cfg.OAuth.GithubClientID != "",
 			"google":  h.cfg.OAuth.GoogleClientID != "",

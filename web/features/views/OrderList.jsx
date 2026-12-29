@@ -48,7 +48,6 @@ export default observer(function OrderList(props) {
   const failed = useBox(false)
   const request = useRef(null)
   const dialog = useRef(null)
-  const paying = useBox(null)
   const cancelling = useBox(null)
   const orders = useBox([])
   const total = useBox(0)
@@ -93,17 +92,8 @@ export default observer(function OrderList(props) {
       if (!controller.signal.aborted) loading.value = false
     }
   }
-  const payOrder = async (order) => {
-    paying.value = order.id
-    try {
-      const response = await axios.post(`/api/payments/${order.id}/initiate`)
-      const redirectURL = response.data.redirect_url
-      window.location.href = redirectURL
-    } catch (error) {
-      console.error('Failed to initiate payment:', error)
-      toast.error(error.response?.data?.error || 'Failed to initiate payment')
-      paying.value = null
-    }
+  const payOrder = (order) => {
+    navRouter.push(`/payment/checkout?order_id=${order.id}`)
   }
   const cancelOrder = async (order) => {
     if (!await confirmDialog(`Are you sure you want to cancel order #${order.order_number}?`)) {
@@ -261,19 +251,14 @@ export default observer(function OrderList(props) {
                             {order.status === 'pending' && !isExpired(order) ? (
                               <button
                                 type="button"
-                                disabled={paying.value === order.id}
                                 onClick={($event) => {
                                   payOrder(order)
                                 }}
                                 className="btn btn-primary btn-sm"
                               >
-                                {paying.value === order.id ? (
-                                  <span className="loading loading-spinner loading-xs" />
-                                ) : (
-                                  <span>{t('uiUser.orders.pay')}</span>
-                                )}
+                                <span>{t('uiUser.orders.pay')}</span>
                               </button>
-                            ) : null}
+                            ) : <button type="button" onClick={()=>navRouter.push(`/payment/processing?order_id=${order.id}`)} className="btn btn-ghost btn-sm">{tr('付款进度','Payment status')}</button>}
                             {order.status === 'pending' || order.status === 'expired' ? (
                               <button
                                 type="button"
@@ -348,19 +333,14 @@ export default observer(function OrderList(props) {
                       {order.status === 'pending' && !isExpired(order) ? (
                         <button
                           type="button"
-                          disabled={paying.value === order.id}
                           onClick={($event) => {
                             payOrder(order)
                           }}
                           className="btn btn-primary btn-sm"
                         >
-                          {paying.value === order.id ? (
-                            <span className="loading loading-spinner loading-xs" />
-                          ) : (
-                            <span>{t('uiUser.orders.pay')}</span>
-                          )}
+                          <span>{t('uiUser.orders.pay')}</span>
                         </button>
-                      ) : null}
+                      ) : <button type="button" onClick={()=>navRouter.push(`/payment/processing?order_id=${order.id}`)} className="btn btn-ghost btn-sm">{tr('付款进度','Payment status')}</button>}
                       {order.status === 'pending' || order.status === 'expired' ? (
                         <button
                           type="button"

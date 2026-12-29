@@ -3,6 +3,12 @@
 export function permissionsFor(manifest) {
   const capabilities = manifest?.capabilities
   const flags = manifest?.permissions === undefined ? {} : manifest.permissions
+  if(manifest?.host_api==='3.0.0'){
+    const kind=capabilities?.[0], ep=manifest.backend?.endpoints
+    const ops={'backend.registrar':{state:'GET',create:'POST',set_ns:'POST',release:'POST'},'backend.oauth':{authorize:'GET',token:'POST',userinfo:'GET'},'backend.payment':{create:'POST',verify:'POST'}}[kind]
+    if(!ops||capabilities.length!==1||!ep||Object.keys(ops).length!==Object.keys(ep).length||Object.entries(ops).some(([k])=>typeof ep[k]!=='string'||!/^https:\/\//.test(ep[k])))return null
+    return {backend:kind,operations:Object.entries(ops).map(([key,method])=>({key,method,url:ep[key]})),task:false,dns:false,network:[],writes:[],storage:false,domain:false,requested:true,host:true}
+  }
   const legacy=['2.0.0','^2.0.0'].includes(manifest?.host_api)
   const secretAPI=['2.3.0','^2.3.0'].includes(manifest?.host_api)
   const writeAPI=secretAPI || ['2.2.0','^2.2.0'].includes(manifest?.host_api)

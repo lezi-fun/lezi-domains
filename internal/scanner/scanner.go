@@ -245,6 +245,17 @@ func (s *Scanner) cleanupScannedDomain(snapshot *models.Domain, final bool) erro
 				"dns_synced": false, "dns_sync_error": models.DNSCleanupUnconfirmed,
 			}).Error
 		}
+		if !final && plugins.External(current.RootDomain) {
+			marker, err := plugins.RegistrarChildMarker(tx, s.cfg, &current)
+			if err != nil {
+				return err
+			}
+			// Temporary enforcement disabled the owned child; it did not release the
+			// registration. Preserve the member's saved answers for later restoration.
+			if marker != "" {
+				return nil
+			}
+		}
 		if err := tx.Where("domain_id = ?", current.ID).Delete(&models.DNSRecord{}).Error; err != nil {
 			return err
 		}
@@ -265,7 +276,7 @@ func (s *Scanner) cleanupScannedDomain(snapshot *models.Domain, final bool) erro
 // cleanRemoteDNS only operates on the external state; the caller removes
 // local evidence after all required external steps have completed.
 func (s *Scanner) cleanRemoteDNS(db *gorm.DB, domain *models.Domain, final bool) error {
-	pdns, err := plugins.DNSForRoot(db, s.cfg, domain.RootDomain, s.pdns)
+	pdns, err := plugins.DNSForDomain(db, s.cfg, domain, s.pdns)
 	if err != nil {
 		return err
 	}
@@ -277,6 +288,9 @@ func (s *Scanner) cleanRemoteDNS(db *gorm.DB, domain *models.Domain, final bool)
 	case plugins.CloudParent(domain.RootDomain):
 		err = plugins.SetCloudNS(db, s.cfg, domain, nil)
 	case plugins.External(domain.RootDomain):
+		if err = pdns.PreflightClaim(domain.FullDomain); err != nil {
+			return err
+		}
 		err = plugins.Delete(db, s.cfg, domain, true)
 	default:
 		err = pdns.RemoveDelegation(domain.RootDomain.Domain, domain.FullDomain)
@@ -1555,7 +1569,7 @@ func (s *Scanner) setResolutionSuspended(domain *models.Domain, suspended bool) 
 		fmt.Printf("[WARNING] Cannot update resolution for %s: root domain not loaded\n", domain.FullDomain)
 		return
 	}
-	pdns, resolveErr := plugins.DNSForRoot(s.db, s.cfg, domain.RootDomain, s.pdns)
+	pdns, resolveErr := plugins.DNSForDomain(s.db, s.cfg, domain, s.pdns)
 	if resolveErr != nil {
 		fmt.Printf("[ERROR] DNS plugin unavailable for %s\n", domain.FullDomain)
 		return

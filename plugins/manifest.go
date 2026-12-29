@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"opendomain/plugins/wasmplugin"
 	"regexp"
 	"strings"
 	"unicode"
@@ -33,14 +34,16 @@ const (
 )
 
 type Manifest struct {
-	SchemaVersion int      `json:"schema_version"`
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Version       string   `json:"version"`
-	Driver        string   `json:"driver"`
-	Description   string   `json:"description"`
-	Icon          string   `json:"icon,omitempty"`
-	Suffixes      []string `json:"suffixes,omitempty"`
+	Backend       *wasmplugin.BackendSpec `json:"backend,omitempty"`
+	BackendDigest string                  `json:"backend_digest,omitempty"`
+	SchemaVersion int                     `json:"schema_version"`
+	ID            string                  `json:"id"`
+	Name          string                  `json:"name"`
+	Version       string                  `json:"version"`
+	Driver        string                  `json:"driver"`
+	Description   string                  `json:"description"`
+	Icon          string                  `json:"icon,omitempty"`
+	Suffixes      []string                `json:"suffixes,omitempty"`
 }
 
 // Symbolic icons select bundled artwork; manifests cannot provide URLs or markup.
@@ -55,11 +58,11 @@ func validPluginIcon(s string) bool {
 
 func (m Manifest) Kind() string {
 	switch m.Driver {
-	case ZerexaV1, NoxcV2:
+	case ZerexaV1, NoxcV2, wasmRegistrar:
 		return Registrar
 	case CloudflareV4, DNSPodV3:
 		return Delegation
-	case OAuthV1:
+	case OAuthV1, wasmOAuth:
 		return Login
 	case PowerDNSV1:
 		return DNS
@@ -163,7 +166,7 @@ func Parse(data []byte) (Manifest, error) {
 	if _, err := dec.Token(); err != nil || dec.Decode(new(any)) != io.EOF || len(fields) != 0 {
 		return m, errors.New("请检查必填字段和文件结尾")
 	}
-	if m.SchemaVersion != 1 || m.Kind() == "" {
+	if m.SchemaVersion != 1 || m.Kind() == "" || m.BackendKind() != "" {
 		return m, errors.New("不支持该插件版本或接口协议")
 	}
 	if !identifier.MatchString(m.ID) || m.ID == "local" || !version.MatchString(m.Version) {

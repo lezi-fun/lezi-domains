@@ -117,6 +117,7 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 		}
 
 		// 支付回调路由（公开，通过签名验证）
+		api.POST("/plugins/:id/payment/callback", paymentHandler.AdapterCallback)
 		api.GET("/payments/callback", paymentHandler.HandleCallback)
 		api.GET("/payments/return", paymentHandler.HandleReturn)
 
@@ -225,6 +226,10 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 			// 支付
 			payments := protected.Group("/payments")
 			{
+				payments.GET("/:orderId/methods", paymentHandler.AdapterMethods)
+				payments.POST("/:orderId/adapter", paymentHandler.AdapterInitiate)
+				payments.POST("/:orderId/adapter/query", paymentHandler.AdapterQuery)
+				payments.GET("/:orderId/adapter/qr", paymentHandler.AdapterQRCode)
 				payments.POST("/:orderId/initiate", paymentHandler.InitiatePayment)
 				payments.POST("/:orderId/complete-free", paymentHandler.CompleteFreeOrder)
 				payments.GET("/:orderId/status", paymentHandler.QueryPaymentStatus)
@@ -246,6 +251,9 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 		admin := api.Group("/admin")
 		admin.Use(middleware.AuthMiddleware(db, cfg))
 		admin.Use(middleware.AdminMiddleware())
+		admin.GET("/payment-adapters", paymentHandler.AdapterAdminList)
+		admin.POST("/payment-adapters", paymentHandler.AdapterAdminSave)
+		admin.POST("/payment-adapters/:id/disable", paymentHandler.AdapterAdminDisable)
 		{
 			handler.RegisterPluginRoutes(admin, db, cfg)
 			handler.RegisterAdminWasmRoutes(admin, db, cfg)

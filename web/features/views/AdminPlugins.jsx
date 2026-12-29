@@ -17,6 +17,7 @@ import PluginFields from './PluginFields'
 import PluginUpload from './PluginUpload'
 import PluginIconEditor from './PluginIconEditor'
 import WasmPlugins, {useWasmPlugins, wasmFailure} from './WasmPlugins'
+import PaymentAdapters from './PaymentAdapters'
 import './plugins.css'
 
 
@@ -123,6 +124,7 @@ export default function PluginCenter({ personal = false }) {
         setFilter('all')
         const fresh = await wasm.load()
         const installed = fresh?.plugins.find(p => p.manifest.id === id && p.digest === result.data?.digest)
+        if (installed?.manifest?.backend) await load()
         if (installed) toast.success(t('沙箱插件已安装，默认暂停。','Sandbox plugin installed and paused.'))
         else toast.error(t('安装已提交，但尚未核对到对应模块。请刷新列表。','Installation submitted, but the module was not verified. Refresh the list.'))
         return
@@ -219,12 +221,13 @@ export default function PluginCenter({ personal = false }) {
             {(!personal || p.user_enabled) && <button className={'button ' + (p.configured ? 'button-quiet' : 'button-primary')} disabled={busy} onClick={() => open(p)}><Settings2 size={16} />{t('配置插件', 'Configure')}</button>}
             {!personal && ['oauth','nameservers','delegation','dns'].includes(kind) && <PluginIconEditor plugin={p} path={path} reload={load}/>}
             {personal && p.enabled && <PluginConnection plugin={p} />}
-            {!personal && <button className="button" onClick={() => download(m)}><Download size={16} />{p.builtin ? t('下载示例', 'Example') : t('下载清单', 'Manifest')}</button>}
-            {canRemove && <button aria-label={(personal ? t('删除配置', 'Remove settings') : t('卸载', 'Uninstall')) + ' ' + m.name}
+            {!personal && !m.backend_digest && <button className="button" onClick={() => download(m)}><Download size={16} />{p.builtin ? t('下载示例', 'Example') : t('下载清单', 'Manifest')}</button>}
+            {canRemove && !m.backend_digest && <button aria-label={(personal ? t('删除配置', 'Remove settings') : t('卸载', 'Uninstall')) + ' ' + m.name}
               disabled={busy} className="icon-button" onClick={() => remove(p)}><Trash2 size={17} /></button>}
           </footer>
         </article>
       })}</div>
+      {!personal && filter === 'all' && <PaymentAdapters wasm={wasm}/> }
       {filter === 'all' && <WasmPlugins key={String(session?.user?.id || '') + ':' + personal} personal={personal} path={wasmPath} model={wasm}/>}
       {!personal && data.examples?.length > 0 && <section className="plugin-examples">
         <h2>{t('插件示例', 'Plugin examples')}</h2>

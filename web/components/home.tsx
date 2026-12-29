@@ -112,7 +112,7 @@ export function Home({ initialName, initialRoot }: { initialName: string; initia
 
   async function claim() {
     if (!root || !result?.available || claiming) return
-    if (!root.is_free) {
+    if (!root.is_free || root.registrar_digest) {
       router.push('/checkout?' + parameters)
       return
     }
@@ -193,9 +193,8 @@ export function Home({ initialName, initialRoot }: { initialName: string; initia
                 </div>
                 {result.available && !levelLocked &&
                   <button type="button" className="button button-primary" disabled={claiming} onClick={claim}>
-                    {claiming ? t('正在领取', 'Claiming') : root?.is_free ? t('领取域名', 'Claim domain') : t('前往结账', 'Continue to checkout')}
+                    {claiming ? t('正在领取', 'Claiming') : root?.is_free && !root.registrar_digest ? t('领取域名', 'Claim domain') : t('前往结账', 'Continue to checkout')}
                   </button>}
-                {result.available && !levelLocked && root?.is_free && <button type="button" className="button button-quiet" disabled={claiming} onClick={()=>router.push('/checkout?'+parameters)}>{t('配置 NS 后领取','Configure NS before claiming')}</button>}
                 {!result.available && Boolean(result.domain_info) &&
                   <Link href={'/whois/' + encodeURIComponent(result.full_domain)}>{t('查看详情', 'View details')}</Link>}
               </div>

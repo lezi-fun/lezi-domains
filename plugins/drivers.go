@@ -54,6 +54,15 @@ func (p Plugin) driver(db *gorm.DB) (driver, error) {
 		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	switch p.Manifest.Driver {
+	case wasmRegistrar:
+		if !p.Enabled {
+			return nil, ErrDisabled
+		}
+		pkg, e := LoadBackend(db, p.Manifest.ID, p.Manifest.BackendDigest, p.Manifest.BackendKind())
+		if e != nil {
+			return nil, e
+		}
+		return &backendRegistrar{plugin: p, pkg: pkg, ledger: db}, nil
 	case ZerexaV1:
 		client := zerexa.New(p.BaseURL, p.PartnerID, p.apiKey)
 		secure(client.HTTP)
@@ -147,7 +156,7 @@ func upstreamError(err error) error {
 	if err == nil {
 		return nil
 	}
-	for _, known := range []error{noxc.ErrPending, noxc.ErrRejected, noxc.ErrInsufficientPoints, noxc.ErrNLOnly} {
+	for _, known := range []error{ErrBackendUnknown, ErrBackendInput, ErrFreeDNSRelease, noxc.ErrPending, noxc.ErrRejected, noxc.ErrInsufficientPoints, noxc.ErrNLOnly} {
 		if errors.Is(err, known) {
 			return known
 		}
@@ -201,14 +210,7 @@ func Check(ctx context.Context, db *gorm.DB, cfg *config.Config, rd *models.Root
 }
 
 func Register(db *gorm.DB, cfg *config.Config, rd *models.RootDomain, userID uint, label string, newBusiness bool) error {
-	if !External(rd) {
-		return nil
-	}
-	d, err := resolve(db, cfg, rd, newBusiness)
-	if err != nil {
-		return err
-	}
-	return upstreamError(d.register(db.Statement.Context, userID, label, rd.Domain, DefaultNS(cfg, rd)))
+	return RegisterWithIntent(db, cfg, rd, userID, label, newBusiness, "", nil)
 }
 
 func UpdateNameservers(db *gorm.DB, cfg *config.Config, domain *models.Domain, ns []string) error {

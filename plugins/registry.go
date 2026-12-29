@@ -37,6 +37,7 @@ type Record struct {
 func (Record) TableName() string { return "domain_plugins" }
 
 type Plugin struct {
+	backendDB    *gorm.DB
 	IconOverride string `json:"icon_override,omitempty"`
 	Kind         string `json:"kind"`
 	Options
@@ -95,7 +96,7 @@ func (r Record) resolve(cfg *config.Config) (Plugin, error) {
 	m, builtin := builtins[r.ID]
 	if !builtin {
 		var err error
-		m, err = Parse([]byte(r.Manifest))
+		m, err = parseStoredManifest([]byte(r.Manifest))
 		if err != nil || m.ID != r.ID {
 			return Plugin{}, errors.New("invalid stored manifest")
 		}
@@ -150,7 +151,7 @@ func (r Record) resolve(cfg *config.Config) (Plugin, error) {
 
 func (r Record) scope() string {
 	prefix := strings.Join([]string{r.ID, r.BaseURL, r.PartnerID, ""}, "\n")
-	if r.Options != "" {
+	if r.Options != "" || strings.Contains(r.Manifest, `"backend_digest":`) {
 		prefix += r.Manifest + "\n" + r.Options + "\n"
 	}
 	return prefix
@@ -180,11 +181,13 @@ func Get(db *gorm.DB, cfg *config.Config, id string) (Plugin, error) {
 		}
 		return Plugin{}, err
 	}
-	return r.resolve(cfg)
+	p, err := r.resolve(cfg)
+	p.backendDB = db
+	return p, err
 }
 
 func Install(db *gorm.DB, m Manifest) error {
-	if _, ok := builtins[m.ID]; ok {
+	if _, ok := builtins[m.ID]; ok || m.BackendKind() != "" {
 		return ErrDuplicate
 	}
 	data, err := json.Marshal(m)
@@ -310,9 +313,12 @@ func Uninstall(db *gorm.DB, id string) error {
 		return ErrBuiltin
 	}
 	return edit(db, id, func(tx *gorm.DB, r *Record) error {
-		manifest, err := Parse([]byte(r.Manifest))
+		manifest, err := parseStoredManifest([]byte(r.Manifest))
 		if err != nil {
 			return err
+		}
+		if manifest.Backend != nil {
+			return ErrBuiltin
 		}
 		n, err := bindings(tx, id, manifest.Kind())
 		if err != nil {

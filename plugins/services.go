@@ -214,6 +214,9 @@ func (p Plugin) Exchange(ctx context.Context, callback, code, verifier string) (
 	if _, err := p.OAuthConfig(callback); err != nil {
 		return Identity{}, err
 	}
+	if p.Manifest.Driver == wasmOAuth {
+		return p.exchangeBackend(ctx, callback, code, verifier)
+	}
 	client := &http.Client{Timeout: 12 * time.Second}
 	secureClient(client)
 

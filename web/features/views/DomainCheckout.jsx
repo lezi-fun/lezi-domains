@@ -1,7 +1,8 @@
 'use client'
 
 import { SharedText, usePreview } from '@/components/shared-element'
-import { Fragment } from 'react'
+import { Fragment,useRef } from 'react'
+import RegistrarCheckoutFields,{registrarSelection} from './RegistrarCheckoutFields'
 import { observer } from 'mobx-react-lite'
 import clsx from 'clsx'
 import {
@@ -13,13 +14,13 @@ import {
   useI18n,
   useCurrency,
   useToast,
-  useSiteConfigStore,
 } from '@/features/hooks'
 import axios from '../utils/axios'
 import { ArrowLeft, Globe, CheckCircle2, XCircle } from 'lucide-react'
 import PageHeader from '../components/ui/PageHeader'
 import YLoader from '../components/brand/YLoader'
 export default observer(function DomainCheckout(props) {
+  const registrarForm=useRef(null)
   const route = useRoute()
   const search = usePreview('search')
   const preview = search && search.label === route.query.subdomain && search.rootId === Number(route.query.root_domain_id)
@@ -28,7 +29,6 @@ export default observer(function DomainCheckout(props) {
   const toast = useToast()
   const { t, locale } = useI18n()
   const { formatPrice } = useCurrency()
-  const siteConfigStore = useSiteConfigStore()
   const loading = useBox(true)
   const calculating = useBox(false)
   const creating = useBox(false)
@@ -41,11 +41,6 @@ export default observer(function DomainCheckout(props) {
   const priceInfo = useBox(null)
   const couponError = useBox('')
 
-  // 支付通道未开通且订单需付款时禁用支付（优惠码抵到 0 的订单仍可完成）
-  const paymentUnavailable = derived(
-    () =>
-      siteConfigStore.loaded && !siteConfigStore.paymentConfigured && (priceInfo.value?.final_price || 0) >= 0.01,
-  )
   const fullDomain = derived(() => {
     return rootDomain.value ? `${subdomain.value}.${rootDomain.value.domain}` : ''
   })
@@ -141,14 +136,6 @@ export default observer(function DomainCheckout(props) {
     if (creating.value) return
     creating.value = true
     try {
-      if(rootDomain.value?.is_free){
-        await axios.post('/api/domains', {
-          subdomain: subdomain.value,
-          root_domain_id: rootDomainId.value,
-          ...(couponCode.value?.trim() ? {coupon_code: couponCode.value.trim()} : {}),
-        })
-        router.push('/domains');return
-      }
       // 创建订单
       const orderPayload = {
         subdomain: subdomain.value,
@@ -156,8 +143,15 @@ export default observer(function DomainCheckout(props) {
         years: isLifetime.value ? 0 : years.value,
         is_lifetime: isLifetime.value,
       }
-      if (couponCode.value && priceInfo.value?.coupon_applied) {
+      if (couponCode.value?.trim() && (rootDomain.value?.is_free || priceInfo.value?.coupon_applied)) {
         orderPayload.coupon_code = couponCode.value.trim()
+      }
+      const registrar=registrarSelection(rootDomain.value,registrarForm.current)
+      if(registrar===null){registrarForm.current?.reportValidity();toast.error(locale.value==='zh-CN'?'请填写并核对服务商要求的资料。':'Review the required provider fields.');return}
+      if(registrar)orderPayload.registrar=registrar
+      if(rootDomain.value?.is_free){
+        await axios.post('/api/domains',{subdomain:subdomain.value,root_domain_id:rootDomainId.value,...(registrar?{registrar}:{}),...(orderPayload.coupon_code?{coupon_code:orderPayload.coupon_code}:{})})
+        router.push('/domains');return
       }
       const orderResponse = await axios.post('/api/orders', orderPayload)
       const order = orderResponse.data.order
@@ -172,12 +166,8 @@ export default observer(function DomainCheckout(props) {
         return
       }
 
-      // 发起支付
-      const paymentResponse = await axios.post(`/api/payments/${order.id}/initiate`)
-      const redirectURL = paymentResponse.data.redirect_url
-
-      // 跳转到支付页面
-      window.location.href = redirectURL
+      // 先选择支付方式，保留订单以便失败或返回时继续查询。
+      router.push(`/payment/checkout?order_id=${order.id}`)
     } catch (error) {
       console.error('Failed to create order:', error)
       const errorData = error.response?.data
@@ -233,6 +223,7 @@ export default observer(function DomainCheckout(props) {
                     </p>
                   </div>
                 </section>
+                <RegistrarCheckoutFields key={rootDomain.value?.registrar_digest || rootDomainId.value} root={rootDomain.value} formRef={registrarForm} busy={creating.value}/>
                 {loading.value ? <YLoader label={t('uiUser.common.loading')} /> : <>
                 {!rootDomain.value?.is_free && <section className="y-panel">
                   <div className="y-panel-header">
@@ -418,14 +409,9 @@ export default observer(function DomainCheckout(props) {
                   </p>
                 </div>
                 <div className="space-y-2 border-t border-y-line px-5 py-5">
-                  {paymentUnavailable.value ? (
-                    <div className="alert alert-warning text-sm">
-                      <span>{t('uiUser.checkout.paymentNotConfigured')}</span>
-                    </div>
-                  ) : null}
                   <button
                     type="button"
-                    disabled={creating.value || !priceInfo.value || paymentUnavailable.value}
+                    disabled={creating.value || !priceInfo.value}
                     onClick={createOrderAndPay}
                     className="btn btn-primary w-full"
                   >

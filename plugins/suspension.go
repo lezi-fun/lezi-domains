@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"encoding/json"
+	"gorm.io/gorm/clause"
 
 	"gorm.io/gorm"
 
@@ -15,6 +16,62 @@ import (
 //   - 自定义 NS：suspend 时把上游委派切回 feok 默认 NS 并停 child zone
 //     （本地 Nameservers 字段保留原自定义列表）；恢复时切回原列表。
 func SetSuspended(db *gorm.DB, cfg *config.Config, pdns *powerdns.Client, domain *models.Domain, suspended bool) error {
+	if pdns.HasChildClaim() {
+		return db.Transaction(func(tx *gorm.DB) error {
+			var current models.Domain
+			if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("RootDomain").First(&current, domain.ID).Error; e != nil {
+				return e
+			}
+			if current.UserID != domain.UserID || !current.RegisteredAt.Equal(domain.RegisteredAt) || current.RootDomain == nil || domain.RootDomain == nil || current.RootDomainID != domain.RootDomainID || current.FullDomain != domain.FullDomain || current.RootDomain.Provider != domain.RootDomain.Provider || current.RootDomain.DNSPluginID != domain.RootDomain.DNSPluginID || current.ReconciliationCode() != "" {
+				return ErrBackendUnknown
+			}
+			// The request may come from a queued scanner or admin goroutine. An old
+			// suspend must not win after a restore, release, or re-registration.
+			if (suspended && current.Status != "suspended" && current.Status != "abuse") || (!suspended && current.Status != "active") {
+				return ErrBackendUnknown
+			}
+			defaults := DefaultNS(cfg, current.RootDomain)
+			pdns := pdns.WithContext(tx.Statement.Context)
+			if current.UseDefaultNameservers {
+				if e := ConfirmRegistrarDelegation(tx, cfg, &current, defaults); e != nil {
+					return e
+				}
+				return pdns.SetChildZoneSuspended(current.FullDomain, suspended)
+			}
+			var custom []string
+			if e := json.Unmarshal([]byte(current.Nameservers), &custom); e != nil {
+				return ErrNS
+			}
+			if _, e := normalizeNS(custom); e != nil {
+				return e
+			}
+			if e := pdns.PreflightClaim(current.FullDomain); e != nil {
+				return e
+			}
+			if e := ConfirmRegistrarDelegation(tx, cfg, &current, custom); e != nil {
+				if e = ConfirmRegistrarDelegation(tx, cfg, &current, defaults); e != nil {
+					return e
+				}
+			}
+			if suspended {
+				if e := pdns.CreateClaimedZone(current.FullDomain, defaults, nil); e != nil {
+					return e
+				}
+				if e := pdns.SetChildZoneSuspended(current.FullDomain, true); e != nil {
+					return e
+				}
+				return UpdateNameservers(tx, cfg, &current, defaults)
+			}
+			if e := UpdateNameservers(tx, cfg, &current, custom); e != nil {
+				return e
+			}
+			e := pdns.DeleteZone(current.FullDomain)
+			if powerdns.IsNotFound(e) {
+				return nil
+			}
+			return e
+		})
+	}
 	if CloudParent(domain.RootDomain) {
 		if suspended {
 			return SetCloudNS(db, cfg, domain, nil)

@@ -66,7 +66,7 @@ import { Dnssec as DnssecCard } from '@/components/dnssec'
 
 function DomainTitle({ domain }) {
   return <span className="y-domain break-anywhere text-2xl leading-8 tracking-[-0.02em]">
-    <SharedText name={`domain-${domain.id}`}>{domain.full_domain}</SharedText>
+    <SharedText name={`domain-${domain.id}`}>{domain.full_domain}</SharedText>{domain.root_domain?.provider_name && <small className="ml-1 text-sm font-normal text-y-muted">· {domain.root_domain.provider_name}</small>}
   </span>
 }
 
@@ -624,11 +624,8 @@ export default observer(function Domains(props) {
           return
         }
 
-        // 需要支付，发起支付流程
-        const paymentResponse = await axios.post(`/api/payments/${orderId}/initiate`)
-        const redirectURL = paymentResponse.data.redirect_url
-        // 跳转到支付页面
-        window.location.href = redirectURL
+        // 在支付页选择支付方式，而不是直接提交旧通道。
+        router.push(`/payment/checkout?order_id=${orderId}`)
       } else {
         // 免费域名直接续费成功（没有创建订单）
         if (renewIsLifetime.value) {
@@ -1110,13 +1107,15 @@ export default observer(function Domains(props) {
         },
       )
     }
-    items.push(
+    if (domain.can_transfer !== false) items.push(
       {
         key: 'transfer',
         label: t('domains.transferDomainTitle'),
         icon: ArrowLeftRight,
         action: () => openTransfer(domain),
       },
+    )
+    items.push(
       {
         key: 'delete',
         label: t('admin.delete'),
@@ -1320,7 +1319,7 @@ export default observer(function Domains(props) {
                           isRestricted(row.domain) ? 'text-y-muted' : 'text-y-text',
                         )}
                       >
-                        {row.domain.full_domain}
+                        {row.domain.full_domain}{row.domain.root_domain?.provider_name && <small className="ml-1 text-y-muted">· {row.domain.root_domain.provider_name}</small>}
                       </span>
                       <span
                         className={clsx(
