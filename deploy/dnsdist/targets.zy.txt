@@ -1,0 +1,2 @@
+bravo	local	-	-
+charlie	ssh	root@100.100.179.47	/root/.ssh/id_ed25519_dnsdist_reconcile

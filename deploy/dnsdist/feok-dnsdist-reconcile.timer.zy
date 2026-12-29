@@ -1,0 +1,12 @@
+[Unit]
+Description=Run feok dnsdist reconcile every 2 minutes (zy/bravo, odd minutes, offset from ser916)
+
+[Timer]
+OnBootSec=3min
+OnCalendar=*-*-* *:1/2:00
+AccuracySec=10s
+Persistent=false
+Unit=feok-dnsdist-reconcile.service
+
+[Install]
+WantedBy=timers.target

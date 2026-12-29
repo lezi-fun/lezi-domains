@@ -1,0 +1,13 @@
+[Unit]
+Description=feok dnsdist auth suffix reconcile
+After=network-online.target docker.service mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/feok-dnsdist-reconcile.sh
+TimeoutStartSec=180
+SyslogIdentifier=feok-dnsdist-reconcile
+
+[Install]
+WantedBy=multi-user.target

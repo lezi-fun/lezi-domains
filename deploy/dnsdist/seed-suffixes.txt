@@ -1,0 +1,25 @@
+# 静态种子后缀：dnsdist auth 路由保底列表（始终保留，不做祖先约简删除）。
+# 来源：2026-12-29 审计时 bravo/charlie 一致的 21 条 smnAuth。
+# 新增合作后缀上架时先把后缀加到这里，再等对账（2 分钟）自动下发；
+# 已有 zone 的后缀即使删了种子，对账也会从 pdns zone 列表补回（祖先约简后）。
+feok.uk
+fj.kg
+awa.bz
+ccp.tw
+fr-e.org
+im-a.org
+sbeam.net
+844880.xyz
+nodeloc.wiki
+nodeloc.us
+sbqq.pw
+iii.skin
+nloc.im
+noxc.cc
+noxc.uk
+v-1.top
+meoy.top
+xyz.ci
+kz.ci
+us.ci
+test1.lezi.chat
