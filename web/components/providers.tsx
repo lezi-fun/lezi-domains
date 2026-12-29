@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { api, ApiError, sessionExpired, type Locale, type User } from '@/lib/api'
 import { useJson } from '@/lib/client'
 
@@ -124,8 +124,22 @@ export function Providers({ children }: { children: ReactNode }) {
   return <UiContext.Provider value={value}>{children}</UiContext.Provider>
 }
 
+// A streamed Suspense boundary can hydrate *after* the parent has restored
+// the browser's locale/session. Its first client render must nevertheless
+// match the original server markup (anonymous, Chinese, dark). The individual
+// boundary switches to the latest context immediately after its hydration;
+// ordinary client navigations do not wait for another effect.
+const subscribeToHydration = () => () => {}
+const clientSnapshot = () => true
+const serverSnapshot = () => false
+const serverPresentation = {
+  language: 'zh-CN', theme: 'dark', t: (zh: string, _en: string) => zh,
+  siteName: '乐子Domain', currency: 'NL', config: undefined, session: undefined,
+} satisfies Pick<Ui, 'language' | 'theme' | 't' | 'siteName' | 'currency' | 'config' | 'session'>
+
 export function useUi() {
   const context = useContext(UiContext)
+  const hydrated = useSyncExternalStore(subscribeToHydration, clientSnapshot, serverSnapshot)
   if (!context) throw new Error('Providers is required.')
-  return context
+  return hydrated ? context : { ...context, ...serverPresentation }
 }

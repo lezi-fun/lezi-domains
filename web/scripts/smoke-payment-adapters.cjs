@@ -141,6 +141,13 @@ async function exercise(browser,width,locale){
   await page.getByRole('radio',{name:/NodeLoc/}).check()
   await button(tr('确认支付方式','Confirm payment method')).click()
   await page.getByText('Intercepted native payment fixture',{exact:true}).waitFor()
+  // Start fresh documents in alternating streamed boundaries. A stored English
+  // locale and an already resolved session must not change the SSR placeholder
+  // during selective hydration or initiate a new merchant operation.
+  for (const id of [14,12,14]) {
+   await go('/payment/processing?order_id='+id)
+   await page.getByText(tr('需要核对','Review required'),{exact:true}).waitFor()
+  }
   assert.deepEqual(errors,[])
   assert.deepEqual(writes,['/api/payments/12/adapter','/api/payments/12/adapter/query','/api/payments/14/adapter/query','/api/admin/payment-adapters','/api/admin/payment-adapters/7/disable','/api/payments/13/initiate'])
   console.log('Payment adapter UI passed',width,locale)
