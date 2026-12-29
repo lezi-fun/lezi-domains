@@ -44,6 +44,7 @@ type Manifest struct {
 	Description   string                  `json:"description"`
 	Icon          string                  `json:"icon,omitempty"`
 	Suffixes      []string                `json:"suffixes,omitempty"`
+	DNSSEC        bool                    `json:"dnssec,omitempty"`
 }
 
 // Symbolic icons select bundled artwork; manifests cannot provide URLs or markup.
@@ -140,7 +141,8 @@ func Parse(data []byte) (Manifest, error) {
 	// Decode each field once. The default struct decoder silently accepts
 	// duplicate keys, case variants and unknown fields.
 	dec := json.NewDecoder(bytes.NewReader(data))
-	fields := map[string]any{"id": &m.ID, "name": &m.Name, "description": &m.Description, "schema_version": &m.SchemaVersion, "version": &m.Version, "driver": &m.Driver, "suffixes": &m.Suffixes, "icon": &m.Icon}
+	var dnssec json.RawMessage
+	fields := map[string]any{"id": &m.ID, "name": &m.Name, "description": &m.Description, "schema_version": &m.SchemaVersion, "version": &m.Version, "driver": &m.Driver, "suffixes": &m.Suffixes, "icon": &m.Icon, "dnssec": &dnssec}
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return m, errors.New("插件文件必须是 JSON 对象")
 	}
@@ -157,6 +159,21 @@ func Parse(data []byte) (Manifest, error) {
 		return m, errors.New("不支持此图标，请使用内置图标标识")
 	}
 	delete(fields, "icon") // Optional; legacy manifests remain valid.
+	if _, absent := fields["dnssec"]; !absent {
+		switch string(dnssec) {
+		case "true":
+			// A declaration is not an implementation. Only the PowerDNS
+			// authoritative driver currently implements local signing/DS APIs.
+			if m.Driver != PowerDNSV1 {
+				return m, errors.New("当前驱动未实现 DNSSEC")
+			}
+			m.DNSSEC = true
+		case "false":
+		default:
+			return m, errors.New("dnssec 必须是布尔值")
+		}
+	}
+	delete(fields, "dnssec")
 	if m.Kind() != Registrar {
 		if _, absent := fields["suffixes"]; !absent {
 			return m, errors.New("仅注册插件可以声明后缀")

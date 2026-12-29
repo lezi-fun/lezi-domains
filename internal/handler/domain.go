@@ -887,7 +887,10 @@ func dnssecKeyView(keys []powerdns.CryptoKey) []interface{} {
 // domainDNSSECStatus 汇总子域名的 DNSSEC 信任链状态：
 // 子 zone 是否签名、父 zone 是否签名、父 zone 中是否发布了与当前密钥一致的 DS。
 func (h *DomainHandler) domainDNSSECStatus(domain *models.Domain) gin.H {
+	supported := plugins.DNSSECSupported(h.db, h.cfg, domain.RootDomain) && domain.UseDefaultNameservers
 	status := gin.H{
+		"supported":     supported,
+		"can_enable":    supported && canAutoPublishDS(domain),
 		"enabled":       false,
 		"keys":          []interface{}{},
 		"parent_zone":   "",
@@ -897,6 +900,7 @@ func (h *DomainHandler) domainDNSSECStatus(domain *models.Domain) gin.H {
 	}
 	pdns, resolveErr := plugins.DNSForDomain(h.db, h.cfg, domain, h.pdns)
 	if resolveErr != nil {
+		status["can_enable"] = false
 		status["error"] = "DNS provider unavailable"
 		return status
 	}
@@ -904,6 +908,8 @@ func (h *DomainHandler) domainDNSSECStatus(domain *models.Domain) gin.H {
 		status["parent_zone"] = domain.RootDomain.Domain
 		if parent, err := pdns.GetZoneInfo(domain.RootDomain.Domain); err == nil {
 			status["parent_signed"] = parent.DNSsec
+		} else {
+			status["can_enable"] = false
 		}
 	}
 
@@ -911,6 +917,7 @@ func (h *DomainHandler) domainDNSSECStatus(domain *models.Domain) gin.H {
 	zone, err := pdns.GetZoneInfo(domain.FullDomain)
 	if err != nil {
 		if !powerdns.IsNotFound(err) {
+			status["can_enable"] = false
 			status["error"] = "Could not read signing status"
 		}
 		return status
@@ -997,25 +1004,18 @@ func (h *DomainHandler) EnableDomainDNSSEC(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if domain.RootDomain == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Parent zone not found"})
-		return
-	}
-	if !domain.UseDefaultNameservers {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "DNSSEC is managed by the custom nameserver provider"})
-		return
-	}
-	if domain.Status != "active" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "DNSSEC can only be enabled for active domains"})
+	if !canAutoPublishDS(domain) || !plugins.DNSSECSupported(h.db, h.cfg, domain.RootDomain) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errDNSSECUnsupported.Error(), "can_enable": false})
 		return
 	}
 
 	// Publish immediately after activation. The periodic reconciler repairs
 	// delayed key availability, provider errors and subsequent key changes.
 	pending := false
-	err := h.withDNSSECUpdate(c.Request.Context(), domain, func(d *models.Domain, pdns *powerdns.Client) error {
-		if d.ReconciliationCode() != "" {
-			return errors.New("unfinished delegation")
+	err := h.withDNSSECUpdate(c.Request.Context(), domain, true, func(d *models.Domain, pdns *powerdns.Client) error {
+		// Prevent local signing without an accessible parent that can hold DS.
+		if _, err := pdns.GetZoneInfo(d.RootDomain.Domain); err != nil {
+			return errDNSSECUnsupported
 		}
 		nameservers := ensureCanonicalNS(plugins.DefaultNS(h.cfg, d.RootDomain))
 		if err := ensureDomainZone(pdns, d, nameservers); err != nil {
@@ -1029,6 +1029,10 @@ func (h *DomainHandler) EnableDomainDNSSEC(c *gin.Context) {
 		}
 		return nil
 	})
+	if errors.Is(err, errDNSSECUnsupported) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errDNSSECUnsupported.Error(), "can_enable": false})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "Could not confirm DNSSEC activation. Refresh the domain status."})
 		return
@@ -1056,7 +1060,7 @@ func (h *DomainHandler) DisableDomainDNSSEC(c *gin.Context) {
 		return
 	}
 
-	err := h.withDNSSECUpdate(c.Request.Context(), domain, func(d *models.Domain, pdns *powerdns.Client) error {
+	err := h.withDNSSECUpdate(c.Request.Context(), domain, false, func(d *models.Domain, pdns *powerdns.Client) error {
 		// Keep the registration locked until both steps finish, so a
 		// concurrent repair cannot republish DS between them.
 		if !plugins.RemoteParent(d.RootDomain) {
@@ -2418,7 +2422,10 @@ func (h *DomainHandler) DeleteRootDomain(c *gin.Context) {
 // rootDomainDNSSECStatus 汇总根域名 zone 的 DNSSEC 状态。
 // 根域名的 DS 需要由管理员手动配置到上级注册商，因此这里返回 DS 内容供复制。
 func (h *DomainHandler) rootDomainDNSSECStatus(rootDomain *models.RootDomain) gin.H {
+	supported := plugins.DNSSECSupported(h.db, h.cfg, rootDomain)
 	status := gin.H{
+		"supported":   supported,
+		"can_enable":  supported,
 		"domain":      rootDomain.Domain,
 		"zone_exists": false,
 		"enabled":     false,
@@ -2427,11 +2434,16 @@ func (h *DomainHandler) rootDomainDNSSECStatus(rootDomain *models.RootDomain) gi
 	}
 	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, rootDomain, h.pdns)
 	if resolveErr != nil {
-		status["error"] = resolveErr.Error()
+		status["can_enable"] = false
+		status["error"] = "DNS provider unavailable"
 		return status
 	}
 	zone, err := pdns.GetZoneInfo(rootDomain.Domain)
 	if err != nil {
+		if !powerdns.IsNotFound(err) {
+			status["can_enable"] = false
+			status["error"] = "Could not read signing status"
+		}
 		return status
 	}
 	status["zone_exists"] = true
@@ -2477,6 +2489,10 @@ func (h *DomainHandler) GetRootDomainDNSSEC(c *gin.Context) {
 		return
 	}
 	status := h.rootDomainDNSSECStatus(&rootDomain)
+	if status["error"] != nil {
+		c.JSON(http.StatusBadGateway, status)
+		return
+	}
 	delegationRepairMu.Lock()
 	if st := delegationRepairStatus[rootDomain.ID]; st != nil {
 		copyStatus := *st
@@ -2499,30 +2515,43 @@ func (h *DomainHandler) EnableRootDomainDNSSEC(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if !rootDomain.UseDefaultNameservers {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Root domain is served by external nameservers; DNSSEC must be configured there"})
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 45*time.Second)
+	defer cancel()
+	err := h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// A concurrent admin edit must not change the binding between checking
+		// support and sending the authoritative zone mutation.
+		var current models.RootDomain
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, rootDomain.ID).Error; err != nil {
+			return err
+		}
+		if current.Domain != rootDomain.Domain || !plugins.DNSSECSupported(tx, h.cfg, &current) {
+			return errDNSSECUnsupported
+		}
+		pdns, err := plugins.DNSForRoot(tx, h.cfg, &current, h.pdns)
+		if err != nil {
+			return err
+		}
+		pdns = pdns.WithContext(ctx)
+		var nameservers []string
+		_ = json.Unmarshal([]byte(current.Nameservers), &nameservers)
+		if len(nameservers) == 0 {
+			nameservers = plugins.DefaultNS(h.cfg, &current)
+		}
+		if err := pdns.EnsureZone(current.Domain, ensureCanonicalNS(nameservers)); err != nil {
+			return err
+		}
+		if err := pdns.EnableDNSSEC(current.Domain); err != nil {
+			return err
+		}
+		rootDomain = current
+		return nil
+	})
+	if errors.Is(err, errDNSSECUnsupported) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errDNSSECUnsupported.Error(), "can_enable": false})
 		return
 	}
-
-	pdns, resolveErr := plugins.DNSForRoot(h.db, h.cfg, &rootDomain, h.pdns)
-	if resolveErr != nil {
-		pluginResult(c, resolveErr)
-		return
-	}
-	var nameservers []string
-	if rootDomain.Nameservers != "" {
-		_ = json.Unmarshal([]byte(rootDomain.Nameservers), &nameservers)
-	}
-	if len(nameservers) == 0 {
-		nameservers = plugins.DefaultNS(h.cfg, &rootDomain)
-	}
-	if err := pdns.EnsureZone(rootDomain.Domain, ensureCanonicalNS(nameservers)); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to prepare DNS zone: " + err.Error()})
-		return
-	}
-
-	if err := pdns.EnableDNSSEC(rootDomain.Domain); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to enable DNSSEC: " + err.Error()})
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Could not confirm DNSSEC activation. Refresh the root domain status."})
 		return
 	}
 
@@ -2553,6 +2582,8 @@ func (h *DomainHandler) DisableRootDomainDNSSEC(c *gin.Context) {
 		"message":     fmt.Sprintf("DNSSEC disabled for %s", rootDomain.Domain),
 		"domain":      rootDomain.Domain,
 		"zone_exists": true,
+		"supported":   plugins.DNSSECSupported(h.db, h.cfg, &rootDomain),
+		"can_enable":  plugins.DNSSECSupported(h.db, h.cfg, &rootDomain),
 		"enabled":     false,
 		"keys":        []interface{}{},
 		"ds_records":  []string{},

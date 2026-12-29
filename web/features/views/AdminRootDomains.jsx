@@ -86,6 +86,8 @@ export default observer(function AdminRootDomains(props) {
     orphanCleanup: null,
     zoneExists: false,
     enabled: false,
+    known: false,
+    canEnable: false,
     keys: [],
     dsRecords: [],
   })
@@ -297,7 +299,7 @@ export default observer(function AdminRootDomains(props) {
   const fetchDNSSECStatuses = async () => {
     await Promise.all(
       rootDomains.value
-        .filter((d) => localRoot(d) && !d.parent_plugin_id && d.use_default_nameservers !== false)
+        .filter((d) => localRoot(d) && !d.parent_plugin_id)
         .map(async (d) => {
           try {
             const response = await axios.get(`/api/admin/root-domains/${d.id}/dnssec`)
@@ -316,9 +318,11 @@ export default observer(function AdminRootDomains(props) {
   const dnssecBadgeText = (id) => {
     const status = dnssecStatuses.value[id]
     if (!status) return t('uiAdmin1.rootDomains.dnssecUnknown')
-    return status.enabled ? t('uiAdmin1.rootDomains.dnssecSigned') : t('uiAdmin1.rootDomains.dnssecUnsigned')
+    return status.enabled ? t('uiAdmin1.rootDomains.dnssecSigned') : status.can_enable === true ? t('uiAdmin1.rootDomains.dnssecUnsigned') : label('未支持', 'Unsupported')
   }
   const applyRootDNSSEC = (data) => {
+    dnssecState.value.known = !data.error
+    dnssecState.value.canEnable = !data.error && data.can_enable === true
     dnssecState.value.zoneExists = !!data.zone_exists
     dnssecState.value.enabled = !!data.enabled
     dnssecState.value.keys = data.keys || []
@@ -333,6 +337,12 @@ export default observer(function AdminRootDomains(props) {
     dnssecDomain.value = domain
     showDNSSECModal.value = true
     dnssecState.value.loading = true
+    dnssecState.value.known = false
+    dnssecState.value.canEnable = false
+    dnssecState.value.enabled = false
+    dnssecState.value.zoneExists = false
+    dnssecState.value.keys = []
+    dnssecState.value.dsRecords = []
     dnssecState.value.repair = null
     dnssecState.value.orphanCleanup = null
     orphans.value = {
@@ -343,6 +353,7 @@ export default observer(function AdminRootDomains(props) {
     }
     try {
       const response = await axios.get(`/api/admin/root-domains/${domain.id}/dnssec`)
+      if (dnssecDomain.value?.id !== domain.id) return
       applyRootDNSSEC(response.data)
       if (response.data.repair?.running || response.data.orphan_cleanup?.running) pollRepair(domain.id)
     } catch (error) {
@@ -358,7 +369,7 @@ export default observer(function AdminRootDomains(props) {
   }
   const toggleRootDNSSEC = async () => {
     const domain = dnssecDomain.value
-    if (!domain) return
+    if (!domain || !dnssecState.value.known || dnssecState.value.submitting || (!dnssecState.value.enabled && !dnssecState.value.canEnable)) return
     if (dnssecState.value.enabled) {
       if (
         !await confirmDialog(
@@ -375,7 +386,11 @@ export default observer(function AdminRootDomains(props) {
       applyRootDNSSEC(response.data)
       toast.success(response.data.message || `DNSSEC ${action}d`)
     } catch (error) {
+      dnssecState.value.known = false
+      dnssecState.value.canEnable = false
       toast.error(error.response?.data?.error || 'DNSSEC operation failed')
+      try { if (dnssecDomain.value?.id === domain.id) applyRootDNSSEC((await axios.get(`/api/admin/root-domains/${domain.id}/dnssec`)).data) }
+      catch { /* Do not present an unverified capability or status. */ }
     } finally {
       dnssecState.value.submitting = false
     }
@@ -513,7 +528,7 @@ export default observer(function AdminRootDomains(props) {
                         </Link>
                       </td>
                       <td data-label={t('uiAdmin1.rootDomains.columns.dnssec')} className="whitespace-nowrap">
-                        {localRoot(domain) && !domain.parent_plugin_id && domain.use_default_nameservers !== false ? (
+                        {localRoot(domain) && !domain.parent_plugin_id ? (
                           <button
                             type="button"
                             title={t('uiAdmin1.rootDomains.manageDnssec')}
@@ -979,12 +994,12 @@ export default observer(function AdminRootDomains(props) {
                     <StatusDot
                       tone={dnssecState.value.enabled ? 'ok' : 'muted'}
                       label={
-                        dnssecState.value.enabled
+                        !dnssecState.value.known ? t('uiAdmin1.rootDomains.dnssecUnknown') : dnssecState.value.enabled
                           ? t('uiAdmin1.rootDomains.dnssecSigned')
-                          : t('uiAdmin1.rootDomains.dnssecUnsigned')
+                          : dnssecState.value.canEnable ? t('uiAdmin1.rootDomains.dnssecUnsigned') : label('未支持', 'Unsupported')
                       }
                     />
-                    <button
+                    {dnssecState.value.known && (dnssecState.value.enabled || dnssecState.value.canEnable) && <button
                       type="button"
                       disabled={dnssecState.value.submitting}
                       onClick={toggleRootDNSSEC}
@@ -1002,9 +1017,9 @@ export default observer(function AdminRootDomains(props) {
                             : t('uiAdmin1.rootDomains.dnssec.enable')}
                         </span>
                       )}
-                    </button>
+                    </button>}
                   </div>
-                  {!dnssecState.value.zoneExists ? (
+                  {dnssecState.value.known && !dnssecState.value.zoneExists ? (
                     <div className="alert alert-warning items-start text-sm">
                       <TriangleAlert size={16} strokeWidth={1.5} className="mt-0.5 shrink-0" />
                       <span>{t('uiAdmin1.rootDomains.dnssec.zoneMissing')}</span>

@@ -189,3 +189,12 @@ Noxc 开放接口支持主动释放名称；合作专用接口只支持重设委
 管理员可在插件卡片「设置图标」中选择内置图标或上传 PNG（最多 64 KiB、宽高均不超过 256）。PNG 由后端重新解码并等比缩至最长边 64 像素，只保存像素，不保留原文件或元数据，不加载远程 URL、SVG 或 HTML。图标是面向用户的公开品牌素材，不要上传私密图片。选择「默认」恢复清单图标或驱动默认图标。设置适用于原生 OAuth、DNS/委派/NS 预设和声明 `dns.nameservers` 的 WASM：登录按钮、站点或个人 NS 选择器、管理及个人卡片显示对应图标。管理员对 WASM 图标的修改绑定当前 digest；图标不修改包、配置密文、OAuth 身份、启停或授权。
 
 - [Host-owned registrar and OAuth backend adapter packages (API 3.0)](backend-adapters.md): installation, exact HTTP contract, checkout fields, credential custody and readback.
+
+
+### DNSSEC 能力声明
+
+对于 schema v1 的 `powerdns-v1` 权威托管插件，确认其服务器和数据库后端实际支持 DNSSEC 签名及 DS RRset 操作后，可在插件清单中明确声明 `"dnssec": true`。省略或写 `false` 均表示没有声明支持；旧清单默认不提供新建 DNSSEC 签名的入口。内置本地权威服务无插件清单，沿用原有能力。
+
+此声明不能为其他驱动新增实现。当前注册商（Zerexa、Noxc、WASM/FreeDNS）及远端父区委派（Cloudflare、DNSPod）适配器没有宿主可用的 DS 写入/撤销接口，因此即使子区 PowerDNS 能签名，也不会提供新开启 DNSSEC 的按钮/API。WASM 不因自定义属性获得 DNSSEC 权限。管理员在受支持的本地根区仍需到注册商发布根域 DS，父区尚未签名时不会宣称信任链完整。
+
+已有签名即使失去新开启资格仍能查看；停用时必须先移除父区 DS（远端父区须到原服务商移除并等待 TTL），已有本地签名的 DS 修复机制继续维护，不会因新能力规则删除已有记录。域名状态接口分别返回 `supported`（宿主实现与绑定能力）、`can_enable`（当前域名状态、父区可读性允许新开启）和 `enabled`（实际子区签名状态）。缺省能力视为未声明，而不是自动开启。

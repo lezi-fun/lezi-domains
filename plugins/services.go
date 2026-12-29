@@ -296,6 +296,23 @@ func DefaultNS(cfg *config.Config, root *models.RootDomain) []string {
 
 var ErrDNSUnavailable = errors.New("DNS provider unavailable")
 
+// DNSSECSupported is the host's actual implemented capability, not a
+// promise based on a plugin name or an upstream's ability to accept NS.
+// Remote parent adapters have no DS publishing/removal contract today.
+func DNSSECSupported(db *gorm.DB, cfg *config.Config, root *models.RootDomain) bool {
+	if root == nil || RemoteParent(root) || !root.UseDefaultNameservers {
+		return false
+	}
+	if root.DNSPluginID == "" {
+		return true
+	}
+	p, err := Get(db, cfg, root.DNSPluginID)
+	// Paused configured PowerDNS bindings still serve existing zones; pausing
+	// does not revoke the already installed provider's signing capability.
+	return err == nil && p.Configured && p.Kind == DNS && p.Manifest.Driver == PowerDNSV1 &&
+		p.Manifest.DNSSEC && len(DefaultNS(cfg, root)) > 0
+}
+
 // DNSForRoot never falls back to the local server for an explicit binding.
 // Pausing a server closes new bindings but does not strand existing zones.
 func DNSForRoot(db *gorm.DB, cfg *config.Config, root *models.RootDomain, local *powerdns.Client) (*powerdns.Client, error) {

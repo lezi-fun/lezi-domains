@@ -45,7 +45,7 @@ func dsCoverage(keys []powerdns.CryptoKey, published []powerdns.Record) (matched
 
 // Serialize DS maintenance with enable, disable, NS changes and domain reuse.
 // Re-read the registration and its DNS provider under the same row locks.
-func (h *DomainHandler) withDNSSECUpdate(ctx context.Context, before *models.Domain, update func(*models.Domain, *powerdns.Client) error) error {
+func (h *DomainHandler) withDNSSECUpdate(ctx context.Context, before *models.Domain, enabling bool, update func(*models.Domain, *powerdns.Client) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	return h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -62,6 +62,9 @@ func (h *DomainHandler) withDNSSECUpdate(ctx context.Context, before *models.Dom
 			return err
 		}
 		d.RootDomain = &root
+		if enabling && (!canAutoPublishDS(&d) || !plugins.DNSSECSupported(tx, h.cfg, &root)) {
+			return errDNSSECUnsupported
+		}
 		client, err := plugins.DNSForDomain(tx, h.cfg, &d, h.pdns)
 		if err != nil {
 			return err
@@ -69,6 +72,8 @@ func (h *DomainHandler) withDNSSECUpdate(ctx context.Context, before *models.Dom
 		return update(&d, client.WithContext(ctx))
 	})
 }
+
+var errDNSSECUnsupported = errors.New("DNSSEC is not supported for this domain")
 
 func canAutoPublishDS(d *models.Domain) bool {
 	root := d.RootDomain
@@ -79,7 +84,7 @@ func canAutoPublishDS(d *models.Domain) bool {
 // Only repair a signed child whose *live* parent delegation still leads to
 // this service. This path never creates a zone, enables signing or changes NS.
 func (h *DomainHandler) reconcileDS(ctx context.Context, candidate *models.Domain, binding string) error {
-	return h.withDNSSECUpdate(ctx, candidate, func(d *models.Domain, pdns *powerdns.Client) error {
+	return h.withDNSSECUpdate(ctx, candidate, false, func(d *models.Domain, pdns *powerdns.Client) error {
 		if !canAutoPublishDS(d) || d.RootDomain.DNSPluginID != binding {
 			return nil
 		}

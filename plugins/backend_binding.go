@@ -34,7 +34,7 @@ func parseStoredManifest(data []byte) (Manifest, error) {
 	if json.Unmarshal(data, &m) != nil || m.BackendKind() == "" {
 		return Parse(data)
 	}
-	if len(m.BackendDigest) != 64 || m.Backend == nil || !m.Backend.Valid(m.BackendKind()) {
+	if m.DNSSEC || len(m.BackendDigest) != 64 || m.Backend == nil || !m.Backend.Valid(m.BackendKind()) {
 		return Manifest{}, ErrSettings
 	}
 	if _, err := hex.DecodeString(m.BackendDigest); err != nil {
