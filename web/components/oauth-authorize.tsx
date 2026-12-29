@@ -4,7 +4,7 @@ import Image from 'next/image'
 import mark from '../public/brand/lezidomain-mark.png'
 import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
-import { LoaderCircle, ShieldCheck } from 'lucide-react'
+import { LoaderCircle, ShieldCheck, X } from 'lucide-react'
 import { api, errorText } from '@/lib/api'
 import { useUi } from './providers'
 import './account.css'
@@ -77,7 +77,7 @@ export function OAuthAuthorize({ params }: { params: OAuthAuthorizeParams }) {
               <span>{t('授权并继续', 'Authorize and continue')}</span>
             </button>
             <button type="button" className="button button-quiet login-action" disabled={busy} onClick={() => decide('deny')}>
-              <span>{t('取消', 'Cancel')}</span>
+              <X size={20} aria-hidden /><span>{t('取消', 'Cancel')}</span>
             </button>
           </>}
     </div>
