@@ -1,14 +1,35 @@
 // An enable switch is not a host permission grant. Keep the legacy compute-only
 // mode distinct from tasks and from privileged packages, including in DNS pickers.
+// API 3 adapters specify a wire protocol, not arbitrary network access. The
+// FreeDNS host multiplexes four operations on the same exact endpoint; it
+// cannot release a domain. Keep unknown protocols fail-closed at review.
+function describeBackend(manifest, capabilities, flags) {
+  const spec=manifest.backend, kind=capabilities?.[0], ep=spec?.endpoints
+  if(!['backend.registrar','backend.oauth','backend.payment'].includes(kind)||!Array.isArray(capabilities)||capabilities.length!==1||!spec||!ep||Array.isArray(ep)||typeof ep!=='object'||
+    !flags||typeof flags!=='object'||Array.isArray(flags)||Object.entries(flags).some(([k,v])=>!['storage','domain_read','secrets','authorization'].includes(k)||v!==false))return null
+  if(Object.keys(spec).some(k=>!['endpoints','suffixes','protocol','callback_verification','field_aliases','order_schema'].includes(k)))return null
+  if(spec.callback_verification!==undefined && (kind!=='backend.payment'||spec.callback_verification!=='guest'))return null
+  const freeDNS=spec.protocol==='freedns-v1' && kind==='backend.registrar'
+  if(spec.protocol!==undefined && !freeDNS)return null
+  const ops=freeDNS?{api:'GET / POST'}:{
+    'backend.registrar':{state:'GET',create:'POST',set_ns:'POST',release:'POST'},
+    'backend.oauth':{authorize:'GET',token:'POST',userinfo:'GET'},
+    'backend.payment':{create:'POST',verify:'POST'},
+  }[kind]
+  if(!ops||Object.keys(ops).length!==Object.keys(ep).length||Object.keys(ops).some(k=>{
+    try{
+      if(!Object.hasOwn(ep,k)||typeof ep[k]!=='string')return true
+      const u=new URL(ep[k])
+      return u.protocol!=='https:'||u.username||u.password||u.port||u.search||u.hash||u.origin+u.pathname!==ep[k]
+    }catch{return true}
+  }))return null
+  return {backend:kind,freeDNS,operations:Object.entries(ops).map(([key,method])=>({key,method,url:ep[key]})),task:false,dns:false,network:[],writes:[],storage:false,domain:false,requested:true,host:true}
+}
+
 export function permissionsFor(manifest) {
   const capabilities = manifest?.capabilities
   const flags = manifest?.permissions === undefined ? {} : manifest.permissions
-  if(manifest?.host_api==='3.0.0'){
-    const kind=capabilities?.[0], ep=manifest.backend?.endpoints
-    const ops={'backend.registrar':{state:'GET',create:'POST',set_ns:'POST',release:'POST'},'backend.oauth':{authorize:'GET',token:'POST',userinfo:'GET'},'backend.payment':{create:'POST',verify:'POST'}}[kind]
-    if(!ops||capabilities.length!==1||!ep||Object.keys(ops).length!==Object.keys(ep).length||Object.entries(ops).some(([k])=>typeof ep[k]!=='string'||!/^https:\/\//.test(ep[k])))return null
-    return {backend:kind,operations:Object.entries(ops).map(([key,method])=>({key,method,url:ep[key]})),task:false,dns:false,network:[],writes:[],storage:false,domain:false,requested:true,host:true}
-  }
+  if(manifest?.host_api==='3.0.0')return describeBackend(manifest,capabilities,flags)
   const legacy=['2.0.0','^2.0.0'].includes(manifest?.host_api)
   const secretAPI=['2.3.0','^2.3.0'].includes(manifest?.host_api)
   const writeAPI=secretAPI || ['2.2.0','^2.2.0'].includes(manifest?.host_api)

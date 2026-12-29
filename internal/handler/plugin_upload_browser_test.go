@@ -10,11 +10,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,7 +151,67 @@ func TestPluginUploadBrowserE2E(t *testing.T) {
 		}
 		c.Status(404)
 	})
-	srv := &http.Server{Handler: r, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
+	// Simulate loss after the actual Go handler commits. Browser network
+	// interception cannot reliably replay multipart file bytes.
+	var fault atomic.Int32
+	admin.PUT("/test-upload-mode", func(c *gin.Context) {
+		var input struct {
+			Mode string `json:"mode"`
+		}
+		if c.ShouldBindJSON(&input) != nil {
+			c.AbortWithStatus(400)
+			return
+		}
+		switch input.Mode {
+		case "future-review":
+			fault.Store(1)
+		case "lose-committed-reply":
+			fault.Store(2)
+		default:
+			c.AbortWithStatus(400)
+			return
+		}
+		c.Status(204)
+	})
+	withFaults := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mode := fault.Load()
+		if mode != 0 && req.URL.Path == "/api/admin/wasm-plugins" && req.Header.Get("Authorization") == "Bearer "+token {
+			if mode == 3 && req.Method == "GET" && fault.CompareAndSwap(3, 0) {
+				w.WriteHeader(503)
+				return
+			}
+			if req.Method == "POST" {
+				rec := httptest.NewRecorder()
+				r.ServeHTTP(rec, req)
+				w.Header().Set("Content-Type", "application/json")
+				if mode == 1 && rec.Code == 428 && fault.CompareAndSwap(1, 0) {
+					var v struct {
+						Code   string                 `json:"code"`
+						Review wasmstore.ImportReview `json:"review"`
+					}
+					if e := json.Unmarshal(rec.Body.Bytes(), &v); e != nil || v.Review.Manifest.Backend == nil {
+						t.Error("malformed real review")
+						w.WriteHeader(500)
+						return
+					}
+					v.Review.Manifest.Backend.Protocol = "future-v9"
+					w.WriteHeader(428)
+					json.NewEncoder(w).Encode(v)
+					return
+				}
+				if mode == 2 && rec.Code == 201 && fault.CompareAndSwap(2, 3) {
+					w.WriteHeader(502)
+					fmt.Fprint(w, `{"error":"fixture lost committed reply"}`)
+					return
+				}
+				w.WriteHeader(rec.Code)
+				w.Write(rec.Body.Bytes())
+				return
+			}
+		}
+		r.ServeHTTP(w, req)
+	})
+	srv := &http.Server{Handler: withFaults, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
 	go srv.Serve(listener)
 	defer srv.Close()
 	files, large := largeGuest(t)
@@ -164,6 +226,18 @@ func TestPluginUploadBrowserE2E(t *testing.T) {
 	write("review.ldplugin", review)
 	for _, name := range []string{"plugin.wasm", "manifest.json", "config.schema.json", "user-config.schema.json"} {
 		write("risk-"+name, reviewFiles[name])
+	}
+	// Use a native file path rather than serializing a 16 MiB+1 JS Buffer
+	// over the Playwright protocol just to exercise the client size gate.
+	tooLarge, err := os.Create(filepath.Join(tmp, "too-big.wasm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tooLarge.Truncate(int64(wasmplugin.MaxWASMSize) + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = tooLarge.Close(); err != nil {
+		t.Fatal(err)
 	}
 	write("big-module.wasm", large)
 	archive, err := wasmplugin.PackRaw(large, files["manifest.json"], files["config.schema.json"], files["user-config.schema.json"])

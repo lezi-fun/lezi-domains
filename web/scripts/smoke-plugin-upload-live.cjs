@@ -28,6 +28,46 @@ async function main(){
   const go=p=>page.goto(new URL(p,origin).href,{waitUntil:'domcontentloaded'})
   const dlg=page.locator('dialog.plugin-modal[open]'),btn=(p,n)=>p.getByRole('button',{name:n,exact:true}),card=n=>page.getByRole('article',{name:n,exact:true})
   await go('/admin/plugins')
+  // Regression for the FreeDNS single-endpoint registrar. This exact bundle
+  // previously obtained a legitimate 428 which the UI called "unknown".
+  const fdFile=join(__dirname,'../../plugins/wasmplugin/examples/backend-adapter/freedns.ldplugin')
+  const chooseFD=async()=>{await btn(page,'上传插件').click();await dlg.locator('input[name=file]').setInputFiles(fdFile)}
+  const fdStatus=async()=>(await(await page.request.get(registry,{headers:header})).json()).plugins.find(p=>p.manifest.id==='freedns-registry')
+  assert(!await fdStatus())
+  await chooseFD()
+  await btn(dlg,'安装插件').click()
+  await dlg.getByRole('heading',{name:'核对插件权限'}).waitFor()
+  await dlg.getByText('https://dash.freedns.my/api.php',{exact:true}).waitFor()
+  await dlg.getByText(/GET 核对委派与解析记录，POST/).waitFor()
+  assert(await btn(dlg,'确认安装').isDisabled());assert(!await fdStatus())
+  await btn(dlg,'取消安装').click();assert(!await fdStatus())
+  // A future host protocol must neither be acknowledged nor mislabeled as a
+  // transport failure. The synthetic change affects only the preview response.
+  const mode=async value=>assert.equal((await page.request.put(api('admin/test-upload-mode'),{headers:header,data:{mode:value}})).status(),204)
+  await mode('future-review');await chooseFD();await btn(dlg,'安装插件').click()
+  await dlg.getByRole('alert').getByText(/要求先审核权限/).waitFor()
+  assert.equal(await btn(dlg,'确认安装').count(),0)
+  await btn(dlg,'取消').click()
+  assert(!await fdStatus())
+  // Commit the real local installation, lose its response, and temporarily
+  // fail the first list read. Recheck and duplicate select must send no POST.
+  let posts=0
+  const countWrites=req=>{if(req.url()===registry&&req.method()==='POST')posts++}
+  page.on('request',countWrites)
+  await mode('lose-committed-reply')
+  await chooseFD();await btn(dlg,'安装插件').click();await dlg.getByRole('checkbox').check();await btn(dlg,'确认安装').click()
+  await dlg.getByRole('heading',{name:'核对插件安装'}).waitFor()
+  await dlg.getByText(/目前无法读取模块列表/).waitFor()
+  assert.equal(posts,2);assert(await fdStatus())
+  assert.equal(await btn(dlg,'安装插件').count(),0)
+  await btn(dlg,'重新核对列表').click();await dlg.waitFor({state:'hidden'})
+  await card('FreeDNS').waitFor()
+  assert.equal(posts,2);const installedFD=await fdStatus()
+  assert.equal(installedFD.enabled,false);assert(!installedFD.host_admin_granted)
+  await chooseFD();await btn(dlg,'安装插件').click();await dlg.waitFor({state:'hidden'})
+  assert.equal(posts,2,'the exact duplicate already in the list needs only GET')
+  page.off('request',countWrites)
+  console.log('PASS: FreeDNS registrar upload review + cancellation, unknown protocol fail-closed, lost 201 and failed initial GET recovered with GET only, duplicate without POST; registry entry paused.')
   const reviewUpload=async()=>{await btn(page,'上传插件').click();await dlg.locator('input[name=file]').setInputFiles(join(dir,'review.ldplugin'));await btn(dlg,'安装插件').click();await dlg.getByRole('heading',{name:'核对插件权限'}).waitFor()}
   const installedReview=async()=>(await (await page.request.get(registry,{headers:header})).json()).plugins.find(p=>p.manifest.id==='review-browser')
   const fileDigest=require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync(join(dir,'review.ldplugin'))).digest('hex')
@@ -76,7 +116,7 @@ async function main(){
 
   await btn(page,'上传插件').click()
   const pick=dlg.locator('input[name=file]')
-  await pick.setInputFiles({name:'too-big.wasm',mimeType:'application/wasm',buffer:Buffer.alloc(16*1024*1024+1)})
+  await pick.setInputFiles(join(dir,'too-big.wasm'))
   assert(await btn(dlg,'安装插件').isDisabled());await dlg.getByRole('alert').getByText(/16 MiB/).waitFor()
   assert(statSync(join(dir,'big-module.wasm')).size>10*1024*1024)
   await pick.setInputFiles(join(dir,'big-module.wasm'));assert(await btn(dlg,'安装插件').isDisabled())
