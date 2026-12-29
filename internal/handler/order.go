@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"opendomain/plugins"
 	"strconv"
 	"time"
 
@@ -189,6 +190,12 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 	// 构建完整域名
 	fullDomain := fmt.Sprintf("%s.%s", req.Subdomain, rootDomain.Domain)
 
+	orderNumber := h.generateOrderNumber()
+	registrarSnapshot, snapErr := plugins.PrepareRegistrar(h.db, h.cfg, &rootDomain, userID, req.Subdomain, req.Registrar, orderNumber)
+	if snapErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": snapErr.Error()})
+		return
+	}
 	// 检查域名是否已被注册
 	var existingDomain models.Domain
 	if err := h.db.Where("full_domain = ?", fullDomain).First(&existingDomain).Error; err == nil {
@@ -268,9 +275,6 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 
 	finalPrice := math.Max(0, basePrice-discountAmount)
 
-	// 生成订单号
-	orderNumber := h.generateOrderNumber()
-
 	// 设置年数：如果是lifetime，使用100年满足数据库约束
 	years := req.Years
 	if req.IsLifetime {
@@ -279,20 +283,21 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 
 	// 创建订单（15分钟后过期）
 	order := &models.Order{
-		OrderNumber:    orderNumber,
-		UserID:         userID,
-		Subdomain:      req.Subdomain,
-		RootDomainID:   req.RootDomainID,
-		FullDomain:     fullDomain,
-		Years:          years,
-		IsLifetime:     req.IsLifetime,
-		BasePrice:      basePrice,
-		DiscountAmount: discountAmount,
-		FinalPrice:     finalPrice,
-		CouponID:       couponID,
-		CouponCode:     couponCode,
-		Status:         "pending",
-		ExpiresAt:      timeutil.Now().Add(15 * time.Minute),
+		RegistrarSnapshot: registrarSnapshot,
+		OrderNumber:       orderNumber,
+		UserID:            userID,
+		Subdomain:         req.Subdomain,
+		RootDomainID:      req.RootDomainID,
+		FullDomain:        fullDomain,
+		Years:             years,
+		IsLifetime:        req.IsLifetime,
+		BasePrice:         basePrice,
+		DiscountAmount:    discountAmount,
+		FinalPrice:        finalPrice,
+		CouponID:          couponID,
+		CouponCode:        couponCode,
+		Status:            "pending",
+		ExpiresAt:         timeutil.Now().Add(15 * time.Minute),
 	}
 
 	if err := h.db.WithContext(c.Request.Context()).Create(order).Error; err != nil {

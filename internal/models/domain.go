@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"time"
 
 	"gorm.io/gorm"
@@ -8,29 +9,31 @@ import (
 
 // RootDomain 根域名模型
 type RootDomain struct {
-	ID                    uint      `gorm:"primarykey" json:"id"`
-	Domain                string    `gorm:"size:100;not null;uniqueIndex" json:"domain"`
-	Description           *string   `json:"description,omitempty"`
-	Nameservers           string    `gorm:"type:text;not null" json:"nameservers"` // JSON array as text
-	UseDefaultNameservers bool      `gorm:"default:true" json:"use_default_nameservers"`
-	IsActive              bool      `gorm:"default:true" json:"is_active"`
-	IsHot                 bool      `gorm:"default:false" json:"is_hot"`
-	IsNew                 bool      `gorm:"default:false" json:"is_new"`
-	Priority              int       `gorm:"default:0" json:"priority"`
-	MinLength             int       `gorm:"default:3" json:"min_length"`
-	MaxLength             int       `gorm:"default:63" json:"max_length"`
-	RegistrationCount     int       `gorm:"default:0" json:"registration_count"`
-	PricePerYear          *float64  `gorm:"type:decimal(10,2)" json:"price_per_year,omitempty"`
-	LifetimePrice         *float64  `gorm:"type:decimal(10,2)" json:"lifetime_price,omitempty"`
-	IsFree                bool      `gorm:"default:true" json:"is_free"`
-	MinUserLevel          string    `gorm:"size:20;default:normal" json:"min_user_level"` // normal/basic/member/regular/leader
-	Provider              string    `gorm:"size:20;default:local" json:"provider"`        // local 或插件 ID
-	DNSPluginID           string    `gorm:"column:dns_plugin_id;size:20;not null;default:''" json:"dns_plugin_id,omitempty"`
-	ParentPluginID        string    `gorm:"column:parent_plugin_id;size:20;not null;default:''" json:"parent_plugin_id,omitempty"`
-	ProviderName          string    `gorm:"-" json:"provider_name,omitempty"`
-	ProviderPaused        bool      `gorm:"-" json:"provider_paused,omitempty"`
-	CreatedAt             time.Time `json:"created_at"`
-	UpdatedAt             time.Time `json:"updated_at"`
+	ID                    uint            `gorm:"primarykey" json:"id"`
+	Domain                string          `gorm:"size:100;not null;uniqueIndex" json:"domain"`
+	Description           *string         `json:"description,omitempty"`
+	Nameservers           string          `gorm:"type:text;not null" json:"nameservers"` // JSON array as text
+	UseDefaultNameservers bool            `gorm:"default:true" json:"use_default_nameservers"`
+	IsActive              bool            `gorm:"default:true" json:"is_active"`
+	IsHot                 bool            `gorm:"default:false" json:"is_hot"`
+	IsNew                 bool            `gorm:"default:false" json:"is_new"`
+	Priority              int             `gorm:"default:0" json:"priority"`
+	MinLength             int             `gorm:"default:3" json:"min_length"`
+	MaxLength             int             `gorm:"default:63" json:"max_length"`
+	RegistrationCount     int             `gorm:"default:0" json:"registration_count"`
+	PricePerYear          *float64        `gorm:"type:decimal(10,2)" json:"price_per_year,omitempty"`
+	LifetimePrice         *float64        `gorm:"type:decimal(10,2)" json:"lifetime_price,omitempty"`
+	IsFree                bool            `gorm:"default:true" json:"is_free"`
+	MinUserLevel          string          `gorm:"size:20;default:normal" json:"min_user_level"` // normal/basic/member/regular/leader
+	Provider              string          `gorm:"size:20;default:local" json:"provider"`        // local 或插件 ID
+	DNSPluginID           string          `gorm:"column:dns_plugin_id;size:20;not null;default:''" json:"dns_plugin_id,omitempty"`
+	ParentPluginID        string          `gorm:"column:parent_plugin_id;size:20;not null;default:''" json:"parent_plugin_id,omitempty"`
+	RegistrarDigest       string          `gorm:"-" json:"registrar_digest,omitempty"`
+	RegistrarSchema       json.RawMessage `gorm:"-" json:"registrar_schema,omitempty"`
+	ProviderName          string          `gorm:"-" json:"provider_name,omitempty"`
+	ProviderPaused        bool            `gorm:"-" json:"provider_paused,omitempty"`
+	CreatedAt             time.Time       `json:"created_at"`
+	UpdatedAt             time.Time       `json:"updated_at"`
 }
 
 // TableName 指定表名
@@ -89,7 +92,12 @@ type DomainSearchRequest struct {
 }
 
 // DomainRegisterRequest 域名注册请求
+type RegistrarInput struct {
+	Digest string          `json:"digest"`
+	Fields json.RawMessage `json:"fields"`
+}
 type DomainRegisterRequest struct {
+	Registrar    *RegistrarInput     `json:"registrar,omitempty"`
 	Subdomain    string              `json:"subdomain" binding:"required,min=3,max=63"`
 	RootDomainID uint                `json:"root_domain_id" binding:"required"`
 	CouponCode   *string             `json:"coupon_code,omitempty"`
@@ -98,11 +106,12 @@ type DomainRegisterRequest struct {
 
 // AdminCreateDomainRequest 管理员为指定用户创建域名请求
 type AdminCreateDomainRequest struct {
-	UserID       uint   `json:"user_id" binding:"required"`
-	Subdomain    string `json:"subdomain" binding:"required,min=1,max=63"`
-	RootDomainID uint   `json:"root_domain_id" binding:"required"`
-	Years        int    `json:"years" binding:"omitempty,min=1,max=10"`
-	IsLifetime   bool   `json:"is_lifetime"`
+	Registrar    *RegistrarInput `json:"registrar,omitempty"`
+	UserID       uint            `json:"user_id" binding:"required"`
+	Subdomain    string          `json:"subdomain" binding:"required,min=1,max=63"`
+	RootDomainID uint            `json:"root_domain_id" binding:"required"`
+	Years        int             `json:"years" binding:"omitempty,min=1,max=10"`
+	IsLifetime   bool            `json:"is_lifetime"`
 }
 
 // DomainResponse 域名响应

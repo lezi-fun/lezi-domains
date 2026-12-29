@@ -97,6 +97,10 @@ func (h *DomainHandler) annotateProviders(roots []models.RootDomain) error {
 		if plugins.External(rd) {
 			plugin := byID[rd.Provider]
 			rd.ProviderName = plugin.Manifest.Name
+			if plugin.Manifest.Backend != nil && plugin.Kind == plugins.Registrar {
+				rd.RegistrarDigest = plugin.Manifest.BackendDigest
+				rd.RegistrarSchema = plugin.Manifest.Backend.OrderSchema
+			}
 			rd.ProviderPaused = plugin.Kind != plugins.Registrar || !plugin.Enabled
 		}
 	}
@@ -396,6 +400,11 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 
 	fullDomain := fmt.Sprintf("%s.%s", req.Subdomain, rootDomain.Domain)
 
+	registrarSnapshot, snapErr := plugins.PrepareRegistrar(h.db, h.cfg, &rootDomain, userID, req.Subdomain, req.Registrar)
+	if snapErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": snapErr.Error()})
+		return
+	}
 	// 检查是否已存在活跃记录（未软删除）
 	var existingDomain models.Domain
 	if err := h.db.Where("full_domain = ?", fullDomain).First(&existingDomain).Error; err == nil {
@@ -462,7 +471,9 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 		usedCoupon = &coupon
 	}
 
-	if !precheckPlugin(c, h.db, h.cfg, &rootDomain, req.Subdomain) {
+	// A previous adapter write may have completed before the host transaction
+	// committed. Fulfillment rechecks owner, intent and NS under the dispatch fence.
+	if registrarSnapshot == "" && !precheckPlugin(c, h.db, h.cfg, &rootDomain, req.Subdomain) {
 		return
 	}
 
@@ -591,7 +602,7 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 			return err
 		}
 
-		if err := plugins.Register(tx, h.cfg, &rootDomain, user.ID, req.Subdomain, true); err != nil {
+		if err := plugins.RegisterWithIntent(tx, h.cfg, &rootDomain, user.ID, req.Subdomain, true, registrarSnapshot, nil); err != nil {
 			return err
 		}
 		// 重新加载域名关联数据
@@ -600,6 +611,8 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 
 	if err != nil {
 		switch {
+		case errors.Is(err, plugins.ErrBackendUnknown):
+			c.JSON(http.StatusConflict, gin.H{"error": plugins.ErrBackendUnknown.Error(), "code": "provider_unconfirmed"})
 		case errors.Is(err, errQuotaExceeded):
 			c.JSON(http.StatusForbidden, gin.H{
 				"error":          "Domain quota exceeded. Please use a coupon or purchase a domain.",
@@ -719,6 +732,29 @@ func (h *DomainHandler) ListMyDomains(c *gin.Context) {
 		return
 	}
 
+	// Only a host-verified public label appears in a domain list, never
+	// manifests, provider credentials, or upstream URLs.
+	roots := make([]models.RootDomain, 0, len(domains))
+	for _, d := range domains {
+		if d.RootDomain != nil {
+			roots = append(roots, *d.RootDomain)
+		}
+	}
+	// Unknown or unavailable registrars must not advertise a transfer which
+	// the host cannot confirm. Local suffixes retain existing transfer support.
+	transferable := make(map[uint]bool, len(roots))
+	if err := h.annotateProviders(roots); err == nil {
+		labels := make(map[uint]string, len(roots))
+		for _, rd := range roots {
+			labels[rd.ID] = rd.ProviderName
+			transferable[rd.ID] = rd.ProviderName != "" && rd.RegistrarDigest == ""
+		}
+		for i := range domains {
+			if rd := domains[i].RootDomain; rd != nil {
+				rd.ProviderName = labels[rd.ID]
+			}
+		}
+	}
 	// 获取域名的扫描摘要
 	domainIDs := make([]uint, len(domains))
 	for i, domain := range domains {
@@ -751,6 +787,7 @@ func (h *DomainHandler) ListMyDomains(c *gin.Context) {
 			"id":                      resp.ID,
 			"user_id":                 resp.UserID,
 			"root_domain_id":          resp.RootDomainID,
+			"can_transfer":            domain.RootDomain != nil && (!plugins.External(domain.RootDomain) || transferable[domain.RootDomainID]) && domain.ReconciliationCode() == "" && domain.Status != "abuse",
 			"subdomain":               resp.Subdomain,
 			"full_domain":             resp.FullDomain,
 			"status":                  resp.Status,
@@ -1681,58 +1718,80 @@ func (h *DomainHandler) TransferDomain(c *gin.Context) {
 		return
 	}
 
-	domainID := c.Param("id")
-
-	var domain models.Domain
-	if err := h.db.First(&domain, domainID).Error; err != nil {
+	domainID, e := strconv.ParseUint(c.Param("id"), 10, 64)
+	if e != nil || domainID == 0 {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Domain not found"})
 		return
 	}
-
-	// 验证所有权
-	if domain.UserID != userID {
-		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
-		return
-	}
-
-	if domain.Status == "abuse" {
-		c.JSON(http.StatusForbidden, gin.H{"error": "This domain has been flagged for abuse. All operations are disabled."})
-		return
-	}
-
 	var req struct {
-		Target string `json:"target" binding:"required"` // Email or username
+		Target string `json:"target" binding:"required"`
 	}
-
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Recipient required"})
 		return
 	}
-
-	// 查找目标用户（通过 email 或 username）
-	var targetUser models.User
-	if err := h.db.Where("email = ? OR username = ?", req.Target, req.Target).First(&targetUser).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Target user not found"})
-		return
-	}
-
-	// 不能转移给自己
-	if targetUser.ID == userID {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Cannot transfer domain to yourself"})
-		return
-	}
-
-	// 执行转移
-	if err := h.db.Model(&domain).Update("user_id", targetUser.ID).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to transfer domain"})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"message":   "Domain transferred successfully",
-		"new_owner": targetUser.Email,
-		"domain":    domain.FullDomain,
+	code := http.StatusInternalServerError
+	var owner models.User
+	var d models.Domain
+	err := h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("RootDomain").First(&d, domainID).Error; e != nil {
+			if errors.Is(e, gorm.ErrRecordNotFound) {
+				code = http.StatusNotFound
+				return errors.New("Domain not found")
+			}
+			return e
+		}
+		if d.UserID != userID {
+			code = http.StatusForbidden
+			return errors.New("Access denied")
+		}
+		if d.Status == "abuse" {
+			code = http.StatusForbidden
+			return errors.New("This domain has been flagged for abuse. All operations are disabled.")
+		}
+		if d.RootDomain == nil || d.ReconciliationCode() != "" {
+			code = http.StatusConflict
+			return errors.New("Registration ownership is not confirmed")
+		}
+		if plugins.External(d.RootDomain) {
+			provider, e := plugins.Get(tx, h.cfg, d.RootDomain.Provider)
+			if e != nil || provider.Kind != plugins.Registrar || provider.Manifest.Backend != nil {
+				// BackendRegistrar ownerRef is tied to the local account. Never just
+				// change user_id: this ABI does not implement confirmed upstream transfer.
+				code = http.StatusConflict
+				return errors.New("The provider does not support verified account transfers")
+			}
+		}
+		if e := tx.Where("email = ? OR username = ?", req.Target, req.Target).First(&owner).Error; e != nil {
+			if errors.Is(e, gorm.ErrRecordNotFound) {
+				code = http.StatusNotFound
+				return errors.New("Target user not found")
+			}
+			return e
+		}
+		if owner.ID == userID {
+			code = http.StatusBadRequest
+			return errors.New("Cannot transfer domain to yourself")
+		}
+		r := tx.Model(&models.Domain{}).Where("id=? AND user_id=?", d.ID, userID).Update("user_id", owner.ID)
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 1 {
+			code = http.StatusConflict
+			return errors.New("Domain ownership changed. Refresh and retry.")
+		}
+		return nil
 	})
+	if err != nil {
+		message := "Failed to transfer domain"
+		if code != http.StatusInternalServerError {
+			message = err.Error()
+		}
+		c.JSON(code, gin.H{"error": message})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "Domain transferred successfully", "new_owner": owner.Email, "domain": d.FullDomain})
 }
 
 // ListAllDomains 管理员：获取所有域名列表（所有用户的域名）
@@ -3069,7 +3128,14 @@ func (h *DomainHandler) AdminCreateDomainForUser(c *gin.Context) {
 		return
 	}
 
-	if !precheckPlugin(c, h.db, h.cfg, &rootDomain, req.Subdomain) {
+	registrarSnapshot, snapErr := plugins.PrepareRegistrar(h.db, h.cfg, &rootDomain, user.ID, req.Subdomain, req.Registrar, "admin")
+	if snapErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": snapErr.Error()})
+		return
+	}
+	// A previous adapter write may have completed before the host transaction
+	// committed. Fulfillment rechecks owner, intent and NS under the dispatch fence.
+	if registrarSnapshot == "" && !precheckPlugin(c, h.db, h.cfg, &rootDomain, req.Subdomain) {
 		return
 	}
 
@@ -3136,7 +3202,7 @@ func (h *DomainHandler) AdminCreateDomainForUser(c *gin.Context) {
 			return err
 		}
 
-		if err := plugins.Register(tx, h.cfg, &rootDomain, user.ID, req.Subdomain, true); err != nil {
+		if err := plugins.RegisterWithIntent(tx, h.cfg, &rootDomain, user.ID, req.Subdomain, true, registrarSnapshot, nil, "admin"); err != nil {
 			return err
 		}
 		return tx.Preload("RootDomain").First(&domain, domain.ID).Error

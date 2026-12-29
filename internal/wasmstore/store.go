@@ -258,7 +258,7 @@ func Install(db *gorm.DB, data []byte, acknowledgement ...string) (string, strin
 	if approved != "" && approved != hash {
 		return "", "", ErrConflict
 	}
-	if p.HostPermissions().Any() && approved == "" {
+	if (p.HostPermissions().Any() || p.Manifest.Backend != nil) && approved == "" {
 		return "", "", &ImportReview{
 			Manifest: p.Manifest, Digest: hash, Personal: p.UserSchema != nil,
 			AdminFields: configFieldNames(p.AdminSchema), UserFields: configFieldNames(p.UserSchema),
@@ -291,6 +291,9 @@ func Install(db *gorm.DB, data []byte, acknowledgement ...string) (string, strin
 		}
 		if res.RowsAffected != 1 {
 			return ErrConflict
+		}
+		if p.Manifest.Backend != nil {
+			return plugins.BindBackend(tx, p.Manifest, hash)
 		}
 		return nil
 	})
@@ -440,6 +443,10 @@ func SetState(tx *gorm.DB, cfg *config.Config, id string, enabled, personal *boo
 	if err != nil {
 		return err
 	}
+	var meta wasmplugin.Manifest
+	if json.Unmarshal([]byte(r.Manifest), &meta) != nil || meta.Backend != nil {
+		return ErrInvalid
+	}
 	change := map[string]any{}
 	if enabled != nil {
 		if *enabled {
@@ -491,7 +498,7 @@ func RemovePersonal(tx *gorm.DB, id string, user uint) error {
 	return tx.Where("user_id = ? AND plugin_id = ?", user, id).Delete(&PersonalRecord{}).Error
 }
 func Uninstall(tx *gorm.DB, id string) error {
-	r, err := locked(tx.Select("id", "enabled", "user_enabled"), id, "UPDATE")
+	r, err := locked(tx.Select("id", "digest", "manifest", "enabled", "user_enabled"), id, "UPDATE")
 	if err != nil {
 		return err
 	}
@@ -504,6 +511,18 @@ func Uninstall(tx *gorm.DB, id string) error {
 	}
 	if n > 0 {
 		return ErrConflict
+	}
+	var meta wasmplugin.Manifest
+	if json.Unmarshal([]byte(r.Manifest), &meta) != nil {
+		return ErrInvalid
+	}
+	if meta.Backend != nil && len(meta.Capabilities) != 1 {
+		return ErrInvalid
+	}
+	if meta.Backend != nil && (meta.Capabilities[0] == wasmplugin.BackendRegistrar || meta.Capabilities[0] == wasmplugin.BackendOAuth) {
+		if e := plugins.UnbindBackend(tx, r.ID, r.Digest); e != nil {
+			return e
+		}
 	}
 	if err := removeHostAll(tx, id); err != nil {
 		return err

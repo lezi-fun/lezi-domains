@@ -195,6 +195,7 @@ function WasmWorkspace({personal,path,model}) {
         const m=p.manifest
         const permission=permissionsFor(m), approved=approvedFor(p,personal)
         const schema=personal?p.user_schema:p.admin_schema
+        if(permission?.backend)return <article className="y-panel plugin-card" key={m.id}><header><h2>{m.name}</h2><span>WASM · {m.version}</span></header><p>{t('后端适配器。请在对应的服务商或支付设置中启用、配置凭据。','Backend adapter. Enable it and configure its credentials in the provider or payment settings.')}</p><details><summary>{t('接口与权限','Endpoints and permissions')}</summary><HostPermissions p={p}/><code>{p.digest}</code></details><footer><button type="button" className="button button-quiet" disabled={busy} onClick={()=>remove(p)}>{t('卸载','Uninstall')}</button></footer></article>
         return <article className="y-panel plugin-card wasm-card" data-kind="wasm" data-driver="wasm" key={m.id} aria-label={m.name}>
           <header><span className="plugin-logo" aria-hidden><PluginIcon symbol={p.icon_override || m.icon} driver="wasm" size={23}/></span>
             <div><h2>{m.name}</h2><span className="plugin-version">WASM · v{m.version}</span></div>

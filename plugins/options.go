@@ -67,6 +67,9 @@ func normalizeNS(list []string) ([]string, error) {
 // Normalize the approved fields for just this driver. The canonical encoding
 // also binds encrypted credentials to the configured destination and tenant.
 func (s *Settings) validate(m Manifest) (string, error) {
+	if err := fixedSettings(s, m); err != nil {
+		return "", err
+	}
 	kind := m.Kind()
 	if m.Driver == DNSPodV3 {
 		if !partnerID.MatchString(s.SecretID) {

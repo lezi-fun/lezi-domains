@@ -273,6 +273,37 @@ func (p httpPolicy) get(parent context.Context, allow []string, raw []byte) (jso
 	return p.send(parent, u, http.MethodGet, nil)
 }
 func (p httpPolicy) send(parent context.Context, u *url.URL, verb string, payload []byte) (json.RawMessage, error) {
+	return p.sendBound(parent, u, verb, payload, "", "application/json")
+}
+
+// BackendRequest is only for a trusted business handler. The WASM guest cannot
+// supply URL, credentials, headers, verb, identity, or readback expectations.
+// Addition to the exact endpoint for GET is encoded by the host, never concatenated.
+func BackendRequest(ctx context.Context, endpoint, verb, auth, contentType string, query url.Values, payload []byte) (json.RawMessage, error) {
+	u, e := url.Parse(endpoint)
+	if e != nil || u.RawQuery != "" || u.Fragment != "" || len(payload) > 32768 {
+		return nil, errHTTP
+	}
+	if verb != "GET" && verb != "POST" || verb == "GET" && len(payload) > 0 || verb == "POST" && len(query) > 0 {
+		return nil, errHTTP
+	}
+	if contentType != "application/json" && contentType != "application/x-www-form-urlencoded" {
+		return nil, errHTTP
+	}
+	if len(auth) > 8192 || strings.ContainsAny(auth, "\r\n") || (auth != "" && !(strings.HasPrefix(auth, "Bearer ") || strings.HasPrefix(auth, "Basic "))) {
+		return nil, errHTTP
+	}
+	u.RawQuery = query.Encode()
+	raw, _ := json.Marshal(map[string]string{"url": u.String()})
+	u, ok := requestedURL(raw, []string{u.Host})
+	if !ok {
+		return nil, errHTTP
+	}
+	d := net.Dialer{Timeout: 750 * time.Millisecond}
+	return (httpPolicy{lookup: net.DefaultResolver.LookupNetIP, dial: d.DialContext}).sendBound(ctx, u, verb, payload, auth, contentType)
+}
+func (p httpPolicy) sendBound(parent context.Context, u *url.URL, verb string, payload []byte, auth, contentType string) (json.RawMessage, error) {
+
 	if parent == nil || parent.Err() != nil {
 		return nil, errHTTP
 	}
@@ -330,7 +361,10 @@ func (p httpPolicy) send(parent context.Context, u *url.URL, verb string, payloa
 		return nil, errHTTP
 	}
 	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
+	}
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
 	}
 	if p.authorization != "" {
 		req.Header.Set("Authorization", p.authorization)

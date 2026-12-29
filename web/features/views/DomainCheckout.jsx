@@ -1,7 +1,8 @@
 'use client'
 
 import { SharedText, usePreview } from '@/components/shared-element'
-import { Fragment } from 'react'
+import { Fragment,useRef } from 'react'
+import RegistrarCheckoutFields,{registrarSelection} from './RegistrarCheckoutFields'
 import { observer } from 'mobx-react-lite'
 import clsx from 'clsx'
 import {
@@ -20,6 +21,7 @@ import { ArrowLeft, Globe, CheckCircle2, XCircle } from 'lucide-react'
 import PageHeader from '../components/ui/PageHeader'
 import YLoader from '../components/brand/YLoader'
 export default observer(function DomainCheckout(props) {
+  const registrarForm=useRef(null)
   const route = useRoute()
   const search = usePreview('search')
   const preview = search && search.label === route.query.subdomain && search.rootId === Number(route.query.root_domain_id)
@@ -141,14 +143,6 @@ export default observer(function DomainCheckout(props) {
     if (creating.value) return
     creating.value = true
     try {
-      if(rootDomain.value?.is_free){
-        await axios.post('/api/domains', {
-          subdomain: subdomain.value,
-          root_domain_id: rootDomainId.value,
-          ...(couponCode.value?.trim() ? {coupon_code: couponCode.value.trim()} : {}),
-        })
-        router.push('/domains');return
-      }
       // 创建订单
       const orderPayload = {
         subdomain: subdomain.value,
@@ -156,8 +150,15 @@ export default observer(function DomainCheckout(props) {
         years: isLifetime.value ? 0 : years.value,
         is_lifetime: isLifetime.value,
       }
-      if (couponCode.value && priceInfo.value?.coupon_applied) {
+      if (couponCode.value?.trim() && (rootDomain.value?.is_free || priceInfo.value?.coupon_applied)) {
         orderPayload.coupon_code = couponCode.value.trim()
+      }
+      const registrar=registrarSelection(rootDomain.value,registrarForm.current)
+      if(registrar===null){registrarForm.current?.reportValidity();toast.error(locale.value==='zh-CN'?'请填写并核对服务商要求的资料。':'Review the required provider fields.');return}
+      if(registrar)orderPayload.registrar=registrar
+      if(rootDomain.value?.is_free){
+        await axios.post('/api/domains',{subdomain:subdomain.value,root_domain_id:rootDomainId.value,...(registrar?{registrar}:{}),...(orderPayload.coupon_code?{coupon_code:orderPayload.coupon_code}:{})})
+        router.push('/domains');return
       }
       const orderResponse = await axios.post('/api/orders', orderPayload)
       const order = orderResponse.data.order
@@ -233,6 +234,7 @@ export default observer(function DomainCheckout(props) {
                     </p>
                   </div>
                 </section>
+                <RegistrarCheckoutFields key={rootDomain.value?.registrar_digest || rootDomainId.value} root={rootDomain.value} formRef={registrarForm} busy={creating.value}/>
                 {loading.value ? <YLoader label={t('uiUser.common.loading')} /> : <>
                 {!rootDomain.value?.is_free && <section className="y-panel">
                   <div className="y-panel-header">

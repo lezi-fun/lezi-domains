@@ -69,6 +69,9 @@ func (p *Package) HasCapability(name string) bool {
 func secretVersion(v string) bool { return v == "2.3.0" || v == "^2.3.0" }
 func hostedVersion(v string) bool { return v == "2.1.0" || v == "^2.1.0" || writeVersion(v) }
 func validCapabilities(version string, caps []string) bool {
+	if version == BackendAPI {
+		return len(caps) == 1 && (caps[0] == BackendRegistrar || caps[0] == BackendOAuth || caps[0] == BackendPayment)
+	}
 	if !hostedVersion(version) {
 		return (version == "2.0.0" || version == "^2.0.0") && len(caps) == 1 && caps[0] == "dns.nameservers"
 	}
@@ -179,6 +182,12 @@ func (h *hostBridge) permits(method string, p map[string]any) bool {
 	if p == nil {
 		return false
 	}
+	if h.scope == "backend" {
+		if method != "upstream.forward" || h.count != 1 {
+			return false
+		}
+		return len(p) == 0 || (strings.HasPrefix(h.action, "registrar.") && only(p, "use_field_aliases") && p["use_field_aliases"] == true)
+	}
 	switch method {
 	case "secrets.get":
 		key, _ := p["key"].(string)
@@ -212,6 +221,9 @@ func (h *hostBridge) validResult(method string, params map[string]any, raw []byt
 	m, _ := x.(map[string]any)
 	if !ok || m == nil {
 		return false
+	}
+	if h.scope == "backend" {
+		return method == "upstream.forward" && only(m, "confirmed") && m["confirmed"] == true
 	}
 	switch method {
 	case "storage.get", "secrets.get":
