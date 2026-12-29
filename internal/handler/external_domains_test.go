@@ -32,6 +32,11 @@ type extFixturePDNS struct {
 	createResponse           int // non-zero response after create, simulating a lost acknowledgement
 	denyCreate               bool
 	postAttempts             int
+	deleteAttempts           int
+	deleteStatus             int
+	retainOnDelete           bool
+	readUncertainAfterDelete bool
+	readUncertain            bool
 }
 
 func (p *extFixturePDNS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -85,12 +90,34 @@ func (p *extFixturePDNS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(status)
 	case "GET":
+		if p.readUncertain {
+			w.WriteHeader(502)
+			return
+		}
 		z, ok := p.zones[zone]
 		if !ok {
 			w.WriteHeader(404)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(z)
+	case "DELETE":
+		if _, ok := p.zones[zone]; !ok {
+			w.WriteHeader(404)
+			return
+		}
+		p.deleteAttempts++
+		if !p.retainOnDelete {
+			delete(p.zones, zone)
+			p.writes++
+		}
+		if p.readUncertainAfterDelete {
+			p.readUncertain = true
+		}
+		status := p.deleteStatus
+		if status == 0 {
+			status = 204
+		}
+		w.WriteHeader(status)
 	case "PATCH":
 		z, ok := p.zones[zone]
 		if !ok {

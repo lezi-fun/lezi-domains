@@ -352,7 +352,9 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
   .portal[data-path="/domains"] .domain-layout > aside { width: 100%; }
   .portal[data-path="/domains"] .y-page-wide aside { display: grid; grid-template-columns: 1fr auto; gap: 12px; }
   .portal[data-path="/domains"] aside > div { min-width: 0; grid-column: 1 / -1; }
-  .portal[data-path="/domains"] aside > a.btn { grid-area: 1 / 2; min-height: 36px; padding: 5px 10px; }
+  .portal[data-path="/domains"] #domain-picker > a.btn, .portal[data-path="/domains"] #domain-picker > button.btn { grid-column: 1 / -1; min-width: 0; min-height: 44px; }
+  .portal[data-path="/domains"] #domain-picker > a.portfolio-connect-action { grid-area: 1 / 2; width: auto; min-height: 40px; padding: 6px 10px; max-width: 100%; }
+  .portal[data-path="/domains"] #domain-picker > h1 { grid-area: 1 / 1; align-self: center; min-width: 0; }
   .portal[data-path="/domains"] aside [role=list] { max-height: 160px; overflow: auto; }
   .portal[data-path="/domains"] aside [role=tablist] { display: flex; overflow: auto; }
   .portal[data-path="/domains"] aside .tab { min-width: max-content; }

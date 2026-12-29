@@ -30,10 +30,11 @@ type ExternalDomainHandler struct {
 	lookup          extLookup
 	delegationCache *delegationHealthCache
 	delegationAsk   delegationAsk
+	removalLimiter  *externalRemovalLimiter
 }
 
 func NewExternalDomainHandler(db *gorm.DB, cfg *config.Config) *ExternalDomainHandler {
-	return &ExternalDomainHandler{db: db, cfg: cfg, pdns: powerdns.NewClientWithTSIG(cfg.PowerDNS.APIURL, cfg.PowerDNS.APIKey, cfg.PowerDNS.TSIGKeyName), lookup: extPublicLookup(), delegationCache: newDelegationHealthCache(), delegationAsk: delegationWireAsk}
+	return &ExternalDomainHandler{db: db, cfg: cfg, pdns: powerdns.NewClientWithTSIG(cfg.PowerDNS.APIURL, cfg.PowerDNS.APIKey, cfg.PowerDNS.TSIGKeyName), lookup: extPublicLookup(), delegationCache: newDelegationHealthCache(), delegationAsk: delegationWireAsk, removalLimiter: newExternalRemovalLimiter()}
 }
 
 // Never mutate the shared transport or issue a registrar/PowerDNS write after
@@ -56,6 +57,8 @@ func (h *ExternalDomainHandler) Register(r *gin.RouterGroup) {
 	g.POST("/claims/:id/confirm", h.Confirm)
 	g.GET("/:domainId/records", h.ListRecords)
 	g.GET("/:domainId/delegation-health", h.DelegationHealth)
+	g.GET("/:domainId/removal-info", h.RemovalInfo)
+	g.DELETE("/:domainId", h.Remove)
 	g.POST("/:domainId/records", h.CreateRRset)
 	g.PUT("/:domainId/records", h.UpdateRRset)
 	g.DELETE("/:domainId/records", h.DeleteRRset)
@@ -221,7 +224,7 @@ func (h *ExternalDomainHandler) Start(c *gin.Context) {
 			return e
 		}
 		var zone models.ExternalDomain
-		if e := tx.Where("name=?", name).First(&zone).Error; e == nil && (zone.UserID != uid || zone.State == "ready") {
+		if e := tx.Where("name=?", name).First(&zone).Error; e == nil && (zone.UserID != uid || zone.State != "preparing") {
 			return extFail(409, "域名已被托管或占用。")
 		} else if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
 			return e
@@ -489,6 +492,9 @@ func (h *ExternalDomainHandler) Confirm(c *gin.Context) {
 		}
 		if z.State == "ready" {
 			return nil
+		}
+		if z.State != "preparing" {
+			return extFail(409, "该托管区域的删除结果仍待确认。")
 		}
 		if !h.allowed(tx) {
 			return extFail(403, "新接入已关闭。")

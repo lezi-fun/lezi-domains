@@ -57,6 +57,26 @@ done
 if ps -c 'DELETE FROM users WHERE id=1' 2>"$tmp/restrict"; then exit 1; fi
 if ps --single-transaction -f "$base/000045_external_domains.down.sql" 2>"$tmp/rollback"; then exit 1; fi
 grep -q 'retire external zones before rollback' "$tmp/rollback"
+# A deletion intent is durable, cannot release the namespace prematurely,
+# and cannot be erased by rolling back the schema.
+ps --single-transaction -f "$base/000053_external_domain_removal.up.sql"
+if ps -c "UPDATE external_domains SET state='deleting' WHERE name='account-fixture.net'" 2>"$tmp/intent-invalid"; then exit 1; fi
+grep -q 'external_domains_state_check' "$tmp/intent-invalid"
+ps -c "UPDATE external_domains SET state='deleting',removal_nameservers='[\"ns1.fixture.net\",\"ns2.fixture.net\"]',removal_revision=repeat('a',64),removal_started_at=now() WHERE name='account-fixture.net'"
+if ps -c "INSERT INTO root_domains(domain) VALUES('shop.account-fixture.net')" 2>"$tmp/removal-reserve"; then exit 1; fi
+grep -q 'DNS namespace already reserved' "$tmp/removal-reserve"
+if ps -f "$base/000053_external_domain_removal.down.sql" 2>"$tmp/removal-rollback"; then exit 1; fi
+grep -q 'External domain removal data exists' "$tmp/removal-rollback"
+# Only after confirmed absence does the application create a receipt and
+# delete the owned reservation in one transaction.
+ps -c "BEGIN; INSERT INTO external_domain_removals(domain_id,user_id,name,completed_at) SELECT id,user_id,name,now() FROM external_domains WHERE name='account-fixture.net'; DELETE FROM external_domains WHERE name='account-fixture.net'; COMMIT;"
+ps -c "INSERT INTO external_domains(user_id,name,state,marker) VALUES(1,'account-fixture.net','preparing','new')"
+[ "$(ps -c 'SELECT count(*) FROM external_domain_removals WHERE user_id=1')" = 1 ]
+if ps -f "$base/000053_external_domain_removal.down.sql" 2>"$tmp/receipt-rollback"; then exit 1; fi
+grep -q 'External domain removal data exists' "$tmp/receipt-rollback"
+ps -c 'DELETE FROM external_domain_removals;'
+ps --single-transaction -f "$base/000053_external_domain_removal.down.sql"
+echo "PostgreSQL: removal intent constraint, namespace hold, receipt, safe relink, rollback guards: PASS"
 ps -c 'DELETE FROM external_domains;'
 ps -c "INSERT INTO external_domain_claims(user_id,name,token,expires_at,next_check,next_confirm,preview_until) VALUES(1,'another-fixture.net','fixture',now()+interval '30 minutes',now(),now(),now())"
 if ps -f "$base/000045_external_domains.down.sql" 2>"$tmp/pending"; then exit 1; fi

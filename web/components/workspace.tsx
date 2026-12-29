@@ -47,6 +47,7 @@ function DomainState({ status }: { status: string }) {
     pending: t('待激活', 'Pending'),
     hosted_ready: t('外部托管', 'Hosted DNS'),
     hosted_pending: t('待确认', 'Pending import'),
+    hosted_deleting: t('删除待确认','Removal pending'),
   }
   return <span className={(status === 'active' || status === 'hosted_ready') ? 'status positive' : 'status muted'}>{labels[status] ?? status}</span>
 }

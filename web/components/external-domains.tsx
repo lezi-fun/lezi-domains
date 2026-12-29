@@ -6,7 +6,8 @@ import { useRouter } from 'next/navigation'
 import { hostedHref, type HostedZone as Zone } from '@/lib/hosted-domains'
 import { canonicalNS,useHostedDelegation } from '@/lib/hosted-delegation'
 import { DnsEditor, type HostedAuthority } from './dns-editor'
-import { AlertCircle, Check, Globe2, Layers3, LoaderCircle, Radio, RefreshCw, ShieldCheck } from 'lucide-react'
+import { HostedRemovalDialog } from './hosted-removal'
+import { AlertCircle, Check, Globe2, Layers3, LoaderCircle, Radio, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import { api, ApiError, dashboardHref, errorText } from '@/lib/api'
 import { useUi } from './providers'
 import { ResourcePending } from './resource-pending'
@@ -99,7 +100,7 @@ function ZoneWorkspace({t}:{t:Translate}) {
         <div className="ext-items">{data.claims.map(c=><button type="button" className="ext-row" key={c.id} onClick={()=>{setClaim(c);setIssue(undefined)}}><span>{c.name}</span><WorkspaceDirection/></button>)}</div></section>}
       <section className="panel ext-card"><div className="ext-section-heading"><span className="ext-symbol" aria-hidden><Layers3 size={18}/></span><h2>{t('我的托管区域','My hosted zones')}</h2></div>
         {!data.domains.length ? <p className="ext-empty">{t('验证并完成导入后，你的域名会出现在这里。','Your domains appear here once verification and import are complete.')}</p> :
-          <div className="ext-items">{data.domains.map(z=><div className="ext-line" key={z.id}><strong>{z.name}</strong>{z.state==='ready'?<Link href={hostedHref(z.id)} className="button button-quiet">{t('管理解析','Manage records')}</Link>:<span className="ext-hint">{t('导入待确认，请用原域名继续验证。','Import pending. Resume with the same name.')}</span>}</div>)}</div>}
+          <div className="ext-items">{data.domains.map(z=><div className="ext-line" key={z.id}><strong>{z.name}</strong>{z.state==='ready'||z.state==='deleting'?<Link href={hostedHref(z.id)} className="button button-quiet">{z.state==='deleting'?t('核对删除','Check removal'):t('管理解析','Manage records')}</Link>:<span className="ext-hint">{t('导入待确认，请用原域名继续验证。','Import pending. Resume with the same name.')}</span>}</div>)}</div>}
       </section></>}
     {data&&claim&&<ClaimWizard key={claim.id} claim={claim} t={t} enabled={data.enabled} back={()=>setClaim(undefined)} done={z=>router.replace(hostedHref(z.id)+'&setup=1')}/>}
   </section>
@@ -142,17 +143,21 @@ function ClaimWizard({claim,t,enabled,back,done}:{claim:Claim;t:Translate;enable
   </div>
 }
 
-export function HostedDomainDetails({zone,enabled}:{zone:Zone;enabled:boolean}) {
+export function HostedDomainDetails({zone,enabled,onRemoved,onRefresh}:{zone:Zone;enabled:boolean;onRemoved:(id:number)=>void;onRefresh:()=>void}) {
   const {t} = useUi()
+  const [remove,setRemove]=useState(false)
   return <div className="stack hosted-details">
     <header className="domain-heading"><div><h2 className="y-domain break-anywhere text-2xl">{zone.name}</h2>
-      <p className="ext-hint">{t('外部 DNS 托管 · 注册与续费由原注册商管理','Hosted DNS · Registration and renewal stay with your registrar')}</p></div></header>
-    {zone.state === 'ready' ? <ZoneRecords key={zone.id} zone={zone} t={t}/> :
+      <p className="ext-hint">{t('外部 DNS 托管 · 注册与续费由原注册商管理','Hosted DNS · Registration and renewal stay with your registrar')}</p></div>
+      {(zone.state==='ready'||zone.state==='deleting')&&<button className="button button-quiet hosted-remove-button" type="button" onClick={()=>setRemove(true)}><Trash2 size={16}/>{zone.state==='deleting'?t('核对删除','Check removal'):t('删除外部域名','Remove hosted domain')}</button>}</header>
+    {zone.state === 'ready' ? <ZoneRecords key={zone.id} zone={zone} t={t}/> : zone.state==='deleting'?
+      <section className="panel ext-card" role="status"><h3>{t('删除结果待确认','Removal pending confirmation')}</h3><p className="ext-hint">{t('已记录删除请求，权威区结果尚待核对。归属仍保留，暂停解析编辑和重新接入。请不要恢复旧 NS。','Removal intent is recorded. Ownership remains reserved and record edits and re-connection are paused until the result is confirmed. Do not restore the old nameservers.')}</p></section> :
       <section className="panel ext-card" role="status"><h3>{t('导入尚未确认','Import not yet confirmed')}</h3>
         <p>{t('尚未开放记录编辑，请勿切换 NS。','Record editing is not available yet. Do not change nameservers.')}</p>
         {enabled ? <Link className="button button-quiet" href={'/external-domains?resume='+zone.id}>{t('继续验证与导入','Resume verification and import')}</Link> :
           <p className="ext-hint">{t('新域名接入已关闭；请联系管理员继续。','New connections are closed. Contact your administrator to continue.')}</p>}
       </section>}
+    {remove&&<HostedRemovalDialog zone={zone} cancel={()=>setRemove(false)} onRemoved={()=>onRemoved(zone.id)} onRefresh={onRefresh}/>}
   </div>
 }
 

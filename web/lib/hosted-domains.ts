@@ -4,7 +4,7 @@ import { useJson } from './client'
 
 export type HostedZone = { id: number; name: string; state: string; created_at?: string; delegation_target?: 'parent_dns' | 'registrar' }
 export type HostedSummary = {
-  id: string; full_domain: string; status: 'hosted_ready' | 'hosted_pending'
+  id: string; full_domain: string; status: 'hosted_ready' | 'hosted_pending' | 'hosted_deleting'
   hosted: HostedZone; registered_at?: string
 }
 
@@ -17,7 +17,7 @@ export function useHostedInventory(signedIn: boolean) {
   const zones = r.data?.domains
   const rows: HostedSummary[] = (Array.isArray(zones) ? zones : []).map(zone => ({
     id: hostedKey(zone.id), full_domain: zone.name, registered_at: zone.created_at,
-    status: zone.state === 'ready' ? 'hosted_ready' : 'hosted_pending', hosted: zone,
+    status: zone.state === 'ready' ? 'hosted_ready' : zone.state === 'deleting' ? 'hosted_deleting' : 'hosted_pending', hosted: zone,
   }))
   return {...r, rows}
 }
