@@ -60,13 +60,13 @@ func fdFixtureSetup(t *testing.T) *fdFixture {
 	old := upstreamRequest
 	upstreamRequest = f.request
 	t.Cleanup(func() { upstreamRequest = old })
-	raw := json.RawMessage(`{"apex_ipv4":"192.0.2.20","apex_ipv6":"2001:db8:0:0::7","apex_txt":"key=sample"}`)
+	raw := json.RawMessage(`{"apex_ipv4":"1.1.1.1","apex_ipv6":"2606:4700:4700:0::1111","apex_txt":"key=sample"}`)
 	snapshot, e := PrepareRegistrar(db, cfg, f.domain.RootDomain, 42, "sample", &models.RegistrarInput{Digest: p.Manifest.BackendDigest, Fields: raw}, "ORDER-1")
 	if e != nil {
 		t.Fatal(e)
 	}
 	f.snapshot = snapshot
-	f.canonical = []wasmplugin.FreeDNSRecord{{Name: "@", Type: "A", Value: "192.0.2.20", TTL: 3600}, {Name: "@", Type: "AAAA", Value: "2001:db8::7", TTL: 3600}, {Name: "@", Type: "TXT", Value: "key=sample", TTL: 3600}}
+	f.canonical = []wasmplugin.FreeDNSRecord{{Name: "@", Type: "A", Value: "1.1.1.1", TTL: 3600}, {Name: "@", Type: "AAAA", Value: "2606:4700:4700::1111", TTL: 3600}, {Name: "@", Type: "TXT", Value: "key=sample", TTL: 3600}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/zones/"+fdDom+".") {
 			t.Error("unexpected PDNS operation:", r.Method, r.URL.Path)
@@ -144,7 +144,7 @@ func (f *fdFixture) request(c context.Context, ep, method, auth, typ string, q u
 		}
 		got := slices.Clone(f.canonical)
 		if f.badRead {
-			got[0].Value = "192.0.2.99"
+			got[0].Value = "1.0.0.1"
 		}
 		return goodBody(map[string]any{"ok": true, "domain": fdDom, "status": "active", "records": got})
 	case "POST domain.nameservers":
@@ -213,7 +213,7 @@ func TestFreeDNSCheckoutThroughRealWASMLifecycle(t *testing.T) {
 		}
 	}
 	// User can edit or remove initial records later. No re-seeding on ordinary reconciliation.
-	f.zone.RRsets[0].Records[0].Content = "192.0.2.99"
+	f.zone.RRsets[0].Records[0].Content = "1.0.0.1"
 	f.db.Delete(&rec[0])
 	if yes, e := f.finish(); yes || e != nil || f.zoneCreates != 1 || f.setCalls != 1 {
 		t.Fatal("initial plan re-applied", yes, e)
@@ -284,7 +284,7 @@ func TestFreeDNSMissingOrAmbiguousEvidenceDoesNotMutate(t *testing.T) {
 	})
 	t.Run("denied data and nameservers", func(t *testing.T) {
 		f := fdFixtureSetup(t)
-		for _, v := range []string{`{}`, `{"apex_txt":"alone"}`, `{"apex_ipv4":"bad"}`, `{"apex_ipv4":"192.0.2.1","token":"extra"}`, `{"apex_ipv4":"192.0.2.1","apex_ipv4":"192.0.2.2"}`, `{"apex_ipv6":"fe80::1%eth0"}`} {
+		for _, v := range []string{`{}`, `{"apex_txt":"alone"}`, `{"apex_ipv4":"192.0.2.1"}`, `{"apex_ipv4":"10.0.0.1"}`, `{"apex_ipv6":"2001:db8::7"}`, `{"apex_ipv6":"fd00::1"}`, `{"apex_ipv4":"bad"}`, `{"apex_ipv4":"192.0.2.1","token":"extra"}`, `{"apex_ipv4":"192.0.2.1","apex_ipv4":"192.0.2.2"}`, `{"apex_ipv6":"fe80::1%eth0"}`} {
 			if _, e := PrepareRegistrar(f.db, f.cfg, f.domain.RootDomain, 42, "sample", &models.RegistrarInput{Digest: f.p.Manifest.BackendDigest, Fields: json.RawMessage(v)}, "ORDER-1"); e == nil {
 				t.Fatal("invalid checked out", v)
 			}
@@ -298,7 +298,7 @@ func TestFreeDNSMissingOrAmbiguousEvidenceDoesNotMutate(t *testing.T) {
 // Test-only process fixtures for the external HTTP-handler test package.
 // Nothing here can change the production transport or supply a live credential.
 func FreeDNSPortalFixtureForTest(t *testing.T) (string, func() (int, int)) {
-	f := &fdFixture{t: t, stamp: "2026-02-03 04:05:06", canonical: []wasmplugin.FreeDNSRecord{{Name: "@", Type: "A", Value: "192.0.2.20", TTL: 3600}, {Name: "@", Type: "AAAA", Value: "2001:db8::7", TTL: 3600}, {Name: "@", Type: "TXT", Value: "key=sample", TTL: 3600}}}
+	f := &fdFixture{t: t, stamp: "2026-02-03 04:05:06", canonical: []wasmplugin.FreeDNSRecord{{Name: "@", Type: "A", Value: "1.1.1.1", TTL: 3600}, {Name: "@", Type: "AAAA", Value: "2606:4700:4700::1111", TTL: 3600}, {Name: "@", Type: "TXT", Value: "key=sample", TTL: 3600}}}
 	var mu sync.Mutex
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()

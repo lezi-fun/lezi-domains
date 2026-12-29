@@ -17,6 +17,27 @@ type FreeDNSRecord struct {
 // FreeDNS requires an address or a CNAME. A delegated child apex also has SOA
 // and NS, so a literal CNAME cannot safely survive delegation. Never invent an
 // address/target just to satisfy the registry. Accept TXT only alongside A/AAAA.
+// Mirror the registry's public-address requirement here, before an order is
+// taken. These are record *values*, never socket destinations.
+var freeDNSReserved = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, n := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "::/96", "2001:db8::/32", "fec0::/10"} {
+		out = append(out, netip.MustParsePrefix(n))
+	}
+	return out
+}()
+
+func freeDNSPublic(ip netip.Addr) bool {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.Is4In6() || ip.Zone() != "" {
+		return false
+	}
+	for _, p := range freeDNSReserved {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
 func FreeDNSRecords(raw json.RawMessage) ([]FreeDNSRecord, bool) {
 	v, ok := readJSON(raw, MaxConfigSize)
 	obj, okObj := v.(map[string]any)
@@ -42,7 +63,7 @@ func FreeDNSRecords(raw json.RawMessage) ([]FreeDNSRecord, bool) {
 		typ := "TXT"
 		if k != "apex_txt" {
 			ip, err := netip.ParseAddr(s)
-			if err != nil || ip.Zone() != "" || ip.Is4In6() || (k == "apex_ipv4") != ip.Is4() {
+			if err != nil || !freeDNSPublic(ip) || (k == "apex_ipv4") != ip.Is4() {
 				return nil, false
 			}
 			s = ip.String()

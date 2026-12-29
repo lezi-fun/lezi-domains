@@ -86,7 +86,7 @@ func TestFreeDNSPortalCheckoutPostgres(t *testing.T) {
 	if creates, ns := calls(); creates != 0 || ns != 0 {
 		t.Fatal("invalid order triggered write")
 	}
-	rec = post(map[string]string{"apex_ipv4": "192.0.2.20", "apex_ipv6": "2001:db8::7", "apex_txt": "key=sample"})
+	rec = post(map[string]string{"apex_ipv4": "1.1.1.1", "apex_ipv6": "2606:4700:4700::1111", "apex_txt": "key=sample"})
 	if rec.Code != 200 {
 		t.Fatalf("valid checkout %d %s", rec.Code, rec.Body.String())
 	}
