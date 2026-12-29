@@ -13,7 +13,7 @@ export default function PluginFields({ plugin: p, callback, personal }) {
   const pod = driver === 'dnspod-v3'
   function field(key, label, placeholder, type = 'text') {
     const endpoints=p.manifest.backend?.endpoints
-    const fixed=endpoints && ({base_url:endpoints.state?.split('/').slice(0,3).join('/'),authorize_url:endpoints.authorize,token_url:endpoints.token,userinfo_url:endpoints.userinfo})[key]
+    const fixed=endpoints && ({base_url:(endpoints.state||endpoints.api)?.split('/').slice(0,3).join('/'),authorize_url:endpoints.authorize,token_url:endpoints.token,userinfo_url:endpoints.userinfo})[key]
     return <label>{label}<input name={key} type={type} required readOnly={!!fixed} defaultValue={fixed || p[key] || ''}
       autoComplete="off" spellCheck="false" placeholder={placeholder} /></label>
   }

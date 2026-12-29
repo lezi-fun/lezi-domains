@@ -144,7 +144,9 @@ func fixedSettings(s *Settings, m Manifest) error {
 			return ErrSettings
 		}
 		origin := "https://" + u.Host
-		if s.BaseURL != "" && strings.TrimRight(s.BaseURL, "/") != origin || s.PartnerID != "" {
+		// Accept the manifest endpoint itself (e.g. FreeDNS .../api.php) as
+		// well as its origin; the stored BaseURL is always the origin.
+		if s.BaseURL != "" && strings.TrimRight(s.BaseURL, "/") != origin && strings.TrimRight(s.BaseURL, "/") != strings.TrimRight(target, "/") || s.PartnerID != "" {
 			return ErrSettings
 		}
 		s.BaseURL = origin
