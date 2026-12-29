@@ -17,6 +17,7 @@ import PluginFields from './PluginFields'
 import PluginUpload from './PluginUpload'
 import PluginIconEditor from './PluginIconEditor'
 import WasmPlugins, {useWasmPlugins, wasmFailure} from './WasmPlugins'
+import PaymentAdapters from './PaymentAdapters'
 import './plugins.css'
 
 
@@ -226,6 +227,7 @@ export default function PluginCenter({ personal = false }) {
           </footer>
         </article>
       })}</div>
+      {!personal && filter === 'all' && <PaymentAdapters wasm={wasm}/> }
       {filter === 'all' && <WasmPlugins key={String(session?.user?.id || '') + ':' + personal} personal={personal} path={wasmPath} model={wasm}/>}
       {!personal && data.examples?.length > 0 && <section className="plugin-examples">
         <h2>{t('插件示例', 'Plugin examples')}</h2>

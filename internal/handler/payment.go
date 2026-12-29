@@ -1,13 +1,16 @@
 package handler
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -26,9 +29,10 @@ import (
 
 // PaymentHandler 支付处理器
 type PaymentHandler struct {
-	db   *gorm.DB
-	cfg  *config.Config
-	pdns *powerdns.Client
+	db               *gorm.DB
+	cfg              *config.Config
+	pdns             *powerdns.Client
+	adapterTransport func(context.Context, string, string, string, string, url.Values, []byte) (json.RawMessage, error)
 }
 
 // NewPaymentHandler 创建支付处理器
@@ -85,8 +89,7 @@ func (h *PaymentHandler) InitiatePayment(c *gin.Context) {
 
 	// 检查订单是否过期
 	if timeutil.Now().After(order.ExpiresAt) {
-		order.Status = "expired"
-		h.db.Save(&order)
+		h.db.Model(&models.Order{}).Where("id=? AND status=?", order.ID, "pending").Update("status", "expired")
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Order has expired"})
 		return
 	}
@@ -99,6 +102,10 @@ func (h *PaymentHandler) InitiatePayment(c *gin.Context) {
 		return
 	}
 
+	if err := h.reserveNative(order.ID); err != nil {
+		bad(c, 409, "Order already bound to another payment method or no longer pending")
+		return
+	}
 	// 检查是否已有支付记录
 	var existingPayment models.Payment
 	if err := h.db.Where("order_id = ? AND status IN (?)", order.ID, []string{"pending", "processing", "completed"}).First(&existingPayment).Error; err == nil {
@@ -305,6 +312,11 @@ func (h *PaymentHandler) HandleCallback(c *gin.Context) {
 		return
 	}
 
+	var route adapterRoute
+	if e := h.db.Where("order_id=?", order.ID).Take(&route).Error; (e != nil && !errors.Is(e, gorm.ErrRecordNotFound)) || (e == nil && route.Method != "nodeloc") {
+		bad(c, 409, "Order uses another payment method")
+		return
+	}
 	// 查找支付记录
 	var payment models.Payment
 	if err := h.db.Where("order_id = ?", order.ID).First(&payment).Error; err != nil {

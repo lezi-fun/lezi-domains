@@ -14,7 +14,6 @@ import {
   useI18n,
   useCurrency,
   useToast,
-  useSiteConfigStore,
 } from '@/features/hooks'
 import axios from '../utils/axios'
 import { ArrowLeft, Globe, CheckCircle2, XCircle } from 'lucide-react'
@@ -30,7 +29,6 @@ export default observer(function DomainCheckout(props) {
   const toast = useToast()
   const { t, locale } = useI18n()
   const { formatPrice } = useCurrency()
-  const siteConfigStore = useSiteConfigStore()
   const loading = useBox(true)
   const calculating = useBox(false)
   const creating = useBox(false)
@@ -43,11 +41,6 @@ export default observer(function DomainCheckout(props) {
   const priceInfo = useBox(null)
   const couponError = useBox('')
 
-  // 支付通道未开通且订单需付款时禁用支付（优惠码抵到 0 的订单仍可完成）
-  const paymentUnavailable = derived(
-    () =>
-      siteConfigStore.loaded && !siteConfigStore.paymentConfigured && (priceInfo.value?.final_price || 0) >= 0.01,
-  )
   const fullDomain = derived(() => {
     return rootDomain.value ? `${subdomain.value}.${rootDomain.value.domain}` : ''
   })
@@ -172,12 +165,8 @@ export default observer(function DomainCheckout(props) {
         return
       }
 
-      // 发起支付
-      const paymentResponse = await axios.post(`/api/payments/${order.id}/initiate`)
-      const redirectURL = paymentResponse.data.redirect_url
-
-      // 跳转到支付页面
-      window.location.href = redirectURL
+      // 先选择支付方式，保留订单以便失败或返回时继续查询。
+      router.push(`/payment/checkout?order_id=${order.id}`)
     } catch (error) {
       console.error('Failed to create order:', error)
       const errorData = error.response?.data
@@ -419,14 +408,9 @@ export default observer(function DomainCheckout(props) {
                   </p>
                 </div>
                 <div className="space-y-2 border-t border-y-line px-5 py-5">
-                  {paymentUnavailable.value ? (
-                    <div className="alert alert-warning text-sm">
-                      <span>{t('uiUser.checkout.paymentNotConfigured')}</span>
-                    </div>
-                  ) : null}
                   <button
                     type="button"
-                    disabled={creating.value || !priceInfo.value || paymentUnavailable.value}
+                    disabled={creating.value || !priceInfo.value}
                     onClick={createOrderAndPay}
                     className="btn btn-primary w-full"
                   >

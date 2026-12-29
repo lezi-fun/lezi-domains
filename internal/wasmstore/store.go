@@ -504,6 +504,20 @@ func Uninstall(tx *gorm.DB, id string) error {
 	if meta.Backend != nil && len(meta.Capabilities) != 1 {
 		return ErrInvalid
 	}
+	if meta.Backend != nil && meta.Capabilities[0] == wasmplugin.BackendPayment {
+		// Disabled versions with no history can be removed in this transaction. The
+		// composite package FK and attempt FK remain the final concurrency guards.
+		var inUse int64
+		if e := tx.Table("adapter_merchants AS m").Where("m.plugin_id=? AND (m.enabled OR EXISTS (SELECT 1 FROM adapter_attempts a WHERE a.method_id=m.id))", r.ID).Count(&inUse).Error; e != nil {
+			return e
+		}
+		if inUse != 0 {
+			return ErrBusy
+		}
+		if e := tx.Exec("DELETE FROM adapter_merchants WHERE plugin_id=? AND NOT enabled", r.ID).Error; e != nil {
+			return e
+		}
+	}
 	if meta.Backend != nil && (meta.Capabilities[0] == wasmplugin.BackendRegistrar || meta.Capabilities[0] == wasmplugin.BackendOAuth) {
 		if e := plugins.UnbindBackend(tx, r.ID, r.Digest); e != nil {
 			return e

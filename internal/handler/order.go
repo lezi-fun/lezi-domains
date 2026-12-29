@@ -409,8 +409,8 @@ func (h *OrderHandler) CancelOrder(c *gin.Context) {
 
 	// 更新状态
 	order.Status = "cancelled"
-	if err := h.db.Save(&order).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to cancel order"})
+	if r := h.db.Model(&models.Order{}).Where("id=? AND status IN ?", order.ID, []string{"pending", "expired"}).Update("status", "cancelled"); r.Error != nil || r.RowsAffected != 1 {
+		c.JSON(http.StatusConflict, gin.H{"error": "Order status changed; refresh before cancelling"})
 		return
 	}
 

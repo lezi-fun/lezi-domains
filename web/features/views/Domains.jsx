@@ -633,11 +633,8 @@ export default observer(function Domains(props) {
           return
         }
 
-        // 需要支付，发起支付流程
-        const paymentResponse = await axios.post(`/api/payments/${orderId}/initiate`)
-        const redirectURL = paymentResponse.data.redirect_url
-        // 跳转到支付页面
-        window.location.href = redirectURL
+        // 在支付页选择支付方式，而不是直接提交旧通道。
+        router.push(`/payment/checkout?order_id=${orderId}`)
       } else {
         // 免费域名直接续费成功（没有创建订单）
         if (renewIsLifetime.value) {
