@@ -44,6 +44,9 @@ echo 'PASS: applied through 000050 over a real pre-49 order with unchanged price
 # cannot influence the independent rollback assertions below.
 if [[ ${FEOK_REGISTRAR_BROWSER:-0} == 1 ]]; then
     psql -c 'create database fixture_browser template postgres'
+    # The paid registrar path now opens the host-owned payment selector.
+    # Include the payment tables only in this independent browser database.
+    psql -d fixture_browser -1 -f "$base/migrations/000051_payment_adapters.up.sql"
     (cd "$base" && PGDATABASE=fixture_browser FEOK_REGISTRAR_BROWSER_PG=1 "${GO:-go}" test -count=1 -v ./plugins -run '^TestPGRegistrarBrowserCheckout$')
     psql -c 'drop database fixture_browser'
 fi

@@ -133,8 +133,11 @@ func TestPGRegistrarBrowserCheckout(t *testing.T) {
 	api.POST("/orders/calculate", orders.CalculatePrice)
 	api.POST("/orders", orders.CreateOrder)
 	api.POST("/domains", domains.RegisterDomain)
-	api.POST("/payments/:id/initiate", func(c *gin.Context) { c.JSON(200, gin.H{"redirect_url": "/fixture-paid"}) })
-	router.GET("/fixture-paid", func(c *gin.Context) { c.String(200, "No real payment") })
+	// Configure only a synthetic availability flag: viewing the host selector is
+	// read-only. There is intentionally no payment-initiation handler here.
+	cfg.Payment.NodelocPaymentID = "fixture-native"
+	cfg.Payment.NodelocSecretKey = "fixture-never-transmitted"
+	api.GET("/payments/:orderId/methods", handler.NewPaymentHandler(db, cfg).AdapterMethods)
 	proxy := httputil.NewSingleHostReverseProxy(next)
 	router.NoRoute(func(c *gin.Context) {
 		if strings.HasPrefix(c.Request.URL.Path, "/api/") {

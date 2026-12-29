@@ -16,7 +16,7 @@ assert.equal(new URL(origin).hostname,'127.0.0.1')
   await page.route('**/*',r=>{
     const u=new URL(r.request().url())
     if(u.origin!==origin){forbidden.push(u.href);return r.abort()}
-    if(['/api/user/wasm-plugins','/api/orders/nameserver-preview'].includes(u.pathname))forbidden.push(u.pathname)
+    if(['/api/user/wasm-plugins','/api/orders/nameserver-preview'].includes(u.pathname) || (u.pathname.startsWith('/api/payments/') && r.request().method()!=='GET'))forbidden.push(u.pathname)
     if(r.request().method()==='POST'&&['/api/domains','/api/orders'].includes(u.pathname))writes.push([u.pathname,r.request().postDataJSON()])
     return r.continue()
   })
@@ -32,8 +32,17 @@ assert.equal(new URL(origin).hostname,'127.0.0.1')
   const result=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='POST')
   await submit.click()
   const answer=await result
-  assert(answer.ok(),JSON.stringify(await answer.json()))
-  await page.waitForURL(origin+(free?'/domains':'/fixture-paid'))
+  const body=await answer.json()
+  assert(answer.ok(),JSON.stringify(body))
+  if(free) {
+   await page.waitForURL(origin+'/domains')
+  } else {
+   assert(Number.isSafeInteger(body.order?.id))
+   await page.waitForURL(origin+'/payment/checkout?order_id='+body.order.id)
+   const method=page.getByRole('radio',{name:/NodeLoc/})
+   await method.waitFor()
+   assert.equal(await method.isChecked(),false)
+  }
   assert.equal(writes.length,1)
   const [path,payload]=writes[0];assert.equal(path,endpoint)
   assert.equal(payload.subdomain,label);assert.equal(payload.root_domain_id,Number(root))
