@@ -45,7 +45,16 @@
 
 空区回归：`go test ./internal/handler -run "TestExternalEmptyImportRecovery|TestExternalCompactMarker"` 覆盖严格 40 字符限制、新区、旧待确认申请、丢失回包、错误标记和 SOA/NS 读回失败等场景。实际浏览器回归另含 0 条记录的首次导入和旧计划恢复。
 
-
 ### 与站内域名共用解析工作台
 
-域名详情的 DNS 记录区使用同一个编辑器、列布局、移动端记录卡片、筛选、保存和删除确认。外接域名的记录直接读取并写回已核验归属的权威区域，不调用站内注册域名的解析或 DNSSEC 接口。一个 RRset 中的多个值可在同一表单编辑（MX/SRV 各有自己的优先级），TTL 保留权威范围；更新和删除仍须提交读回的版本。外接域名不支持根 CNAME、ALIAS、独立记录启停或自动修改父区 NS/DS，以上操作只在支持它们的站内域名出现。保存遇到冲突或未确认结果时，必须先刷新权威快照再重新操作。
+域名详情的 DNS 记录区使用同一个编辑器、列布局、移动端记录卡片、筛选、保存和删除确认。外接域名的记录直接读取并写回已核验归属的权威区域，不调用站内注册域名的解析或 DNSSEC 接口。一个 RRset 中的多个值可在同一表单编辑（MX/SRV 各有自己的优先级），TTL 保留权威范围；更新和删除仍须提交读回的版本。外接域名不支持独立记录启停或自动修改父区 NS/DS。保存遇到冲突或未确认结果时，必须先刷新权威快照再重新操作。
+
+### 让根域跟随其他主机
+
+在 **DNS 记录 → 添加记录** 选择 **CNAME**，主机名留空或填 `@`，并填一个完整的目标主机名（如 `edge.example.net`），保存后显示 **CNAME · 扁平化**。后台写入 PowerDNS 原生 **ALIAS**。公网查询的是目标的 A/AAAA，而不是一条和 SOA/NS 冲突的 CNAME；邮件和验证记录不受影响。普通子域名选择 CNAME 的行为不变。目标失效时解析可能失败，保存成功表示权威端已读回规则，不保证目标始终可达。
+
+* 仅在未签名的可写托管区、PowerDNS API 报告 `expand-alias=yes` 且 `resolver` 已配置时开放。不关闭 DNSSEC、不改父区 NS/DS、不使用 LUA 或单次查询的固定地址代替动态别名。在已签名区请用 A/AAAA。关闭能力后仍可按版本删除之前保存的 ALIAS。
+* *部署*：`POWERDNS_HOSTED_APEX_ALIAS=auto`（默认）仅对公布单一 NS 且没有传送配置的区域自动开放。常规外接区公布至少两个 NS；即使共享数据库，也须逐台核验每个对外权威节点都能正确展开并持续刷新目标，再设置 `POWERDNS_HOSTED_APEX_ALIAS=confirmed` 并重启应用。未核验的 Anycast、共享库、外部复制或 AXFR 部署请勿确认，可以设为 `off`。即使是 `confirmed` 也不能跳过实际 PowerDNS 配置或签名状态检查。仅向 secondary 传 `ALIAS` 而它不支持展开、或一次 AXFR 展开后不再刷新，都不足以启用。[PowerDNS ALIAS 指南](https://doc.powerdns.com/authoritative/guides/alias.html)
+* 保存采用当前区域的归属标记及 RRset 版本；不会自动删除已有 A/AAAA、CNAME 或动态记录。目标必须是合法的完整主机名，不接受 IP、URL、通配符或能在当前区域识别的循环。启用后如需给此区签名，请先妥善迁移/移除已有 ALIAS。
+
+真实数据面回归：配置 `TEST_PDNS_BINARY`、`TEST_PDNS_SQLITE_SCHEMA` 和 `TEST_PDNS_MODULE_DIR`，运行 `go test ./internal/handler -run '^TestHostedApexAliasWire$' -count=1 -v`。它使用独立的临时数据库和回环端口，只查询合成目标，验证 IPv4/IPv6 跟随、NS/SOA/TXT 保留、权威端无字面 CNAME，以及签名状态和版本冲突。未提供本机 PowerDNS 时该项显式跳过。

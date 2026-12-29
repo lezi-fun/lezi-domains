@@ -59,7 +59,7 @@ try{for(const width of [1280,320]){
  await page.getByText(/删除 DS 记录并等待/).waitFor();await b('确认停用').click()
  await page.locator('.dnssec-card').waitFor({state:'detached'})
  await open('hosted-2');assert.equal(await b('启用 DNSSEC').count(),0)
- await apex();await panel.getByText(/外部托管的根域不支持 CNAME/).waitFor()
+ await apex();await panel.getByText(/未能确认权威服务支持根域别名/).waitFor()
  assert(await b('保存记录').isDisabled());assert.equal(await b('一键开启 DNSSEC 并保存').count(),0)
  // Admin roots must use the same explicit capability. Reset fixture for the page.
  status[2].enabled=false;status[4].enabled=true

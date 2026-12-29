@@ -1,5 +1,7 @@
 # 三节点在线签名（共享数据库）
 
+> 此处的根域 CNAME 指**站内注册域名**原有的 LUA 路径；外接托管区使用不同的[未签名 ALIAS 展开](external-dns.md#让根域跟随其他主机)，不要照此给外接别名开启在线签名。
+
 ## 为什么不用 AXFR secondary
 
 根域 CNAME 用 PowerDNS LUA 记录现场合成。LUA 合成答案只能在持有

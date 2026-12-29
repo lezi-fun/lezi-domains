@@ -209,7 +209,8 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
 .record-table th { color: var(--muted); font-size: .83rem; font-weight: 600; }
 .record-table th:nth-child(1) { width: 20%; }
 .record-table th:nth-child(3) { width: 12%; }
-.record-table th:nth-child(4), .record-table th:nth-child(5) { width: 16%; }
+.record-table th:nth-child(4) { width: 16%; }
+.record-table th:nth-child(5) { width: 8.8rem; }
 .record-table td { font-size: .85rem; overflow-wrap: anywhere; }
 .record-value { display: block; overflow-wrap: anywhere; }
 .record-extra-value { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .7rem; align-items: end; }
@@ -260,7 +261,7 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
   .record-table td:nth-child(3) { color: var(--muted); font-size: .78rem; }
   .record-table td:nth-child(3)::before { content: "TTL "; }
   .record-table td:nth-child(4) { grid-area: 1 / 2; justify-self: end; max-width: 34vw; }
-  .record-table td:last-child .text-button { min-height: 44px; }
+
 }
 
 /* Page hierarchy and shared application surfaces */
@@ -544,3 +545,31 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
 
 .account-card .login-action span { overflow-wrap: anywhere; min-width: 0; white-space: normal; }
 .oauth-panel h1 { overflow-wrap: anywhere; }
+
+/* Same compact tools for both registered and hosted DNS records. */
+.dns-record-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.dns-record-action {
+  --action-ink: var(--muted);
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  min-height: 32px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 8px;
+  color: var(--action-ink); background: var(--surface); font: inherit; font-size: .78rem;
+  font-weight: 550; line-height: 1.25; white-space: nowrap; text-decoration: none; cursor: pointer;
+  transition: background-color .14s ease, border-color .14s ease, transform .14s ease;
+}
+.dns-record-action svg { flex: none; }
+.dns-record-action-danger { --action-ink: color-mix(in srgb, var(--danger) 78%, var(--muted)); }
+@media (hover: hover) {
+  .dns-record-action:hover:not(:disabled) { background: color-mix(in srgb, var(--action-ink) 7%, var(--surface)); border-color: color-mix(in srgb, var(--action-ink) 32%, var(--line)); }
+}
+.dns-record-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dns-record-action:active:not(:disabled) { transform: translateY(1px); }
+.dns-record-action:disabled { cursor: default; opacity: .5; }
+@media (max-width: 680px), (pointer: coarse) {
+  .dns-record-action { min-width: 44px; min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dns-record-action { transition: none; }
+  .dns-record-action:active:not(:disabled) { transform: none; }
+}
+.record-delete-dialog { width: min(26rem, calc(100vw - 2rem)); margin: auto; border: 1px solid var(--line-strong); border-radius: 18px; padding: 24px; background: var(--raised); color: var(--ink); box-shadow: 0 16px 72px #04091845; }
+.record-delete-dialog::backdrop { background: #07132680; }

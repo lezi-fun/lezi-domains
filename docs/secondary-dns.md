@@ -1,5 +1,7 @@
 # Secondary DNS 同步用户 zone（历史方案，已被在线签名取代）
 
+> 此处的根域 CNAME 指**站内注册域名**原有的 LUA 路径；外接托管区使用不同的[未签名 ALIAS 展开](external-dns.md#让根域跟随其他主机)，不要照此给外接别名开启在线签名。
+
 > 2026-12-15 起生产已改为三节点共享数据库在线签名，见
 > [online-signing.md](online-signing.md)。AXFR presigned secondary
 > 无法给 LUA 合成答案签名，DNSSEC + 根域 CNAME 会间歇 bogus，

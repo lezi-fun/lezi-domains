@@ -54,15 +54,16 @@ func NewClientWithTSIG(baseURL, apiKey, tsigKeyName string) *Client {
 
 // Zone 表示一个 DNS Zone
 type Zone struct {
-	Account     string   `json:"account,omitempty"`
-	ID          string   `json:"id,omitempty"`
-	Name        string   `json:"name"`
-	Kind        string   `json:"kind"` // Master, Slave, Native
-	DNSsec      bool     `json:"dnssec,omitempty"`
-	APIRectify  bool     `json:"api_rectify,omitempty"`
-	Serial      uint32   `json:"serial,omitempty"`
-	Nameservers []string `json:"nameservers,omitempty"`
-	RRsets      []RRset  `json:"rrsets,omitempty"`
+	Account           string   `json:"account,omitempty"`
+	ID                string   `json:"id,omitempty"`
+	Name              string   `json:"name"`
+	Kind              string   `json:"kind"` // Master, Slave, Native
+	DNSsec            bool     `json:"dnssec,omitempty"`
+	DNSSECStatusKnown bool     `json:"-"` // Set by GetZone only when the authority explicitly reports its signing state.
+	APIRectify        bool     `json:"api_rectify,omitempty"`
+	Serial            uint32   `json:"serial,omitempty"`
+	Nameservers       []string `json:"nameservers,omitempty"`
+	RRsets            []RRset  `json:"rrsets,omitempty"`
 }
 
 // RRset 表示资源记录集
@@ -247,10 +248,19 @@ func (c *Client) GetZone(domain string) (*Zone, error) {
 	}
 
 	var zone Zone
-	if err := json.Unmarshal(respBody, &zone); err != nil {
+	// An omitted dnssec flag must not be silently treated as an unsigned zone.
+	var response = struct {
+		*Zone
+		Signed *bool `json:"dnssec"`
+	}{Zone: &zone}
+	if err := json.Unmarshal(respBody, &response); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal zone: %w", err)
 	}
 
+	if response.Signed != nil {
+		zone.DNSSECStatusKnown = true
+		zone.DNSsec = *response.Signed
+	}
 	return &zone, nil
 }
 

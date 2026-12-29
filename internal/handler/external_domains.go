@@ -579,6 +579,9 @@ func (h *ExternalDomainHandler) provision(z models.ExternalDomain, ns []string, 
 	for _, r := range desired {
 		v, state := extFind(z.Name, zone, r.Name, r.Type)
 		if state == "missing" {
+			if err := extConflictingRecord(z.Name, zone, r); err != nil {
+				return err
+			}
 			need = append(need, r.pdns(z.Name))
 			continue
 		}
@@ -680,9 +683,11 @@ func (h *ExternalDomainHandler) ListRecords(c *gin.Context) {
 	var records = []ExternalRRset{}
 	var domain models.ExternalDomain
 	hidden := 0
+	var alias extAliasCapability
 	ns := []string{}
 	e := h.withZone(c, false, func(z models.ExternalDomain, v *powerdns.Zone) error {
 		domain = z
+		alias = h.apexAliasCapability(v)
 		ns = extZoneNS(z.Name, v)
 		for _, s := range v.RRsets {
 			abs := strings.ToLower(strings.TrimSuffix(s.Name, "."))
@@ -711,7 +716,7 @@ func (h *ExternalDomainHandler) ListRecords(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "private, no-store")
-	c.JSON(200, gin.H{"records": records, "domain": extZoneDTO(domain), "protected_sets": hidden, "nameservers": ns})
+	c.JSON(200, gin.H{"records": records, "domain": extZoneDTO(domain), "protected_sets": hidden, "nameservers": ns, "apex_alias": alias})
 }
 func (h *ExternalDomainHandler) CreateRRset(c *gin.Context) { h.changeRecord(c, "create") }
 func (h *ExternalDomainHandler) UpdateRRset(c *gin.Context) { h.changeRecord(c, "update") }
@@ -725,6 +730,11 @@ func (h *ExternalDomainHandler) changeRecord(c *gin.Context, mode string) {
 	}
 	e := h.withZone(c, true, func(z models.ExternalDomain, zone *powerdns.Zone) error {
 		oldRev := req.Revision
+		// The UI and API may spell this CNAME; a real CNAME is never
+		// written at an apex. Expose the actual ALIAS type on readback.
+		if strings.EqualFold(req.Type, "CNAME") && strings.TrimSpace(req.Name) == "@" {
+			req.Type = "ALIAS"
+		}
 		if mode == "delete" {
 			n, ok := extOwner(req.Name, z.Name)
 			if !ok {
@@ -739,6 +749,12 @@ func (h *ExternalDomainHandler) changeRecord(c *gin.Context, mode string) {
 			}
 			req = n
 		}
+		if mode != "delete" && req.Type == "ALIAS" {
+			cap := h.apexAliasCapability(zone)
+			if !cap.Available {
+				return extFail(422, cap.description())
+			}
+		}
 		prev, state := extFind(z.Name, zone, req.Name, req.Type)
 		if mode == "create" {
 			if state != "missing" {
@@ -751,10 +767,11 @@ func (h *ExternalDomainHandler) changeRecord(c *gin.Context, mode string) {
 			return extFail(409, "记录已变化或受保护；请刷新后重试。")
 		}
 		if mode != "delete" {
-			for _, s := range zone.RRsets {
-				if strings.EqualFold(s.Name, extFQ(req.Name, z.Name)) && s.Type != req.Type && (s.Type == "CNAME" || req.Type == "CNAME") {
-					return extFail(409, "CNAME 不能与同名的其他记录并存。")
-				}
+			if err := extConflictingRecord(z.Name, zone, req); err != nil {
+				return err
+			}
+			if (req.Type == "ALIAS" || req.Type == "CNAME") && extAliasLoop(z.Name, zone, req) {
+				return extFail(422, "目标会形成循环，或当前区域的别名链无法安全展开。请选择其他目标。")
 			}
 		}
 		r := req.pdns(z.Name)
@@ -767,6 +784,13 @@ func (h *ExternalDomainHandler) changeRecord(c *gin.Context, mode string) {
 		v, err := h.pdns.GetZone(z.Name)
 		if err != nil || !extCheckZone(v, z) {
 			return extFail(502, "未能核对权威区，请先刷新。")
+		}
+		// Never acknowledge a confirmed alias if an out-of-band authority change
+		// altered signing, introduced another address, or made a local loop.
+		// Return an uncertain result, not a compensating destructive write.
+		if mode != "delete" && req.Type == "ALIAS" && (!h.apexAliasCapability(v).Available ||
+			extConflictingRecord(z.Name, v, req) != nil || extAliasLoop(z.Name, v, req)) {
+			return extFail(502, "写入后权威配置已变化，未能确认根域别名。请刷新核对，不要重复提交。")
 		}
 		after, st := extFind(z.Name, v, req.Name, req.Type)
 		if mode == "delete" && st != "missing" || mode != "delete" && (st != "ok" || after.Revision != req.Revision) {
