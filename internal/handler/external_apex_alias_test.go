@@ -16,6 +16,7 @@ import (
 
 type aliasAPITest struct {
 	engine       *gin.Engine
+	handler      *ExternalDomainHandler
 	cfg          *config.Config
 	path         string
 	owner, other uint
@@ -45,8 +46,9 @@ func newAliasAPITest(t *testing.T, base string, row *models.ExternalDomain) alia
 			c.Set("user_id", other.ID)
 		}
 	})
-	NewExternalDomainHandler(db, cfg).Register(group)
-	return aliasAPITest{engine, cfg, fmt.Sprintf("/api/external-domains/%d/records", row.ID), owner.ID, other.ID}
+	h := NewExternalDomainHandler(db, cfg)
+	h.Register(group)
+	return aliasAPITest{engine, h, cfg, fmt.Sprintf("/api/external-domains/%d/records", row.ID), owner.ID, other.ID}
 }
 func (a aliasAPITest) call(t *testing.T, user uint, method string, body any, want int) map[string]any {
 	t.Helper()

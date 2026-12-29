@@ -575,3 +575,22 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
 }
 .record-delete-dialog { width: min(26rem, calc(100vw - 2rem)); margin: auto; border: 1px solid var(--line-strong); border-radius: 18px; padding: 24px; background: var(--raised); color: var(--ink); box-shadow: 0 16px 72px #04091845; }
 .record-delete-dialog::backdrop { background: #07132680; }
+
+
+/* Keep materialized alias status concise; expand address/verification facts
+   without pinning a long column into the first row of a mobile card. */
+.flat-record-status, .flat-record-details-content { display:grid; gap:5px; min-width:0; }
+.flat-record-details { min-width:0; }
+.flat-record-details > summary { cursor:pointer; color:var(--muted); font-size:.75rem; }
+.flat-record-details > summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:3px; }
+.flat-record-details-content { margin-top:5px; overflow-wrap:anywhere; }
+@media (max-width:680px) {
+  .record-table .dns-record-flattened td:nth-child(1) { grid-area:1 / 1 / 2 / -1; }
+  .record-table .dns-record-flattened td:nth-child(2) { grid-area:2 / 1 / 3 / -1; }
+  .record-table .dns-record-flattened td:nth-child(3) { grid-area:4 / 1; }
+  .record-table .dns-record-flattened td:nth-child(4) {
+    grid-area:3 / 1 / 4 / -1; max-width:none; justify-self:stretch;
+    border-radius:8px; padding:8px 10px; border:1px solid var(--line);
+  }
+  .record-table .dns-record-flattened td:nth-child(5) { grid-area:4 / 2; }
+}

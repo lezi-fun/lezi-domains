@@ -2,11 +2,19 @@ package handler
 
 import (
 	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -143,7 +151,7 @@ func TestHostedApexAliasWire(t *testing.T) {
 	if cap := data["apex_alias"].(map[string]any); cap["available"] != true {
 		t.Fatalf("real authority unavailable: %+v", cap)
 	}
-	query := func(typ dnsmessage.Type) []dnsmessage.Resource {
+	wireQuery := func(name string, typ dnsmessage.Type, do bool) []dnsmessage.Resource {
 		t.Helper()
 		c, e := net.DialTimeout("udp", dnsAddr, 2*time.Second)
 		if e != nil {
@@ -151,7 +159,14 @@ func TestHostedApexAliasWire(t *testing.T) {
 		}
 		defer c.Close()
 		c.SetDeadline(time.Now().Add(4 * time.Second))
-		msg := dnsmessage.Message{Header: dnsmessage.Header{ID: 557}, Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(fq), Type: typ, Class: dnsmessage.ClassINET}}}
+		msg := dnsmessage.Message{Header: dnsmessage.Header{ID: 557}, Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(name), Type: typ, Class: dnsmessage.ClassINET}}}
+		if do {
+			var opt dnsmessage.ResourceHeader
+			if e := opt.SetEDNS0(1232, 0, true); e != nil {
+				t.Fatal(e)
+			}
+			msg.Additionals = []dnsmessage.Resource{{Header: opt, Body: &dnsmessage.OPTResource{}}}
+		}
 		p, e := msg.Pack()
 		if e != nil {
 			t.Fatal(e)
@@ -170,6 +185,7 @@ func TestHostedApexAliasWire(t *testing.T) {
 		}
 		return got.Answers
 	}
+	query := func(typ dnsmessage.Type) []dnsmessage.Resource { return wireQuery(fq, typ, false) }
 	checkWire := func(suffix byte) {
 		t.Helper()
 		for _, typ := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
@@ -239,13 +255,208 @@ func TestHostedApexAliasWire(t *testing.T) {
 	if len(query(dnsmessage.TypeA)) != 0 || len(query(dnsmessage.TypeAAAA)) != 0 || len(query(dnsmessage.TypeSOA)) != 1 || len(query(dnsmessage.TypeNS)) != 2 {
 		t.Fatal("delete did not preserve authority or removed wrong data")
 	}
+	h.call(t, h.owner, "POST", map[string]any{"name": "@", "type": "CNAME", "ttl": 300, "values": []string{"edge.example.net."}}, 204)
 	if e := pd.EnableDNSSEC(z); e != nil {
 		t.Fatal(e)
 	}
-	cap := h.call(t, h.owner, "GET", nil, 200)["apex_alias"].(map[string]any)
-	if cap["reason"] != "signed" {
-		t.Fatal("real signed zone not gated", cap)
+
+	h.handler.flattenLookup = func(ctx context.Context, q dnsmessage.Message) (dnsmessage.Message, error) {
+		// Trusted validating resolver fixture, local and deterministic.
+		q.Response = true
+		q.RecursionAvailable = true
+		q.AuthenticData = true
+		question := q.Questions[0]
+		suffix := byte(edge.Load())
+		var body dnsmessage.ResourceBody
+		switch question.Type {
+		case dnsmessage.TypeA:
+			body = &dnsmessage.AResource{A: [4]byte{93, 184, 216, suffix}}
+		case dnsmessage.TypeAAAA:
+			var b [16]byte
+			copy(b[:], net.ParseIP("2606:4700:4700::").To16())
+			b[15] = suffix
+			body = &dnsmessage.AAAAResource{AAAA: b}
+		}
+		q.Answers = []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: question.Name, Type: question.Type, Class: dnsmessage.ClassINET, TTL: 60}, Body: body}}
+		return q, nil
 	}
-	h.call(t, h.owner, "POST", arg, 422)
-	t.Log("real PowerDNS member API CRUD + UDP A, AAAA, SOA, NS, TXT, no apex CNAME; stale and other-owner deletes refused; signed zone refused")
+	cap := h.call(t, h.owner, "GET", nil, 200)["apex_alias"].(map[string]any)
+	if cap["available"] != true || cap["mode"] != "managed" {
+		t.Fatal("actual live-signing authority not detected", cap)
+	}
+	arg = map[string]any{"name": "@", "type": "CNAME", "ttl": 300, "values": []string{"edge.example.net."}, "revision": aliasRecord(t, h.call(t, h.owner, "GET", nil, 200), "ALIAS", "@")["revision"]}
+	h.call(t, h.owner, "PUT", arg, 204)
+	actual, e := pd.GetZone(z)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, r := range actual.RRsets {
+		if r.Type == "ALIAS" {
+			t.Fatal("signed zone contains native ALIAS")
+		}
+	}
+	// Verify signatures cryptographically against actual DNSKEY wire RDATA.
+	keys := wireQuery(fq, dnsmessage.Type(48), true)
+	var key []byte
+	for _, r := range keys {
+		if r.Header.Type == dnsmessage.Type(48) {
+			key = append([]byte{}, r.Body.(*dnsmessage.UnknownResource).Data...)
+		}
+	}
+	if len(key) != 68 || key[3] != 13 {
+		t.Fatal("no ECDSA P-256 DNSKEY", len(key))
+	}
+	checkSigned := func(suffix byte) {
+		t.Helper()
+		for _, typ := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+			rr := wireQuery(fq, typ, true)
+			verifyFlatWireSignature(t, fq, key, typ, rr)
+			for _, r := range rr {
+				switch a := r.Body.(type) {
+				case *dnsmessage.AResource:
+					if a.A[3] != suffix {
+						t.Fatal(a)
+					}
+				case *dnsmessage.AAAAResource:
+					if a.AAAA[15] != suffix {
+						t.Fatal(a)
+					}
+				}
+			}
+		}
+		if len(query(dnsmessage.TypeCNAME)) != 0 || len(query(dnsmessage.TypeNS)) != 2 || len(query(dnsmessage.TypeTXT)) != 1 {
+			t.Fatal("authority lost or literal CNAME")
+		}
+	}
+	checkSigned(43)
+	// DNSKEY's digest must match the cryptographic DS supplied by PowerDNS.
+	// Parent DS stays untouched in production; publish it only in a disposable
+	// local example.net parent to also test the actual DS wire response.
+	cryptoKeys, e := pd.GetCryptoKeys(z)
+	if e != nil || len(cryptoKeys) != 1 || len(cryptoKeys[0].DS) == 0 {
+		t.Fatal("DS missing", e)
+	}
+	if e = pd.CreateExternalZone("example.net", "fixture-parent", []string{"ns1.example.org.", "ns2.example.org."}); e != nil {
+		t.Fatal(e)
+	}
+	if e = pd.EnableDNSSEC("example.net"); e != nil {
+		t.Fatal(e)
+	}
+	ds := ""
+	digest := sha256.Sum256(append(flatNameWire(fq), key...))
+	for _, candidate := range cryptoKeys[0].DS {
+		parts := strings.Fields(candidate)
+		if len(parts) == 4 && parts[2] == "2" && strings.EqualFold(parts[3], hex.EncodeToString(digest[:])) {
+			ds = candidate
+			break
+		}
+	}
+	if ds == "" {
+		t.Fatal("DS does not match DNSKEY", cryptoKeys[0].DS)
+	}
+	if e = pd.ReplaceExternalSets("example.net", []powerdns.RRset{
+		{Name: fq, Type: "NS", TTL: 60, ChangeType: "REPLACE", Records: []powerdns.Record{{Content: "ns1.example.net."}, {Content: "ns2.example.net."}}},
+		{Name: fq, Type: "DS", TTL: 60, ChangeType: "REPLACE", Records: []powerdns.Record{{Content: ds}}},
+	}); e != nil {
+		t.Fatal(e)
+	}
+	gotDS := wireQuery(fq, dnsmessage.Type(43), true)
+	foundDS := false
+	for _, r := range gotDS {
+		if r.Header.Type == dnsmessage.Type(43) {
+			v := r.Body.(*dnsmessage.UnknownResource).Data
+			foundDS = len(v) == 36 && bytes.Equal(v[4:], digest[:])
+		}
+	}
+	if !foundDS {
+		t.Fatal("parent DS not published over wire", gotDS)
+	}
+	stable := aliasRecord(t, h.call(t, h.owner, "GET", nil, 200), "ALIAS", "@")["revision"]
+	edge.Store(44)
+	now := time.Now().UTC()
+	if e = h.handler.db.Model(&models.ExternalDomain{}).Where("id=?", row.ID).UpdateColumn("apex_flatten_due", now.Add(-time.Second)).Error; e != nil {
+		t.Fatal(e)
+	}
+	if e = h.handler.refreshFlat(t.Context(), row.ID, now); e != nil {
+		t.Fatal(e)
+	}
+	checkSigned(44)
+	view := h.call(t, h.owner, "GET", nil, 200)
+	if aliasRecord(t, view, "ALIAS", "@")["revision"] != stable || view["apex_flatten"].(map[string]any)["state"] != "fresh" {
+		t.Fatal(view)
+	}
+	signedResults := make(chan int, 2)
+	gate := make(chan struct{})
+	for _, target := range []string{"newa.example.net", "newb.example.net"} {
+		go func(target string) {
+			<-gate
+			status, _ := doJSON(h.engine, "PUT", h.path, map[string]any{"name": "@", "type": "CNAME", "values": []string{target}, "ttl": 120, "revision": stable}, "X-Test-UID", fmt.Sprint(h.owner))
+			signedResults <- status
+		}(target)
+	}
+	close(gate)
+	aCode, bCode := <-signedResults, <-signedResults
+	if !(aCode == 204 && bCode == 409 || bCode == 204 && aCode == 409) {
+		t.Fatalf("signed concurrent updates %d %d", aCode, bCode)
+	}
+	checkSigned(44)
+	arg["revision"] = aliasRecord(t, h.call(t, h.owner, "GET", nil, 200), "ALIAS", "@")["revision"]
+	h.call(t, h.other, "DELETE", arg, 404)
+	h.call(t, h.owner, "DELETE", arg, 204)
+	if len(query(dnsmessage.TypeA)) != 0 || len(query(dnsmessage.TypeAAAA)) != 0 || len(query(dnsmessage.TypeTXT)) != 1 {
+		t.Fatal("managed delete touched unrelated data")
+	}
+	t.Log("real PowerDNS DNSSEC: signed A+AAAA verified cryptographically before/after refresh, DNSKEY/DS digest matched, parent DS wire, no literal apex CNAME/ALIAS, owner and unrelated NS/SOA/TXT preserved")
+}
+
+func flatNameWire(n string) []byte {
+	v := []byte{}
+	for _, label := range strings.Split(strings.TrimSuffix(strings.ToLower(n), "."), ".") {
+		v = append(v, byte(len(label)))
+		v = append(v, []byte(label)...)
+	}
+	return append(v, 0)
+}
+func verifyFlatWireSignature(t *testing.T, name string, key []byte, typ dnsmessage.Type, rr []dnsmessage.Resource) {
+	t.Helper()
+	var sig []byte
+	var data [][]byte
+	for _, r := range rr {
+		if r.Header.Type == dnsmessage.Type(46) {
+			v := r.Body.(*dnsmessage.UnknownResource).Data
+			if len(v) > 18 && binary.BigEndian.Uint16(v[:2]) == uint16(typ) {
+				sig = v
+			}
+		}
+		switch v := r.Body.(type) {
+		case *dnsmessage.AResource:
+			data = append(data, v.A[:])
+		case *dnsmessage.AAAAResource:
+			data = append(data, v.AAAA[:])
+		}
+	}
+	signer := flatNameWire(name)
+	n := 18 + len(signer)
+	if len(sig) != n+64 || !bytes.Equal(sig[18:n], signer) || sig[2] != 13 || len(data) == 0 {
+		t.Fatal("missing or malformed signed address RRset", rr)
+	}
+	now := uint32(time.Now().Unix())
+	if binary.BigEndian.Uint32(sig[8:12]) < now || binary.BigEndian.Uint32(sig[12:16]) > now {
+		t.Fatal("signature time invalid")
+	}
+	sort.Slice(data, func(i, j int) bool { return bytes.Compare(data[i], data[j]) < 0 })
+	b := append([]byte{}, sig[:n]...)
+	for _, rd := range data {
+		b = append(b, signer...)
+		b = binary.BigEndian.AppendUint16(b, uint16(typ))
+		b = binary.BigEndian.AppendUint16(b, 1)
+		b = append(b, sig[4:8]...)
+		b = binary.BigEndian.AppendUint16(b, uint16(len(rd)))
+		b = append(b, rd...)
+	}
+	hash := sha256.Sum256(b)
+	pub := ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(key[4:36]), Y: new(big.Int).SetBytes(key[36:68])}
+	if !ecdsa.Verify(&pub, hash[:], new(big.Int).SetBytes(sig[n:n+32]), new(big.Int).SetBytes(sig[n+32:])) {
+		t.Fatal("RRSIG failed cryptographic verification")
+	}
 }

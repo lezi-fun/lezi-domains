@@ -15,7 +15,7 @@ try{for(const width of [1280,390,320]){
   const domain={id:7,full_domain:'garden.registrar.net',status:'active',registered_at:'2026-09-01T01:00:00Z',expires_at:'2099-01-01T00:00:00Z',use_default_nameservers:true,dns_synced:true,nameservers:'["ns1.fixture.net","ns2.fixture.net"]'}
   const a={name:'www',type:'A',ttl:3600}
   let registered=[{...a,id:101,content:'192.0.2.55',is_active:true,synced_to_powerdns:true}],hosted=[{...a,values:['192.0.2.55'],revision:'a'.repeat(64)}]
-  let capability, rejectAlias=false
+  let capability, flattened, rejectAlias=false
   const errors=[],writes=[]
   page.on('pageerror',e=>errors.push(String(e)))
   const json=(route,value,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)})
@@ -30,7 +30,7 @@ try{for(const width of [1280,390,320]){
     if(p.endsWith('/delegation-health')&&m==='GET')return json(route,{state:'unknown',reason:'parent_unconfirmed',next_check_at:new Date(Date.now()+60000).toISOString()})
     if(p==='/api/external-domains')return json(route,{enabled:true,domains:[zone],claims:[],nameservers:[]})
     const isHost=p==='/api/external-domains/7/records'
-    if(isHost&&m==='GET')return json(route,{records:hosted,domain:zone,nameservers:['ns1.fixture.net','ns2.fixture.net'],protected_sets:1,apex_alias:capability})
+    if(isHost&&m==='GET')return json(route,{records:hosted,domain:zone,nameservers:['ns1.fixture.net','ns2.fixture.net'],protected_sets:1,apex_alias:capability,apex_flatten:flattened})
     if(p==='/api/dns/7/records'&&m==='GET')return json(route,{records:registered})
     if(m==='GET')return json(route,{})
     const arg=req.postDataJSON();writes.push({p,m,arg})
@@ -126,6 +126,30 @@ try{for(const width of [1280,390,320]){
   await row.getByRole('button',{name:'编辑'}).click();await value().fill('other.example.net');rejectAlias=true
   await by('保存记录').click();await panel.getByRole('alert').filter({hasText:'记录已变化'}).waitFor();assert(await by('保存记录').isDisabled());assert.equal(await toast.count(),0)
   assert.equal(writes.length,6);assert.deepEqual(errors,[])
+  // A signed apex uses the same editor, but status is a durable host intent.
+  // Verify stale/unknown outcomes never use the ordinary positive label.
+  capability={available:true,mode:'managed'}
+  flattened={state:'fresh',effective_ttl:60,addresses:['93.184.216.40','2606:4700:4700::29'],last_confirmed:'2026-12-29T10:00:00Z',upstream_validated:true}
+  await by('刷新').click()
+  await row.getByText('地址已确认',{exact:true}).waitFor()
+  await row.getByText('实际 60s',{exact:true}).waitFor()
+  await row.getByText('当前权威地址',{exact:true}).click()
+  await row.getByText('上游 DNSSEC 已验证',{exact:true}).waitFor()
+  await row.getByText('93.184.216.40',{exact:true}).waitFor()
+  if(width===390)await snapshot('hosted-signed')
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+  await row.getByRole('button',{name:'编辑'}).click()
+  await panel.getByText(/自动刷新普通 A\/AAAA/).waitFor()
+  assert(await by('保存记录').isEnabled());await by('取消').click()
+  flattened={...flattened,state:'stale'}
+  await by('刷新').click()
+  await row.getByText('解析异常，保留上次地址',{exact:true}).waitFor()
+  assert.equal(await row.locator('.positive').count(),0)
+  flattened={...flattened,state:'expired',addresses:[],effective_ttl:undefined}
+  await by('刷新').click();await row.getByText('暂无有效地址，等待恢复',{exact:true}).waitFor()
+  flattened={...flattened,state:'conflict'}
+  await by('刷新').click();await row.getByText('权威记录或签名状态需核对',{exact:true}).waitFor()
+  await row.getByText('为保护已有记录，已暂停写入。',{exact:true}).waitFor()
   await page.evaluate(()=>sessionStorage.setItem('fixture-en','1'))
   hosted.push({name:'long',type:'TXT',ttl:300,values:['"'+('record-value-'.repeat(16))+'"'],revision:'f'.repeat(64)})
   for(const id of ['7','hosted-7']){

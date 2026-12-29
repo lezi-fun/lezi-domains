@@ -60,9 +60,22 @@ grep -q 'retire external zones before rollback' "$tmp/rollback"
 # A deletion intent is durable, cannot release the namespace prematurely,
 # and cannot be erased by rolling back the schema.
 ps --single-transaction -f "$base/000053_external_domain_removal.up.sql"
+# Signed apex intent survives ordinary legacy rows and is never discarded by
+# a downgrade that would make generated addresses look user-managed.
+ps --single-transaction -f "$base/000054_hosted_apex_flatten.up.sql"
+[ "$(ps -c "SELECT count(*) FROM external_domains WHERE apex_flatten='' AND apex_flatten_due IS NULL")" = 3 ]
+ps -c "UPDATE external_domains SET apex_flatten='fixture-journal', apex_flatten_due=now()-interval '1 minute' WHERE name='account-fixture.net'"
+[ "$(ps -c "SELECT count(*) FROM external_domains WHERE state='ready' AND apex_flatten_due<=now()")" = 1 ]
+if ps --single-transaction -f "$base/000054_hosted_apex_flatten.down.sql" 2>"$tmp/flatten-downgrade"; then exit 1; fi
+grep -q 'Remove hosted apex aliases' "$tmp/flatten-downgrade"
+[ "$(ps -c "SELECT apex_flatten FROM external_domains WHERE name='account-fixture.net'")" = fixture-journal ]
+
 if ps -c "UPDATE external_domains SET state='deleting' WHERE name='account-fixture.net'" 2>"$tmp/intent-invalid"; then exit 1; fi
 grep -q 'external_domains_state_check' "$tmp/intent-invalid"
 ps -c "UPDATE external_domains SET state='deleting',removal_nameservers='[\"ns1.fixture.net\",\"ns2.fixture.net\"]',removal_revision=repeat('a',64),removal_started_at=now() WHERE name='account-fixture.net'"
+[ "$(ps -c "SELECT count(*) FROM external_domains WHERE state='ready' AND apex_flatten_due<=now()")" = 0 ]
+if ps --single-transaction -f "$base/000054_hosted_apex_flatten.down.sql" 2>"$tmp/held-job"; then exit 1; fi
+grep -q 'Remove hosted apex aliases' "$tmp/held-job"
 if ps -c "INSERT INTO root_domains(domain) VALUES('shop.account-fixture.net')" 2>"$tmp/removal-reserve"; then exit 1; fi
 grep -q 'DNS namespace already reserved' "$tmp/removal-reserve"
 if ps -f "$base/000053_external_domain_removal.down.sql" 2>"$tmp/removal-rollback"; then exit 1; fi
@@ -74,6 +87,9 @@ ps -c "INSERT INTO external_domains(user_id,name,state,marker) VALUES(1,'account
 [ "$(ps -c 'SELECT count(*) FROM external_domain_removals WHERE user_id=1')" = 1 ]
 if ps -f "$base/000053_external_domain_removal.down.sql" 2>"$tmp/receipt-rollback"; then exit 1; fi
 grep -q 'External domain removal data exists' "$tmp/receipt-rollback"
+[ "$(ps -c "SELECT count(*) FROM external_domains WHERE apex_flatten<>'' OR apex_flatten_due IS NOT NULL")" = 0 ]
+ps --single-transaction -f "$base/000054_hosted_apex_flatten.down.sql"
+echo "PostgreSQL: 53+54 coexist, paused deletion queue, removal cleanup, protected reverse-order rollback: PASS"
 ps -c 'DELETE FROM external_domain_removals;'
 ps --single-transaction -f "$base/000053_external_domain_removal.down.sql"
 echo "PostgreSQL: removal intent constraint, namespace hold, receipt, safe relink, rollback guards: PASS"

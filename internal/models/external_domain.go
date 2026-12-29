@@ -10,6 +10,8 @@ type ExternalDomain struct {
 	Name               string     `gorm:"size:253;not null;uniqueIndex" json:"name"`
 	State              string     `gorm:"size:16;not null" json:"state"`
 	Marker             string     `gorm:"size:80;not null" json:"-"`
+	ApexFlatten        string     `gorm:"type:text;not null;default:''" json:"-"`
+	ApexFlattenDue     *time.Time `gorm:"index" json:"-"`
 	ImportPlan         string     `gorm:"type:text;not null" json:"-"`
 	RemovalNameservers string     `gorm:"type:text;not null;default:''" json:"-"`
 	RemovalRevision    string     `gorm:"size:64;not null;default:''" json:"-"`

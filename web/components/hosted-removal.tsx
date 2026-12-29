@@ -9,6 +9,7 @@ import { useUi } from './providers'
 type Snapshot = {
   name: string; state: string; revision: string; nameservers: string[]; zone_present: boolean
   rrsets?: {name:string;type:string;ttl:number;records?:{content:string;disabled:boolean}[]}[]
+  managed_apex_alias?: {name:string;type:string;ttl:number;values:string[]}
   removed?: boolean
 }
 
@@ -52,7 +53,7 @@ export function HostedRemovalDialog({zone,cancel,onRemoved,onRefresh}:{zone:Host
   }
   function backup(){
     if(!snapshot?.zone_present)return
-    const url=URL.createObjectURL(new Blob([JSON.stringify({domain:zone.name,exported_at:new Date().toISOString(),nameservers:snapshot.nameservers,rrsets:snapshot.rrsets??[]},null,2)],{type:'application/json'}))
+    const url=URL.createObjectURL(new Blob([JSON.stringify({domain:zone.name,exported_at:new Date().toISOString(),nameservers:snapshot.nameservers,rrsets:snapshot.rrsets??[], ...(snapshot.managed_apex_alias?{managed_apex_alias:snapshot.managed_apex_alias}: {})},null,2)],{type:'application/json'}))
     const a=document.createElement('a');a.href=url;a.download=zone.name+'-dns.json';a.click()
     setTimeout(()=>URL.revokeObjectURL(url),30000)
   }
@@ -88,6 +89,7 @@ export function HostedRemovalDialog({zone,cancel,onRemoved,onRefresh}:{zone:Host
         {snapshot&&<>
           <div className="removal-ns"><span>{t('本站当前权威 NS','Current hosted nameservers')}</span><div className="ext-ns">{snapshot.nameservers.map(ns=><code key={ns}>{ns}</code>)}</div></div>
           {snapshot.zone_present?<button type="button" className="button button-quiet removal-backup" onClick={backup}><Download size={16}/>{t('下载 DNS 记录备份 (JSON)','Download DNS record backup (JSON)')}</button>:<p className="ext-hint">{t('本地权威区已不存在；仍需核对父区后才能解除托管归属。','The local zone is absent. Verify the parent before removing its ownership reservation.')}</p>}
+          {snapshot.managed_apex_alias&&<p className="ext-hint">{t('备份包括根域别名的目标及当前地址快照；解除托管后自动刷新也会停止。','The backup includes the apex alias target and its current addresses. Refreshing stops when hosting is removed.')}</p>}
           <div className="create-field"><label htmlFor="hosted-removal-name">{t('输入完整域名确认','Type the full domain to confirm')}</label>
             <input id="hosted-removal-name" className="removal-input mono" value={name} onChange={e=>setName(e.target.value)} placeholder={zone.name} autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} dir="ltr" /></div>
           <label className="removal-check"><input type="checkbox" checked={waited} onChange={e=>setWaited(e.target.checked)}/><span>{t('我已完成上述 NS/DS 设置，并等待旧记录的缓存 TTL 过期。','I changed NS/DS as required and waited for the old records’ cache TTLs to expire.')}</span></label>

@@ -39,9 +39,11 @@ interface DnssecStatus { enabled: boolean; can_enable?: boolean }
 const hostedTypes = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA'] as const
 
 interface HostedSet { name: string; type: RecordType; ttl: number; values: string[]; revision: string }
-type HostedAlias = { available: boolean; reason?: string }
+type HostedAlias = { available: boolean; reason?: string; mode?: 'managed' | 'native' }
+type HostedFlatten = { state: 'fresh' | 'stale' | 'expired' | 'pending' | 'conflict'; effective_ttl?: number; addresses: string[]; last_confirmed?: string; stale_deadline?: string; upstream_validated: boolean }
 export interface HostedAuthority {
   apex_alias?: HostedAlias
+  apex_flatten?: HostedFlatten | null
   domain?: { delegation_target?: 'parent_dns' | 'registrar' }
   nameservers?: string[]
   protected_sets?: number
@@ -101,6 +103,14 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
   const blocked = busy || loading || !!listError || mustRefresh
   const refresh = () => { attempts.current = 0; setEditing(undefined); setDeleting(undefined); setError(''); setMustRefresh(false); reload(); if (!hosted) reloadDnssec() }
   useEffect(() => { if (data && !loading) onCount?.(records.length) }, [data, onCount, records.length, loading])
+  const flatten=data?.apex_flatten
+  const flatStatus=flatten?{
+    fresh:t('地址已确认','Addresses confirmed'),
+    stale:t('解析异常，保留上次地址','Refreshing failed; keeping last addresses'),
+    expired:t('暂无有效地址，等待恢复','No valid addresses; awaiting recovery'),
+    pending:t('正在核对权威记录','Checking authoritative records'),
+    conflict:t('权威记录或签名状态需核对','Authority records or signing need review'),
+  }[flatten.state]:undefined
   const search = query.trim().toLowerCase()
   const shown = records.filter(record => [record.name, hosted && record.type === 'ALIAS' ? 'CNAME ALIAS' : record.type, record.content].some(value => value.toLowerCase().includes(search)))
   const pending = records.some(record => record.is_active && !record.synced_to_powerdns && !record.sync_error)
@@ -113,6 +123,16 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
     }, 1500)
     return () => window.clearTimeout(timer)
   }, [busy, data, listError, loading, editing, deleting, pendingApexCname, pending, reload])
+
+
+  useEffect(() => {
+    if (!hosted || !data?.apex_flatten || loading || listError || busy || editing || deleting || mustRefresh) return
+    const timer=window.setTimeout(()=>{ if(document.visibilityState==='visible') reload() }, data.apex_flatten.state==='pending' ? 3000 : 30000)
+    // Visibility resume may be later than the scheduled timer.
+    const resume=()=>{if(document.visibilityState==='visible') reload()}
+    document.addEventListener('visibilitychange',resume)
+    return ()=>{window.clearTimeout(timer); document.removeEventListener('visibilitychange',resume)}
+  },[hosted,data,loading,listError,busy,editing,deleting,mustRefresh,reload])
 
   async function perform(action: 'save' | 'delete' | 'sync', form?: ReturnType<typeof valuesFrom>) {
     if (writeLock.current || blocked) return
@@ -264,11 +284,22 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
       <table>
         <thead><tr><th scope="col">{t('类型 / 名称', 'Type / name')}</th><th scope="col">{t('记录值', 'Value')}</th>
           <th scope="col">TTL</th><th scope="col">{t('状态', 'Status')}</th><th scope="col">{t('操作', 'Actions')}</th></tr></thead>
-        <tbody>{shown.map(record => <tr key={record.id} className={hosted ? 'hosted-record dns-record' : 'dns-record'}>
+        <tbody>{shown.map(record => <tr key={record.id} className={hosted ? 'hosted-record dns-record'+(record.type==='ALIAS'&&flatten?' dns-record-flattened':'') : 'dns-record'}>
           <td><span className="record-type mono">{hosted && record.type === 'ALIAS' ? t('CNAME · 扁平化', 'CNAME · flattened') : record.type}</span><span className="mono break-word">{record.name}</span></td>
           <td className="mono break-word">{record.values ? record.values.map(value => <span className="record-value" key={value}>{value}</span>) : <>{needsPriority(record.type) && record.priority != null ? record.priority + ' ' : ''}{record.content}</>}</td>
-          <td className="mono">{record.ttl}</td>
-          <td>{hosted ? <span className={mustRefresh || loading ? 'muted' : 'positive'}>{mustRefresh || loading ? t('待核对', 'Check pending') : t('权威已确认', 'Authority confirmed')}</span> : record.sync_error ? <details className="error"><summary>{t('同步失败', 'Sync failed')}</summary><p className="break-word">{record.sync_error}</p></details>
+          <td className="mono">{record.ttl}{hosted && record.type==='ALIAS' && flatten?.effective_ttl!=null && <small className="record-value muted">{t('实际','Effective')} {flatten.effective_ttl}s</small>}</td>
+          <td>{hosted && record.type==='ALIAS' && flatten ? <div className="flat-record-status">
+            <span className={!loading && !mustRefresh && flatten.state==='fresh'?'positive':'muted'}>{loading||mustRefresh?t('待核对','Check pending'):flatStatus}</span>
+            {flatten.state==='conflict' && <small className="error">{t('为保护已有记录，已暂停写入。','Updates paused to protect existing records.')}</small>}
+            {flatten.state==='stale' && <small>{t('最长保留24小时；自动重试。','Retained for up to 24 hours; retrying automatically.')}</small>}
+            {(flatten.addresses.length > 0 || flatten.last_confirmed) && <details className="flat-record-details"><summary>{flatten.addresses.length?t('当前权威地址','Current authoritative addresses'):t('确认详情','Confirmation details')}</summary>
+              <div className="flat-record-details-content">
+                {flatten.addresses.length>0&&<div className="mono break-word">{flatten.addresses.map(a=><span className="record-value" key={a}>{a}</span>)}</div>}
+                {flatten.state==='fresh' && <small className="muted">{flatten.upstream_validated?t('上游 DNSSEC 已验证','Upstream DNSSEC validated'):t('上游未返回 DNSSEC 验证标记','No upstream DNSSEC AD flag')}</small>}
+                {flatten.last_confirmed && <small className="muted">{t('上次确认','Last confirmed')} {new Date(flatten.last_confirmed).toLocaleString()}</small>}
+              </div>
+            </details>}
+            </div> : hosted && record.type==='ALIAS' && data?.apex_alias?.mode==='managed' ? <span className="muted">{t('请编辑转换为可签名别名','Edit to convert to signable alias')}</span> : hosted && record.type==='ALIAS' && data?.apex_alias?.reason==='signed' ? <span className="muted">{t('当前权威签名方式不兼容','Current signing mode is incompatible')}</span> : hosted ? <span className={mustRefresh || loading ? 'muted' : 'positive'}>{mustRefresh || loading ? t('待核对', 'Check pending') : t('权威已确认', 'Authority confirmed')}</span> : record.sync_error ? <details className="error"><summary>{t('同步失败', 'Sync failed')}</summary><p className="break-word">{record.sync_error}</p></details>
             : !record.is_active ? t('已停用', 'Disabled')
               : record.synced_to_powerdns ? <span className="positive">{t('已同步', 'Synced')}</span> : <span className="syncing"><LoaderCircle size={14} className="spin" aria-hidden />{t('同步中', 'Syncing')}</span>}</td>
           <td><div className="dns-record-actions">
@@ -392,9 +423,9 @@ function RecordForm({ record, busy, blocked, hosted, hostedAlias, apexTypes, dns
     {hosted && <>
       {type !== 'CNAME' && <button type="button" className="button button-quiet sync-button" disabled={blocked || entries.length >= 48}
         onClick={() => setEntries(rows => [...rows, {id: nextEntry.current++, content: '', priority: undefined}])}><Plus size={15} aria-hidden/>{t('添加记录值','Add value')}</button>}
-      {isApexCname && <p className="muted">{t('根域别名会跟随目标的 IPv4 / IPv6 地址；NS、SOA 和邮件等记录保持不变。','An apex alias follows the target’s IPv4 / IPv6 addresses. NS, SOA and mail records remain unchanged.')}</p>}
+      {isApexCname && <p className="muted">{hostedAlias?.mode==='managed' ? t('此根域别名会自动刷新普通 A/AAAA，由权威服务进行 DNSSEC 签名；保留 NS、SOA 和邮件记录。','This apex alias automatically refreshes ordinary A/AAAA for DNSSEC signing, preserving NS, SOA and mail records.') : t('根域别名会跟随目标的 IPv4 / IPv6 地址；NS、SOA 和邮件等记录保持不变。','An apex alias follows the target’s IPv4 / IPv6 addresses. NS, SOA and mail records remain unchanged.')}</p>}
       {unavailable && <p role="alert" className="feedback error">{hostedAlias?.reason === 'signed'
-        ? t('此区域已启用 DNSSEC，当前权威服务不支持对根域别名在线签名。可保留 DNSSEC 并使用 A/AAAA。','This zone is signed. The authority cannot live-sign flattened answers; use A/AAAA to keep DNSSEC.')
+        ? t('当前签名方式或权威状态无法确认支持自动签名别名。请勿关闭 DNSSEC；可联系管理员。','The authority has not confirmed live signing for apex aliases. Keep DNSSEC enabled and contact your administrator.')
         : hostedAlias?.reason === 'secondaries' ? t('管理员尚未确认所有权威节点支持根域别名。','The administrator has not verified apex aliases on all authoritative servers.')
         : hostedAlias?.reason === 'resolver' ? t('权威服务未配置别名展开或递归解析器。请联系管理员。','Alias expansion or the recursive resolver is not configured on the authority. Contact your administrator.')
         : hostedAlias?.reason === 'disabled' ? t('管理员已停用根域别名。','The administrator has disabled apex aliases.')

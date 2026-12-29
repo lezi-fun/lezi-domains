@@ -48,12 +48,13 @@ func (l *externalRemovalLimiter) acquire(uid uint) (func(), bool) {
 }
 
 type externalRemovalView struct {
-	Name        string           `json:"name"`
-	State       string           `json:"state"`
-	Revision    string           `json:"revision"`
-	Nameservers []string         `json:"nameservers"`
-	RRsets      []powerdns.RRset `json:"rrsets,omitempty"`
-	ZonePresent bool             `json:"zone_present"`
+	Name         string           `json:"name"`
+	State        string           `json:"state"`
+	Revision     string           `json:"revision"`
+	Nameservers  []string         `json:"nameservers"`
+	RRsets       []powerdns.RRset `json:"rrsets,omitempty"`
+	ManagedAlias *ExternalRRset   `json:"managed_apex_alias,omitempty"`
+	ZonePresent  bool             `json:"zone_present"`
 }
 
 var extRemoveUncertain = extFail(502, "删除结果尚未确认。已保留域名归属，请稍后重新核对，不要重复提交或恢复旧 NS。")
@@ -123,6 +124,27 @@ func (h *ExternalDomainHandler) removalSnapshot(z models.ExternalDomain) (extern
 	if len(ns) < 2 || !extCheckAuthority(z.Name, v, ns) {
 		return out, extRemoveChanged
 	}
+	// Reject any unconfirmed flattening write or comment/address mismatch,
+	// even if other record sets and delegation are safe. This runs before
+	// and inside the same owner row lock used by refresh/stage/apply.
+	managed, err := readFlat(z)
+	if err != nil {
+		return out, extRemoveChanged
+	}
+	managedRev := ""
+	if managed != nil {
+		if managed.Writing {
+			return out, extFail(409, "根域别名写入尚未确认，请等待核对后再删除托管区。")
+		}
+		actual, err := flatSnapshot(z, v)
+		if err != nil || !flatSame(actual, managed.Published) {
+			return out, extRemoveChanged
+		}
+		intent := managed.Intent
+		managedRev = intent.Revision
+		intent.Revision = ""
+		out.ManagedAlias = &intent
+	}
 	slices.Sort(ns)
 	out.ZonePresent = true
 	out.Nameservers = ns
@@ -158,7 +180,11 @@ func (h *ExternalDomainHandler) removalSnapshot(z models.ExternalDomain) (extern
 	})
 	// Bind the action to this owner, row identity, real ownership marker,
 	// authority and records. A different version requires a new confirmation.
-	out.Revision = extHash([]any{z.ID, z.UserID, z.Name, z.Marker, v.Account, v.Kind, v.DNSSECStatusKnown, v.DNSsec, ns, out.RRsets})
+	base := []any{z.ID, z.UserID, z.Name, z.Marker, v.Account, v.Kind, v.DNSSECStatusKnown, v.DNSsec, ns, out.RRsets}
+	if managed != nil {
+		base = append(base, managedRev, out.ManagedAlias)
+	}
+	out.Revision = extHash(base)
 	return out, nil
 }
 

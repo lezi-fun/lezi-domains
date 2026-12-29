@@ -9,6 +9,7 @@ import (
 
 type extAliasCapability struct {
 	Available bool   `json:"available"`
+	Mode      string `json:"mode,omitempty"`
 	Reason    string `json:"reason,omitempty"`
 }
 
@@ -22,8 +23,11 @@ func (h *ExternalDomainHandler) apexAliasCapability(z *powerdns.Zone) extAliasCa
 		return why("unknown")
 	}
 	if z.DNSsec {
+		if h.signedFlattenReady(z) {
+			return extAliasCapability{Available: true, Mode: "managed"}
+		}
 		return why("signed")
-	} // PowerDNS live signing does not sign expanded ALIAS answers.
+	} // Direct expanded ALIAS answers are never live-signed.
 	switch strings.ToLower(z.Kind) {
 	case "native", "master", "primary":
 	default:
@@ -56,7 +60,7 @@ func (h *ExternalDomainHandler) apexAliasCapability(z *powerdns.Zone) extAliasCa
 	if (transfers || len(ns) > 1) && mode != "confirmed" {
 		return why("secondaries")
 	}
-	return extAliasCapability{Available: true}
+	return extAliasCapability{Available: true, Mode: "native"}
 }
 func (c extAliasCapability) description() string {
 	switch c.Reason {

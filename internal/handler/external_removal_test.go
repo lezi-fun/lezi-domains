@@ -115,7 +115,7 @@ func TestExternalRemovalFreshAuthoritativeEvidence(t *testing.T) {
 }
 
 func TestExternalRemovalHTTP(t *testing.T) {
-	for _, scenario := range []string{"detached", "switched", "attached", "ds", "timeout", "foreign", "stale", "wrong_owner", "wrong_name", "no_ttl", "lost_ack", "pending_absence", "pending_present", "foreign_on_retry"} {
+	for _, scenario := range []string{"detached", "switched", "attached", "ds", "timeout", "foreign", "stale", "wrong_owner", "wrong_name", "no_ttl", "lost_ack", "pending_absence", "pending_present", "foreign_on_retry", "managed_alias", "managed_pending", "managed_conflict", "managed_pending_absence"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := newTestDB(t)
 			if e := db.AutoMigrate(&models.RootDomain{}, &models.Domain{}, &models.ExternalDomain{}, &models.ExternalDomainClaim{}, &models.ExternalDomainRemoval{}, &models.SystemSetting{}); e != nil {
@@ -160,6 +160,37 @@ func TestExternalRemovalHTTP(t *testing.T) {
 				v.RRsets = append(v.RRsets, powerdns.RRset{Name: name + ".", Type: "ALIAS", TTL: 300, Records: []powerdns.Record{{Content: "edge.fixture.org."}}})
 				pd.zones[name+"."] = v
 			}
+			if strings.HasPrefix(scenario, "managed_") {
+				intent, ok := extNormalize(name, ExternalRRset{Name: "@", Type: "ALIAS", TTL: 120, Values: []string{"target.example.org."}})
+				if !ok {
+					t.Fatal("invalid fixture intent")
+				}
+				intent.Revision = strings.Repeat("a", 48)
+				addr, _ := extNormalize(name, ExternalRRset{Name: "@", Type: "A", TTL: 120, Values: []string{"93.184.216.42"}})
+				managed := flatManaged([]ExternalRRset{addr}, intent.Revision)
+				s := &flatState{Intent: intent, Published: managed, LastOK: now, FreshUntil: now.Add(time.Minute)}
+				if scenario == "managed_pending" {
+					s.Writing = true
+					s.Pending = managed
+					s.PendingOK = now
+					s.PendingTTL = 120
+				}
+				if e := flatSave(db, z, s, &now); e != nil {
+					t.Fatal(e)
+				}
+				if e := h.pdns.ReplaceExternalSets(name, flatPatch(name, nil, managed)); e != nil {
+					t.Fatal(e)
+				}
+				if scenario == "managed_conflict" {
+					v := pd.zones[name+"."]
+					for i := range v.RRsets {
+						if v.RRsets[i].Type == "A" {
+							v.RRsets[i].Comments = nil
+						}
+					}
+					pd.zones[name+"."] = v
+				}
+			}
 			base := "/api/external-domains/" + strconv.Itoa(int(z.ID))
 			r := gin.New()
 			h.Register(r.Group("/api", func(c *gin.Context) { n, _ := strconv.Atoi(c.GetHeader("X-Test-UID")); c.Set("user_id", uint(n)) }))
@@ -172,7 +203,21 @@ func TestExternalRemovalHTTP(t *testing.T) {
 				return out
 			}
 			call(other.ID, "GET", base+"/removal-info", nil, 404)
+			if scenario == "managed_pending" || scenario == "managed_conflict" {
+				call(own.ID, "GET", base+"/removal-info", nil, 409)
+				call(own.ID, "DELETE", base, gin.H{"confirm_name": name, "revision": strings.Repeat("a", 64), "waited_for_ttl": true}, 409)
+				if pd.deleteAttempts != 0 {
+					t.Fatal("unsafe removal")
+				}
+				return
+			}
 			view := call(own.ID, "GET", base+"/removal-info", nil, 200)
+			if strings.HasPrefix(scenario, "managed_") {
+				alias, ok := view["managed_apex_alias"].(map[string]any)
+				if !ok || alias["values"].([]any)[0] != "target.example.org." || alias["revision"] != nil {
+					t.Fatal("missing safe alias backup", view)
+				}
+			}
 			if view["name"] != name || view["zone_present"] != true || view["rrsets"] == nil || view["marker"] != nil || view["account"] != nil {
 				t.Fatal(view)
 			}
@@ -214,7 +259,7 @@ func TestExternalRemovalHTTP(t *testing.T) {
 				want = 400
 			case "lost_ack":
 				pd.deleteStatus = 502
-			case "pending_absence":
+			case "pending_absence", "managed_pending_absence":
 				pd.deleteStatus = 502
 				pd.readUncertainAfterDelete = true
 				want = 502
@@ -234,6 +279,16 @@ func TestExternalRemovalHTTP(t *testing.T) {
 						t.Fatal(saved.State, pd.deleteAttempts)
 					}
 					call(own.ID, "GET", base+"/records", nil, 404)
+					if scenario == "managed_pending_absence" {
+						if saved.ApexFlatten == "" || saved.ApexFlattenDue == nil {
+							t.Fatal("lost durable intent before authority removal confirmed")
+						}
+						var due int64
+						if e := db.Model(&models.ExternalDomain{}).Where("state=? AND apex_flatten_due<=?", "ready", now.Add(time.Minute)).Count(&due).Error; e != nil || due != 0 {
+							t.Fatal("deleting zone still in refresh queue", due, e)
+						}
+					}
+
 					pd.readUncertain = false
 					pd.readUncertainAfterDelete = false
 					pd.retainOnDelete = false
@@ -273,6 +328,12 @@ func TestExternalRemovalHTTP(t *testing.T) {
 			}
 			if _, ok := pd.zones[name+"."]; ok {
 				t.Fatal("zone still exists")
+			}
+			if strings.HasPrefix(scenario, "managed_") {
+				var remaining int64
+				if e := db.Model(&models.ExternalDomain{}).Where("apex_flatten<>? OR apex_flatten_due IS NOT NULL", "").Count(&remaining).Error; e != nil || remaining != 0 {
+					t.Fatal("orphaned refresh queue")
+				}
 			}
 			if e := db.First(&models.Domain{}, reg.ID).Error; e != nil {
 				t.Fatal("registered row lost", e)

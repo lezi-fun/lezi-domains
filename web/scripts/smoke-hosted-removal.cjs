@@ -17,6 +17,7 @@ const engine=process.env.FEOK_BROWSER_ENGINE==='webkit'?webkit:chromium
    const registered={id:7,full_domain:'school.registrar.net',status:'active',registered_at:'2026-09-01T01:00:00Z',expires_at:'2099-01-01T00:00:00Z',use_default_nameservers:true,dns_synced:true,nameservers:'["ns1.fixture.net","ns2.fixture.net"]'}
    let scenario='delegated',removed=false,zonePresent=true,readWait=false
    const ns=['ns1.fixture.net','ns2.fixture.net'], rrsets=[{name:'www.garden.fixture.net.',type:'A',ttl:300,records:[{content:'192.0.2.11',disabled:false}]}]
+   const managed={name:'@',type:'ALIAS',ttl:120,values:['edge.fixture.net.']}
    await page.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url()),p=u.pathname,m=req.method()
     if(u.origin!==origin.origin)return route.abort()
@@ -28,7 +29,7 @@ const engine=process.env.FEOK_BROWSER_ENGINE==='webkit'?webkit:chromium
     if(p==='/api/external-domains')return json({enabled:true,domains:removed?[]:[zone],claims:[],nameservers:ns})
     if(p==='/api/external-domains/7/records'&&m==='GET')return json({domain:zone,records:[{name:'www',type:'A',values:['192.0.2.11'],ttl:300,revision}],nameservers:ns,protected_sets:0})
     if(p.endsWith('/delegation-health'))return json({state:'healthy',expected_nameservers:ns,next_check_at:new Date(Date.now()+60000).toISOString()})
-    if(p==='/api/external-domains/7/removal-info'&&m==='GET')return json(removed?{removed:true,name:zone.name}:{name:zone.name,state:zone.state,revision,nameservers:ns,zone_present:zonePresent,rrsets:zonePresent?rrsets:undefined})
+    if(p==='/api/external-domains/7/removal-info'&&m==='GET')return json(removed?{removed:true,name:zone.name}:{name:zone.name,state:zone.state,revision,nameservers:ns,zone_present:zonePresent,rrsets:zonePresent?rrsets:undefined,managed_apex_alias:zonePresent?managed:undefined})
     if(p==='/api/external-domains/7'&&m==='DELETE'){
      const data=req.postDataJSON();assert.deepEqual(data,{confirm_name:zone.name,revision,waited_for_ttl:true});writes.push(scenario)
      if(scenario==='delegated')return json({error:'父区仍指向本站权威 NS。'},409)
@@ -71,7 +72,8 @@ const engine=process.env.FEOK_BROWSER_ENGINE==='webkit'?webkit:chromium
    const downloadPromise=page.waitForEvent('download')
    await dialog.getByRole('button',{name:'下载 DNS 记录备份 (JSON)'}).click()
    const download=await downloadPromise;assert.equal(download.suggestedFilename(),zone.name+'-dns.json')
-   const buf=fs.readFileSync(await download.path(),'utf8');assert.deepEqual(JSON.parse(buf).rrsets,rrsets)
+   const buf=fs.readFileSync(await download.path(),'utf8');assert.deepEqual(JSON.parse(buf).rrsets,rrsets);assert.deepEqual(JSON.parse(buf).managed_apex_alias,managed)
+   await dialog.getByText(/备份包括根域别名的目标/).waitFor()
    await ack.check()
    if(process.env.FEOK_SCREEN_DIR)await page.screenshot({path:process.env.FEOK_SCREEN_DIR+'/hosted-remove-'+width+'.png'})
    assert(await dialog.evaluate(el=>{const d=el.getBoundingClientRect();return d.x>=-1&&d.right<=innerWidth+1&&d.height<=innerHeight+1}))
