@@ -1,9 +1,10 @@
 'use client'
 import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
-import { Ticket, Layers2, Clock3, ArrowUpRight, SlidersHorizontal } from 'lucide-react'
+import { Ticket, Layers2, Clock3, ArrowUpRight, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { useI18n } from '@/features/hooks'
 import axios from '../utils/axios'
+import { bestCouponCombo } from './coupon-best'
 import styles from './coupon-wallet.module.css'
 
 export function useCouponText(){
@@ -66,17 +67,26 @@ export function useWallet(enabled=true){
  useEffect(()=>{if(!enabled)return;const ac=new AbortController();setLoading(true);setError('');axios.get('/api/coupons/wallet',{signal:ac.signal}).then(({data})=>{if(!Array.isArray(data.coupons))throw Error('Invalid wallet');if(!ac.signal.aborted)setList(data.coupons)}).catch(e=>{if(!ac.signal.aborted)setError(e.response?.data?.error||e.message)}).finally(()=>{if(!ac.signal.aborted)setLoading(false)});return ()=>ac.abort()},[enabled,seq])
  return {list,loading,error,refresh}
 }
-export function CouponChooser({ids,onChange,root,scene,years,life,busy}){
+export function CouponChooser({ids,onChange,root,scene,years,life,busy,basePrice}){
  const t=useCouponText(),w=useWallet(),rows=w.list.filter(c=>!isQuota(c)), picked=rows.filter(c=>ids.includes(c.id))
- const toggle=c=>{if(ids.includes(c.id)){onChange(ids.filter(x=>x!==c.id));return}
+ const [autoNote,setAutoNote]=useState('')
+ const toggle=c=>{setAutoNote('');if(ids.includes(c.id)){onChange(ids.filter(x=>x!==c.id));return}
    if(!stack(c)||picked.some(x=>!stack(x)))onChange([c.id]);else onChange([...ids,c.id])}
+ const eligible=rows.filter(c=>!unavailable(c,{root,scene,years,life},t))
+ const autoPick=()=>{const best=bestCouponCombo(eligible,basePrice)
+   if(!best){setAutoNote(t('当前没有可用于本单的优惠券。','No coupon can be used on this order.'));return}
+   const same=best.ids.length===ids.length&&best.ids.every(id=>ids.includes(id))
+   setAutoNote(same?t('当前已是最佳组合，预计减 ','Already the best combination, saving ')+(best.discountMinor/100)+t(' 能量。',' energy.')
+     :t('已自动选择 ','Auto-selected ')+best.ids.length+t(' 张，预计减 ',' coupon(s), saving ')+(best.discountMinor/100)+t(' 能量。',' energy.'))
+   if(!same)onChange(best.ids)}
  return <fieldset className={styles.chooser} disabled={busy} aria-busy={w.loading}>
  <legend><Ticket size={17}/>{t('使用优惠券','Use coupons')}</legend>
  <p>{t('可叠加券可以多选；选择单用券会替换当前选择。先按比例减免，再减固定金额。','Combine stackable coupons or choose one exclusive coupon. Percentage discounts apply before fixed amounts.')}</p>
  {w.loading?<p role="status">{t('正在读取券包…','Loading wallet…')}</p>:w.error?<button type="button" className="btn btn-ghost btn-sm" onClick={w.refresh}>{t('券包加载失败，重试','Wallet unavailable. Retry')}</button>:rows.length===0?<p>{t('还没有折扣券，可不使用优惠券继续。','No discount coupons yet. You can check out without one.')}</p>:rows.map(c=>{const reason=unavailable(c,{root,scene,years,life},t), checked=ids.includes(c.id);return <label key={c.id} className={styles.select} data-checked={checked} data-disabled={!!reason&&!checked}>
    <input type="checkbox" checked={checked} disabled={!!reason&&!checked} onChange={()=>toggle(c)}/><span><strong>{couponDisplayName(c,t)} · {walletBenefit(c,t)}</strong><small>{walletScopes(c,t).join(' · ')} · {t('剩余 ','Left ')}{countText(c.remaining,t)}</small></span><span className={styles.tag}>{reason||(stack(c)?t('可叠加','Stackable'):t('单用','Exclusive'))}</span>
  </label>})}
- <div className={styles.tools}><Link href="/coupons">{t('前往优惠券中心兑换','Redeem in coupon wallet')}<ArrowUpRight size={13}/></Link>{ids.length>0&&<button type="button" onClick={()=>onChange([])}>{t('清除选择','Clear selection')}</button>}</div>
+ <div className={styles.tools}><Link href="/coupons">{t('前往优惠券中心兑换','Redeem in coupon wallet')}<ArrowUpRight size={13}/></Link><span className={styles.toolActions}>{eligible.length>0&&<button type="button" className={styles.autoPick} disabled={busy||w.loading||!(basePrice>0)} onClick={autoPick}><Sparkles size={14}/>{t('自动选择最佳组合','Auto-select best combination')}</button>}{ids.length>0&&<button type="button" onClick={()=>{setAutoNote('');onChange([])}}>{t('清除选择','Clear selection')}</button>}</span></div>
+ {autoNote&&<p role="status" className={styles.autoNote}>{autoNote}</p>}
  </fieldset>
 }
 

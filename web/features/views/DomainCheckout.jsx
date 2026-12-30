@@ -272,7 +272,7 @@ export default observer(function DomainCheckout(props) {
                 </section>}
                 <section className="y-panel p-5">
                   {rootDomain.value?.is_free?<Link href="/coupons" className="text-sm underline">{locale.value.startsWith('zh')?'需要更多域名额度？前往优惠券中心':'Need more domain quota? Visit your coupon wallet'}</Link>:
-                  <CouponChooser ids={[...couponIDs.value]} onChange={v=>{couponIDs.value=v;calculatePrice()}} root={rootDomain.value} scene="registration" years={Number(years.value)} life={isLifetime.value} busy={creating.value}/>}
+                  <CouponChooser ids={[...couponIDs.value]} onChange={v=>{couponIDs.value=v;calculatePrice()}} root={rootDomain.value} scene="registration" years={Number(years.value)} life={isLifetime.value} busy={creating.value} basePrice={priceInfo.value?.base_price||(isLifetime.value?rootDomain.value?.lifetime_price:(rootDomain.value?.price_per_year||0)*Number(years.value))}/>}
                   {couponError.value&&<p role="alert" className="mt-2 text-sm text-y-danger-text">{couponError.value}</p>}
                 </section>
                 </>}

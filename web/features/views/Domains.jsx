@@ -2221,7 +2221,7 @@ const DomainPortfolio = observer(function DomainPortfolio() {
               ) : null}
               {selectedDomain.value.root_domain && !selectedDomain.value.root_domain.is_free ? (
                 <div className="mt-5 y-field">
-                  {showRenewModal.value&&<CouponChooser ids={[...renewCouponIDs.value]} onChange={v=>{renewCouponIDs.value=v;applyRenewCoupon()}} root={selectedDomain.value.root_domain} scene="renewal" years={Number(renewYears.value)} life={renewIsLifetime.value} busy={submitting.value}/>}
+                  {showRenewModal.value&&<CouponChooser ids={[...renewCouponIDs.value]} onChange={v=>{renewCouponIDs.value=v;applyRenewCoupon()}} root={selectedDomain.value.root_domain} scene="renewal" years={Number(renewYears.value)} life={renewIsLifetime.value} busy={submitting.value} basePrice={renewPriceData.value?.base_price||calculateRenewPrice()}/>}
                   {renewCouponError.value&&<p role="alert" className="text-xs text-y-danger-text">{renewCouponError.value}</p>}
                 </div>
               ) : null}
