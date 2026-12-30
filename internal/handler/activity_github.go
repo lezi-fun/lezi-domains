@@ -640,7 +640,7 @@ func (h *ActivityGitHubHandler) Finish(c *gin.Context) {
 				outcome = "not_starred"
 			} else {
 				now := h.now()
-				coupon, e := mintActivityCoupon(tx, uid, "GitHub activity reward", activityRule{Kind: "github", Threshold: 1, Amount: githubActivityReward, Uses: 1, ExpiryDays: current.ExpiresDays}, now)
+				coupon, e := mintActivityCoupon(tx, uid, "GitHub activity reward", activityRule{Kind: "github", Threshold: 1, Amount: githubActivityReward, Uses: 1, ExpiryDays: current.ExpiresDays, Stackable: true}, now)
 				if e != nil {
 					return e
 				}

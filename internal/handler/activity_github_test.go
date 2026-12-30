@@ -225,6 +225,9 @@ func TestGitHubActivityContract(t *testing.T) {
 	if e := f.db.First(&coupon, uint(v["id"].(float64))).Error; e != nil {
 		t.Fatal(e)
 	}
+	if coupon.Rules == nil || !coupon.Rules.Stackable {
+		t.Fatal("github reward coupon must be stackable", coupon.Rules)
+	}
 	checkHTTP(t, f.foreign, "POST", "/redeem", gin.H{"code": coupon.Code}, 400)
 	res = f.finish(f.member, f.start(f.member, "claim"), 200)
 	if res["status"] != "already_claimed" {
