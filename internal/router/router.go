@@ -22,7 +22,7 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 	// 全局中间件
 	// Never record a mistakenly pasted DNS key via URL or query in application access logs.
 	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{Skip: func(c *gin.Context) bool {
-		return strings.HasPrefix(c.Request.URL.Path, "/api/member/v1/") || strings.HasPrefix(c.Request.URL.Path, "/api/user/dns-keys") || strings.HasPrefix(c.Request.URL.Path, "/api/oauth/")
+		return strings.HasPrefix(c.Request.URL.Path, "/api/member/v1/") || strings.HasPrefix(c.Request.URL.Path, "/api/user/dns-keys") || strings.HasPrefix(c.Request.URL.Path, "/api/oauth/") || strings.HasPrefix(c.Request.URL.Path, "/api/admin/oauth-applications")
 	}}))
 	r.Use(gin.Recovery())
 	r.Use(middleware.I18nMiddleware())
@@ -147,6 +147,7 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 		// feok.uk 作为 OAuth 提供方（乐子Mail「通过乐子Domain登录」）
 		oauthProviderHandler := handler.NewOAuthProviderHandler(db, cfg)
 		api.GET("/oauth/authorize", oauthProviderHandler.Authorize)
+		api.GET("/oauth/request", oauthProviderHandler.RequestInfo)
 		api.POST("/oauth/token", oauthProviderHandler.Token)
 		api.GET("/oauth/userinfo", oauthProviderHandler.Userinfo)
 
@@ -260,6 +261,10 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 		admin := api.Group("/admin")
 		admin.Use(middleware.AuthMiddleware(db, cfg))
 		admin.Use(middleware.AdminMiddleware())
+		admin.GET("/oauth-applications", oauthProviderHandler.AdminApplications)
+		admin.POST("/oauth-applications", oauthProviderHandler.AdminCreateApplication)
+		admin.PUT("/oauth-applications/:id", oauthProviderHandler.AdminEditApplication)
+		admin.POST("/oauth-applications/:id/rotate", oauthProviderHandler.AdminRotateApplication)
 		admin.GET("/payment-adapters", paymentHandler.AdapterAdminList)
 		admin.POST("/payment-adapters", paymentHandler.AdapterAdminSave)
 		admin.POST("/payment-adapters/:id/disable", paymentHandler.AdapterAdminDisable)

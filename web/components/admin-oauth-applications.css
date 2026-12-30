@@ -1,0 +1,60 @@
+.oauth-admin { display:grid;gap:20px;padding-block:28px 52px;max-width:1200px;overflow-wrap:anywhere;color:var(--ink) }
+.oauth-admin-header { display:flex;justify-content:space-between;align-items:flex-end;gap:18px }
+.oauth-admin-header h1 { font-size:clamp(1.6rem,3.5vw,2.35rem);line-height:1.15;letter-spacing:-.035em;margin:6px 0 8px;font-weight:650 }
+.oauth-admin-header p:not(.oauth-kicker), .oauth-admin-section-title p,.oauth-endpoints p { color:var(--muted);font-size:.87rem}
+.oauth-kicker {display:flex;align-items:center;gap:8px;color:var(--accent);font-size:.78rem}
+.oauth-admin .button { display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px }
+.oauth-admin-summary {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.oauth-admin-summary .panel {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;padding:18px}
+.oauth-admin-summary strong {font-size:2rem;line-height:1.05;font-weight:650;font-variant-numeric:tabular-nums}
+.oauth-admin-summary span {grid-column:1;color:var(--muted);font-size:.78rem}
+.oauth-admin-summary svg {grid-area:1/2/3/3;align-self:center;color:var(--accent);width:20px}
+.oauth-admin-list {padding:0}
+.oauth-admin-section-title {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:20px}
+.oauth-admin h2 {font-size:1.05rem;font-weight:650;margin:0 0 4px}
+.oauth-app-row {display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:12px;border-top:1px solid var(--line);padding:20px;align-items:start}
+.oauth-app-icon {background:var(--raised);color:var(--accent);width:44px;height:44px;display:grid;place-items:center;border-radius:13px;border:1px solid var(--line)}
+.oauth-app-name {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:4px}
+.oauth-badge {display:inline-flex;align-items:center;border-radius:999px;background:var(--raised);color:var(--muted);font-size:.72rem;padding:2px 9px;line-height:1.5}
+.oauth-badge[data-enabled=true] {color:var(--positive);background:color-mix(in srgb,var(--positive) 8%,transparent)}
+.oauth-app-main {min-width:0}
+.oauth-app-main details {font-size:.78rem;color:var(--muted);margin-top:4px}
+.oauth-app-main summary {cursor:pointer;padding:5px 0;line-height:1.55}
+.oauth-app-main details code {display:block;overflow-wrap:anywhere;margin:5px 0}
+.oauth-app-actions {display:flex;gap:8px;flex-wrap:wrap}
+.oauth-copy {display:grid;grid-template-columns:minmax(0,max-content) auto;justify-content:start;align-items:center;gap:6px;min-width:0}
+.oauth-copy code {min-width:0;overflow-wrap:anywhere;font-size:.8rem;color:var(--muted)}
+.oauth-copy .button {min-height:34px;min-width:34px;padding:6px}
+.oauth-copy small {grid-column:1/-1;width:100%;color:var(--muted)}
+.oauth-endpoints {display:grid;gap:13px}
+.oauth-endpoints h2 {display:flex;gap:8px;align-items:center}
+.oauth-endpoints > div {display:grid;grid-template-columns:85px minmax(0,1fr);gap:10px;align-items:center}
+.oauth-endpoints > div strong {font-size:.85rem}
+.oauth-admin-success {display:flex;gap:8px;align-items:center;color:var(--positive)}
+.oauth-admin-success button {margin-left:auto}
+.oauth-admin-dialog {color:var(--ink);border:1px solid var(--line-strong);border-radius:20px;width:min(550px,calc(100% - 24px));max-height:calc(100dvh - 28px);padding:0;background:var(--surface);box-shadow:0 24px 80px #060c2459;overflow:auto;margin:auto}
+.oauth-admin-dialog::backdrop {background:#050916aa;backdrop-filter:blur(5px)}
+.oauth-admin-dialog form {padding:20px;display:grid;gap:18px}
+.oauth-dialog-heading {display:grid;grid-template-columns:auto 1fr auto;align-items:start;gap:12px}
+.oauth-dialog-heading p {font-size:.8rem;color:var(--muted)}
+.oauth-form {display:grid;gap:16px;min-width:0}
+.oauth-form label:not(.oauth-enable),.oauth-form fieldset {display:grid;gap:6px;font-size:.86rem;font-weight:600;min-width:0}
+.oauth-form fieldset {min-width:0;border:0;padding:0}
+.oauth-form legend {padding:0;margin-bottom:7px}
+.oauth-form input:not([type=checkbox]),.oauth-form textarea {width:100%;min-width:0;border:1px solid var(--line-strong);border-radius:10px;background:var(--raised);padding:10px 12px;font-size:.88rem;font-weight:400;color:var(--ink)}
+.oauth-form textarea {resize:vertical;min-height:80px;font-family:var(--geist-mono),monospace}
+.oauth-form .oauth-copy input {width:100%}.oauth-form .oauth-copy:has(input) {grid-template-columns:minmax(0,1fr) auto;justify-content:stretch}
+.oauth-icon-choices {display:flex;flex-wrap:wrap;gap:7px}
+.oauth-icon-choices .button {width:44px;min-height:44px;padding:8px}
+.oauth-icon-choices [aria-pressed=true] {color:var(--accent);outline:1px solid var(--accent);background:var(--raised)}
+.oauth-form .oauth-scopes {display:grid;gap:7px}
+.oauth-form .oauth-scopes label {display:grid;grid-template-columns:20px 1fr;align-items:start;padding:8px 10px;gap:8px;border:1px solid var(--line);border-radius:10px}
+.oauth-scopes input,.oauth-enable input {width:17px;height:17px;accent-color:var(--accent);margin:3px 0}
+.oauth-scopes div {display:grid;gap:2px}.oauth-scopes small {font-size:.75rem;font-weight:400;color:var(--muted)}
+.oauth-enable {display:flex;align-items:center;gap:8px;font-size:.9rem}
+.oauth-warning,.oauth-error {display:flex;gap:8px;align-items:flex-start;border:1px solid var(--line);padding:12px;background:var(--raised);border-radius:10px;font-size:.8rem;color:var(--muted)}
+.oauth-warning svg{flex:none;color:var(--accent)}.oauth-error {color:var(--danger)}
+.oauth-dialog-actions {display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.oauth-dialog-actions .button {min-height:44px}
+@media(max-width:720px){.oauth-admin {padding-block:20px 36px;gap:14px}.oauth-admin-header{align-items:stretch;flex-direction:column}.oauth-admin-summary{gap:8px}.oauth-admin-summary .panel{padding:12px;display:block}.oauth-admin-summary strong,.oauth-admin-summary span{display:block}.oauth-admin-summary svg{display:none}.oauth-admin-summary span{font-size:.7rem}.oauth-app-row{grid-template-columns:38px minmax(0,1fr);padding:14px;gap:10px}.oauth-app-icon{width:38px;height:38px}.oauth-app-actions{grid-column:1/-1;justify-content:flex-end}.oauth-admin-section-title{padding:14px}.oauth-endpoints > div{grid-template-columns:1fr;gap:2px}}
+@media(prefers-reduced-motion:no-preference){.oauth-admin-dialog[open]{animation:oauth-dialog-enter 190ms ease-out both}@keyframes oauth-dialog-enter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}}

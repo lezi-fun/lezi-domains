@@ -36,6 +36,7 @@ const admin: Item[] = [
   ['/admin/sponsors', '赞助者', 'Sponsors', HeartHandshake],
   ['/admin/partner-applications', '合作申请', 'Applications', Handshake],
   ['/admin/plugins', '插件中心', 'Plugins', Puzzle],
+  ['/admin/oauth-applications', 'OAuth 应用', 'OAuth apps', ShieldCheck],
   ['/admin/partner-api', '合作方 API', 'Partner API', KeyRound],
   ['/admin/scan-status', '扫描状态', 'Scans', Activity],
   ['/admin/cyberpanel', '托管面板', 'CyberPanel', Server],

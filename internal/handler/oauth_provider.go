@@ -20,10 +20,9 @@ import (
 	"opendomain/internal/models"
 )
 
-// OAuthProviderHandler makes feok.uk an OAuth 2.0 provider for 乐子Mail
-// ("通过乐子Domain登录"). One confidential client is registered via the
-// server .env (OAUTH_PROVIDER_MAIL_*); codes and access tokens are opaque,
-// short-lived, and stored only as SHA-256 hashes.
+// OAuthProviderHandler makes this site an OAuth 2.0 identity provider.
+// The existing .env client and independent registered clients coexist;
+// codes and access tokens are opaque, short-lived SHA-256-hashed grants.
 //
 // Session state lives in the frontend's localStorage, so the authorize
 // endpoint validates the request and hands off to the frontend consent page
@@ -46,15 +45,22 @@ const (
 var oauthProviderScopes = map[string]bool{"openid": true, "profile": true, "email": true}
 
 type oauthProviderClient struct {
-	id           string
-	secret       string
-	redirectURIs []string
+	id             string
+	secret         string
+	secretHash     string
+	name           string
+	icon           string
+	scopes         []string
+	revision       int64
+	configRevision int64
+	redirectURIs   []string
 }
 
 func (h *OAuthProviderHandler) client() (oauthProviderClient, bool) {
 	c := oauthProviderClient{
 		id:     strings.TrimSpace(h.cfg.OAuthProvider.MailClientID),
 		secret: h.cfg.OAuthProvider.MailClientSecret,
+		name:   "乐子 Mail", icon: "mail", scopes: []string{"openid", "profile", "email"},
 	}
 	for _, uri := range strings.Split(h.cfg.OAuthProvider.MailRedirectURIs, ",") {
 		if uri = strings.TrimSpace(uri); uri != "" {
@@ -86,14 +92,15 @@ type oauthAuthorizeRequest struct {
 	CodeChallenge       string `json:"code_challenge" form:"code_challenge"`
 	CodeChallengeMethod string `json:"code_challenge_method" form:"code_challenge_method"`
 	Decision            string `json:"decision" form:"decision"`
+	ClientRevision      int64  `json:"client_revision"`
 }
 
 // validate checks client, redirect allowlist, response type, scope and PKCE.
 // It never redirects to an unvalidated URI.
 func (h *OAuthProviderHandler) validate(req *oauthAuthorizeRequest) (oauthProviderClient, string, bool) {
-	client, configured := h.client()
-	if !configured {
-		return client, "oauth_not_configured", false
+	client, lookupError := h.lookupClient(req.ClientID)
+	if lookupError != "" {
+		return client, lookupError, false
 	}
 	if req.ResponseType != "code" {
 		return client, "unsupported_response_type", false
@@ -101,26 +108,26 @@ func (h *OAuthProviderHandler) validate(req *oauthAuthorizeRequest) (oauthProvid
 	if req.ClientID != client.id {
 		return client, "invalid_client", false
 	}
-	allowed := false
-	for _, uri := range client.redirectURIs {
-		if req.RedirectURI == uri {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
+	if !client.permitsRedirect(req.RedirectURI) {
 		return client, "invalid_redirect_uri", false
 	}
 	if req.Scope == "" {
-		req.Scope = "openid profile email"
+		req.Scope = strings.Join(client.scopes, " ")
 	}
-	for _, scope := range strings.Fields(req.Scope) {
-		if !oauthProviderScopes[scope] {
-			return client, "invalid_scope", false
-		}
+	if !client.permitsScope(req.Scope) {
+		return client, "invalid_scope", false
 	}
 	if req.CodeChallenge != "" && req.CodeChallengeMethod != "S256" {
 		return client, "invalid_code_challenge_method", false
+	}
+	if client.revision != 0 {
+		decoded, err := base64.RawURLEncoding.DecodeString(req.CodeChallenge)
+		if err != nil || len(decoded) != 32 || len(req.CodeChallenge) != 43 || req.CodeChallengeMethod != "S256" {
+			return client, "invalid_code_challenge", false
+		}
+		if len(strings.Fields(req.Scope)) == 0 {
+			return client, "invalid_scope", false
+		}
 	}
 	return client, "", true
 }
@@ -143,7 +150,7 @@ func (h *OAuthProviderHandler) Authorize(c *gin.Context) {
 	req := authorizeRequestFromQuery(c)
 	if _, code, ok := h.validate(&req); !ok {
 		status := http.StatusBadRequest
-		if code == "oauth_not_configured" {
+		if code == "oauth_not_configured" || code == "server_error" {
 			status = http.StatusServiceUnavailable
 		}
 		oauthProviderError(c, status, code, "invalid authorization request")
@@ -165,6 +172,23 @@ func (h *OAuthProviderHandler) Authorize(c *gin.Context) {
 	base := strings.TrimRight(h.cfg.FrontendURL, "/")
 	c.Header("Cache-Control", "no-store")
 	c.Redirect(http.StatusFound, base+"/oauth/authorize?"+params.Encode())
+}
+
+// RequestInfo validates the exact request again before displaying client-owned branding.
+func (h *OAuthProviderHandler) RequestInfo(c *gin.Context) {
+	req := authorizeRequestFromQuery(c)
+	client, code, ok := h.validate(&req)
+	if !ok {
+		status := http.StatusBadRequest
+		if code == "oauth_not_configured" || code == "server_error" {
+			status = http.StatusServiceUnavailable
+		}
+		oauthProviderError(c, status, code, "invalid authorization request")
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, gin.H{"client_id": client.id, "name": client.name, "icon": client.icon, "scope": req.Scope,
+		"revision": client.configRevision, "legacy": client.revision == 0, "redirect_uri": req.RedirectURI})
 }
 
 func oauthRedirect(redirectURI string, params url.Values) string {
@@ -204,10 +228,14 @@ func (h *OAuthProviderHandler) AuthorizeApprove(c *gin.Context) {
 	client, code, valid := h.validate(&req)
 	if !valid {
 		status := http.StatusBadRequest
-		if code == "oauth_not_configured" {
+		if code == "oauth_not_configured" || code == "server_error" {
 			status = http.StatusServiceUnavailable
 		}
 		oauthProviderError(c, status, code, "invalid authorization request")
+		return
+	}
+	if client.revision != 0 && req.ClientRevision != client.configRevision {
+		oauthProviderError(c, http.StatusConflict, "consent_changed", "application changed; reload consent")
 		return
 	}
 	if req.Decision == "deny" {
@@ -230,6 +258,7 @@ func (h *OAuthProviderHandler) AuthorizeApprove(c *gin.Context) {
 	record := models.OAuthProviderCode{
 		CodeHash:            hashOAuthSecret(raw),
 		ClientID:            client.id,
+		ClientRevision:      client.revision,
 		UserID:              userID,
 		RedirectURI:         req.RedirectURI,
 		Scope:               req.Scope,
@@ -267,6 +296,12 @@ func secretMatches(given, expected string) bool {
 // Token handles POST /api/oauth/token (authorization_code grant). Client
 // credentials may arrive via HTTP Basic or the form/JSON body.
 func (h *OAuthProviderHandler) Token(c *gin.Context) {
+	// The token endpoint accepts confidential credentials in POST bodies or
+	// Basic authorization, never in URLs (which infrastructure may log).
+	if c.Request.URL.RawQuery != "" {
+		oauthProviderError(c, http.StatusBadRequest, "invalid_request", "token parameters must be in the request body")
+		return
+	}
 	var req oauthTokenRequest
 	if strings.Contains(c.GetHeader("Content-Type"), "application/json") {
 		_ = c.ShouldBindJSON(&req)
@@ -276,12 +311,12 @@ func (h *OAuthProviderHandler) Token(c *gin.Context) {
 	if id, secret, ok := c.Request.BasicAuth(); ok {
 		req.ClientID, req.ClientSecret = id, secret
 	}
-	client, configured := h.client()
-	if !configured {
-		oauthProviderError(c, http.StatusServiceUnavailable, "oauth_not_configured", "provider not configured")
+	client, lookupError := h.lookupClient(req.ClientID)
+	if lookupError == "oauth_not_configured" || lookupError == "server_error" {
+		oauthProviderError(c, http.StatusServiceUnavailable, lookupError, "provider unavailable")
 		return
 	}
-	if req.ClientID != client.id || !secretMatches(req.ClientSecret, client.secret) {
+	if lookupError != "" || !client.authenticates(req.ClientSecret) {
 		c.Header("WWW-Authenticate", `Basic realm="feok-oauth"`)
 		oauthProviderError(c, http.StatusUnauthorized, "invalid_client", "client authentication failed")
 		return
@@ -300,15 +335,21 @@ func (h *OAuthProviderHandler) Token(c *gin.Context) {
 		return
 	}
 	now := time.Now().UTC()
-	if record.ClientID != client.id || record.UsedAt != nil || !record.ExpiresAt.After(now) {
+	if record.ClientID != client.id || record.ClientRevision != client.revision || !client.permitsScope(record.Scope) || record.UsedAt != nil || !record.ExpiresAt.After(now) {
 		oauthProviderError(c, http.StatusBadRequest, "invalid_grant", "code is invalid or expired")
 		return
 	}
-	if req.RedirectURI != record.RedirectURI {
+	if req.RedirectURI != record.RedirectURI || !client.permitsRedirect(req.RedirectURI) {
 		oauthProviderError(c, http.StatusBadRequest, "invalid_grant", "redirect_uri does not match the authorization request")
 		return
 	}
 	if record.CodeChallenge != "" {
+		if client.revision != 0 && (len(req.CodeVerifier) < 43 || len(req.CodeVerifier) > 128 || strings.IndexFunc(req.CodeVerifier, func(r rune) bool {
+			return !strings.ContainsRune("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~", r)
+		}) >= 0) {
+			oauthProviderError(c, 400, "invalid_grant", "invalid verifier")
+			return
+		}
 		sum := sha256.Sum256([]byte(req.CodeVerifier))
 		challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 		if req.CodeVerifier == "" || subtle.ConstantTimeCompare([]byte(challenge), []byte(record.CodeChallenge)) != 1 {
@@ -330,11 +371,12 @@ func (h *OAuthProviderHandler) Token(c *gin.Context) {
 		return
 	}
 	token := models.OAuthProviderToken{
-		TokenHash: hashOAuthSecret(raw),
-		ClientID:  client.id,
-		UserID:    record.UserID,
-		Scope:     record.Scope,
-		ExpiresAt: now.Add(oauthProviderTokenTTL),
+		TokenHash:      hashOAuthSecret(raw),
+		ClientID:       client.id,
+		ClientRevision: client.revision,
+		UserID:         record.UserID,
+		Scope:          record.Scope,
+		ExpiresAt:      now.Add(oauthProviderTokenTTL),
 	}
 	if err := h.db.Create(&token).Error; err != nil {
 		oauthProviderError(c, http.StatusInternalServerError, "server_error", "could not issue token")
@@ -385,6 +427,11 @@ func (h *OAuthProviderHandler) Userinfo(c *gin.Context) {
 		oauthProviderError(c, http.StatusUnauthorized, "invalid_token", "token is invalid or expired")
 		return
 	}
+	client, lookupError := h.lookupClient(token.ClientID)
+	if lookupError != "" || token.ClientRevision != client.revision || !client.permitsScope(token.Scope) {
+		oauthProviderError(c, http.StatusUnauthorized, "invalid_token", "application or grant no longer active")
+		return
+	}
 	var user models.User
 	if err := h.db.First(&user, token.UserID).Error; err != nil || user.Status != "active" {
 		oauthProviderError(c, http.StatusUnauthorized, "invalid_token", "account is not active")
@@ -405,28 +452,34 @@ func (h *OAuthProviderHandler) Userinfo(c *gin.Context) {
 	if suggestedMailQuota < 5 {
 		suggestedMailQuota = 5
 	}
-	out := gin.H{
-		"id":                   user.ID,
-		"sub":                  strconv.FormatUint(uint64(user.ID), 10),
-		"username":             user.Username,
-		"preferred_username":   user.Username,
-		"tier":                 user.UserLevel,
-		"user_level":           user.UserLevel,
-		"domain_quota":         user.DomainQuota,
-		"level_domain_quota":   levelQuota,
-		"suggested_mail_quota": suggestedMailQuota,
+	scopeHas := func(want string) bool {
+		for _, v := range strings.Fields(token.Scope) {
+			if want == v {
+				return true
+			}
+		}
+		return false
 	}
-	if strings.Contains(token.Scope, "email") {
+	out := gin.H{"id": user.ID, "sub": strconv.FormatUint(uint64(user.ID), 10)}
+	// Legacy env client keeps its tier/identity contract even without profile.
+	if client.revision == 0 || scopeHas("profile") {
+		for key, value := range (gin.H{"username": user.Username, "preferred_username": user.Username,
+			"tier": user.UserLevel, "user_level": user.UserLevel, "domain_quota": user.DomainQuota,
+			"level_domain_quota": levelQuota, "suggested_mail_quota": suggestedMailQuota}) {
+			out[key] = value
+		}
+		if user.Avatar != nil && *user.Avatar != "" {
+			out["avatar"] = *user.Avatar
+			out["picture"] = *user.Avatar
+		}
+		if nodelocID != "" {
+			out["nodeloc_id"] = nodelocID
+			out["nodeloc_tier"] = userLevelToTrustLevel(user.UserLevel)
+		}
+	}
+	if scopeHas("email") {
 		out["email"] = user.Email
 		out["email_verified"] = user.EmailVerified
-	}
-	if user.Avatar != nil && *user.Avatar != "" {
-		out["avatar"] = *user.Avatar
-		out["picture"] = *user.Avatar
-	}
-	if nodelocID != "" {
-		out["nodeloc_id"] = nodelocID
-		out["nodeloc_tier"] = userLevelToTrustLevel(user.UserLevel)
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, out)

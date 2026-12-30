@@ -28,7 +28,7 @@ func providerTestRouter(t *testing.T) (*gin.Engine, *config.Config, *models.User
 	t.Helper()
 	db := newTestDB(t)
 	if err := db.AutoMigrate(&models.OAuthIdentity{}, &models.SystemSetting{},
-		&models.OAuthProviderCode{}, &models.OAuthProviderToken{}); err != nil {
+		&models.OAuthProviderApplication{}, &models.OAuthProviderCode{}, &models.OAuthProviderToken{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	cfg := testConfig()
@@ -56,6 +56,12 @@ func providerTestRouter(t *testing.T) (*gin.Engine, *config.Config, *models.User
 	r := gin.New()
 	r.Use(middleware.I18nMiddleware())
 	r.GET("/api/oauth/authorize", h.Authorize)
+	r.GET("/api/oauth/request", h.RequestInfo)
+	admin := r.Group("/api/admin", middleware.AuthMiddleware(db, cfg), middleware.AdminMiddleware())
+	admin.GET("/oauth-applications", h.AdminApplications)
+	admin.POST("/oauth-applications", h.AdminCreateApplication)
+	admin.PUT("/oauth-applications/:id", h.AdminEditApplication)
+	admin.POST("/oauth-applications/:id/rotate", h.AdminRotateApplication)
 	r.POST("/api/oauth/authorize", middleware.AuthMiddleware(db, cfg), h.AuthorizeApprove)
 	r.POST("/api/oauth/token", h.Token)
 	r.GET("/api/oauth/userinfo", h.Userinfo)
