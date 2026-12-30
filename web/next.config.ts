@@ -30,13 +30,14 @@ const config: NextConfig = {
     // Apply to both HTML and App Router requests. Keep fingerprinted assets immutable.
     return [
       {
-        source: '/:section(auth|login|register|forgot-password|reset-password|verify-email|dashboard|domains|pending-domains|checkout|payment|orders|coupons|invitations|plugins|profile|admin|external-domains|dns-keys)/:path*',
+        source: '/:section(auth|login|register|forgot-password|reset-password|verify-email|dashboard|domains|pending-domains|checkout|payment|orders|coupons|activity|invitations|plugins|profile|admin|external-domains|dns-keys)/:path*',
         headers: [...noStore, noIndex],
       },
       { source: '/api/auth/:path*', headers: noStore },
       { source: '/api/:path*', headers: [noIndex] },
       { source: '/:section(whois|domain-health|health)/:path*', headers: [noIndex] },
       { source: '/auth/callback', headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }] },
+      { source: '/activity/github/callback', headers: [...noStore, noIndex, { key: 'Referrer-Policy', value: 'no-referrer' }] },
       {
         source: '/:section(acceptable-use|announcements|docs|domain-health|report|sponsor|status)',
         headers: [{ key: 'Cache-Control', value: 'public, max-age=0, must-revalidate' }],

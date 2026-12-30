@@ -12,14 +12,16 @@ pg_ctl -D "$scratch/pg" -o "-c unix_socket_directories='' -c timezone=UTC -h 127
 trap 'pg_ctl -D "$scratch/pg" stop -m fast >/dev/null' EXIT
 export PGHOST=127.0.0.1 PGPORT=$port PGUSER=$(id -un) PGDATABASE=wallet_test_suite
 createdb "$PGDATABASE"
-for f in migrations/*.up.sql; do psql -X -q -v ON_ERROR_STOP=1 -1f "$f" >/dev/null; done
+# This suite deliberately rolls 58 down/up. Do not apply a later migration
+# before rolling it back; those later features can reference the wallet.
+for f in migrations/*.up.sql; do name=${f##*/}; [[ ${name%%_*} > 000058 ]] && continue; psql -X -q -v ON_ERROR_STOP=1 -1f "$f" >/dev/null; done
 psql -X -q -v ON_ERROR_STOP=1 -1f migrations/000058_coupon_wallet.down.sql
 psql -X -q -v ON_ERROR_STOP=1 -1f migrations/000058_coupon_wallet.up.sql
 # Reapply to real pre-wallet records in a separate throwaway database.
 createdb wallet_test_legacy
 (
  export PGDATABASE=wallet_test_legacy
- for f in migrations/*.up.sql; do [[ "$f" == *000058* ]] && continue; psql -X -q -v ON_ERROR_STOP=1 -1f "$f" >/dev/null; done
+ for f in migrations/*.up.sql; do name=${f##*/}; [[ ${name%%_*} > 000057 ]] && continue; psql -X -q -v ON_ERROR_STOP=1 -1f "$f" >/dev/null; done
  psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
 INSERT INTO users(id,username,email,password_hash,invite_code) VALUES(901,'wallet-legacy-test','legacy@example.test','fixture','wallet-legacy-test');
 INSERT INTO root_domains(id,domain,nameservers) VALUES(901,'legacy.wallet.example.test','[]');
@@ -43,6 +45,9 @@ DO $$ BEGIN
 END $$;
 SQL
 )
+# Exercise current Go models (which may include additive columns from later
+# migrations), while preserving the pre-58 fixtures and rollback checks above.
+for f in migrations/*.up.sql; do name=${f##*/}; [[ ${name%%_*} < 000059 ]] && continue; psql -X -q -v ON_ERROR_STOP=1 -1f "$f" >/dev/null; done
 export FEOK_COUPON_TEST_PG="postgres://$PGUSER@127.0.0.1:$port/$PGDATABASE?sslmode=disable"
 TZ=UTC go test ./internal/handler -count=1 -run '^TestWalletPostgresContention$'
 if psql -X -q -v ON_ERROR_STOP=1 -1f migrations/000058_coupon_wallet.down.sql 2>"$scratch/guard";then echo 'Unsafe downgrade unexpectedly succeeded';exit 1;fi

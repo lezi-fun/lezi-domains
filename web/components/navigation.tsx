@@ -3,7 +3,7 @@
 import Link from '@/components/route-link'
 import { usePathname } from 'next/navigation'
 import {
-  Activity, ArrowLeft, ArrowUpRight, BadgePercent, BookOpen, ChevronRight, Clock, FileText, Flag, Gauge, Gift, Globe2, Handshake, Heart, HeartHandshake, Home, KeyRound,
+  Activity, ArrowLeft, ArrowUpRight, BadgePercent, BookOpen, CalendarCheck, ChevronRight, Clock, FileText, Flag, Gauge, Gift, Globe2, Handshake, Heart, HeartHandshake, Home, KeyRound,
   LayoutDashboard, ListTree, Megaphone, Network, Puzzle, Radio, Receipt, Server, Settings, ShieldCheck,
   ShoppingCart, Ticket, User, Users, type LucideIcon,
 } from 'lucide-react'
@@ -17,6 +17,7 @@ const workspace: Item[] = [
   ['/domains', '域名管理', 'Domains', Globe2],
   ['/orders', '订单', 'Orders', Receipt],
   ['/coupons', '优惠券', 'Coupons', Ticket],
+  ['/activity', '活动中心', 'Activities', CalendarCheck],
   ['/invitations', '邀请', 'Invitations', Gift],
   ['/plugins', '我的插件', 'My plugins', Puzzle],
   ['/dns-keys', 'DNS API 密钥', 'DNS API keys', KeyRound],
@@ -30,6 +31,7 @@ const admin: Item[] = [
   ['/admin/users', '用户', 'Users', Users],
   ['/admin/orders', '订单', 'Orders', ShoppingCart],
   ['/admin/coupons', '优惠券', 'Coupons', BadgePercent],
+  ['/admin/activity', '活动管理', 'Activities', CalendarCheck],
   ['/admin/announcements', '公告', 'Announcements', Megaphone],
   ['/admin/pages', '页面', 'Pages', FileText],
   ['/admin/abuse-reports', '滥用举报', 'Abuse reports', Flag],

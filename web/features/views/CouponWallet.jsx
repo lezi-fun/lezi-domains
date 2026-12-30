@@ -41,14 +41,19 @@ function unavailable(c,ctx,t){
  if((r.years&&(ctx.life||ctx.years!==r.years))||(r.term==='annual'&&ctx.life)||(r.term==='lifetime'&&!ctx.life)||(code==='NOXCPN'&&(!['noxc.uk','v-1.top'].includes(suffix)||ctx.life||ctx.years!==10)))return t('不适用此后缀或年期','Not valid for this suffix or term')
  return ''
 }
+export function couponDisplayName(c,t){
+ if(!c?.activity_source)return c?.code||'—'
+ const kinds={daily:t('每日签到奖励','Daily check-in reward'),first:t('首次签到奖励','First check-in reward'),streak:t('连续签到奖励','Streak reward'),total:t('累计签到奖励','Cumulative reward'),github:t('GitHub 活动奖励','GitHub activity reward')}
+ return kinds[c.activity_source]||t('活动奖励','Activity reward')
+}
 const countText=(v,t)=>v==null?t('不限','Unlimited'):v
 export function WalletTicket({c}){
  const t=useCouponText(),now=Date.now()
  let status=c.available?t('可用','Available'):!c.is_active?t('已停用','Disabled'):Date.parse(c.valid_until)<now?t('已过期','Expired'):Date.parse(c.valid_from)>now?t('未开始','Not started'):t('暂无可用次数','No uses available')
  return <article className={styles.ticket} data-active={c.available}>
-   <div className={styles.top}><span className={styles.code}><Ticket size={15}/>{c.code}</span><span className={styles.status}>{status}</span></div>
+   <div className={styles.top}><span className={styles.code}><Ticket size={15}/>{couponDisplayName(c,t)}</span><span className={styles.status}>{status}</span></div>
    <strong className={styles.benefit}>{walletBenefit(c,t)}</strong>
-   {c.description&&<p>{c.description}</p>}
+   {c.activity_source?<p>{t('活动奖励已自动放入券包，无需兑换券码。','This activity reward was added to your wallet automatically.')}</p>:c.description&&<p>{c.description}</p>}
    <div className={styles.scopes}><SlidersHorizontal size={14}/><span>{walletScopes(c,t).join(' · ')}</span></div>
    <div className={styles.scopes}>{stack(c)?<Layers2 size={14}/>:<Ticket size={14}/>}<span>{stack(c)?t('可与其他可叠加券同用','Stacks with other stackable coupons'):isQuota(c)?t('每个账户限一次','Once per account'):t('限单独使用','Use on its own')}</span></div>
    <div className={styles.scopes}><Clock3 size={14}/><span>{Date.parse(c.valid_from)>now&&t('生效于 ','Starts ')+new Date(c.valid_from).toLocaleDateString()+' · '}{c.valid_until?t('有效至 ','Expires ')+new Date(c.valid_until).toLocaleDateString():t('无固定到期日','No fixed expiry')}</span></div>
@@ -69,7 +74,7 @@ export function CouponChooser({ids,onChange,root,scene,years,life,busy}){
  <legend><Ticket size={17}/>{t('使用优惠券','Use coupons')}</legend>
  <p>{t('可叠加券可以多选；选择单用券会替换当前选择。先按比例减免，再减固定金额。','Combine stackable coupons or choose one exclusive coupon. Percentage discounts apply before fixed amounts.')}</p>
  {w.loading?<p role="status">{t('正在读取券包…','Loading wallet…')}</p>:w.error?<button type="button" className="btn btn-ghost btn-sm" onClick={w.refresh}>{t('券包加载失败，重试','Wallet unavailable. Retry')}</button>:rows.length===0?<p>{t('还没有折扣券，可不使用优惠券继续。','No discount coupons yet. You can check out without one.')}</p>:rows.map(c=>{const reason=unavailable(c,{root,scene,years,life},t), checked=ids.includes(c.id);return <label key={c.id} className={styles.select} data-checked={checked} data-disabled={!!reason&&!checked}>
-   <input type="checkbox" checked={checked} disabled={!!reason&&!checked} onChange={()=>toggle(c)}/><span><strong>{c.code} · {walletBenefit(c,t)}</strong><small>{walletScopes(c,t).join(' · ')} · {t('剩余 ','Left ')}{countText(c.remaining,t)}</small></span><span className={styles.tag}>{reason||(stack(c)?t('可叠加','Stackable'):t('单用','Exclusive'))}</span>
+   <input type="checkbox" checked={checked} disabled={!!reason&&!checked} onChange={()=>toggle(c)}/><span><strong>{couponDisplayName(c,t)} · {walletBenefit(c,t)}</strong><small>{walletScopes(c,t).join(' · ')} · {t('剩余 ','Left ')}{countText(c.remaining,t)}</small></span><span className={styles.tag}>{reason||(stack(c)?t('可叠加','Stackable'):t('单用','Exclusive'))}</span>
  </label>})}
  <div className={styles.tools}><Link href="/coupons">{t('前往优惠券中心兑换','Redeem in coupon wallet')}<ArrowUpRight size={13}/></Link>{ids.length>0&&<button type="button" onClick={()=>onChange([])}>{t('清除选择','Clear selection')}</button>}</div>
  </fieldset>

@@ -22,7 +22,7 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 	// 全局中间件
 	// Never record a mistakenly pasted DNS key via URL or query in application access logs.
 	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{Skip: func(c *gin.Context) bool {
-		return strings.HasPrefix(c.Request.URL.Path, "/api/member/v1/") || strings.HasPrefix(c.Request.URL.Path, "/api/user/dns-keys") || strings.HasPrefix(c.Request.URL.Path, "/api/oauth/") || strings.HasPrefix(c.Request.URL.Path, "/api/admin/oauth-applications")
+		return strings.HasPrefix(c.Request.URL.Path, "/api/member/v1/") || strings.HasPrefix(c.Request.URL.Path, "/api/user/dns-keys") || strings.HasPrefix(c.Request.URL.Path, "/api/oauth/") || strings.HasPrefix(c.Request.URL.Path, "/api/admin/oauth-applications") || strings.HasPrefix(c.Request.URL.Path, "/api/activity") || strings.HasPrefix(c.Request.URL.Path, "/api/admin/activity")
 	}}))
 	r.Use(gin.Recovery())
 	r.Use(middleware.I18nMiddleware())
@@ -54,6 +54,8 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 		domainHandler := handler.NewDomainHandler(db, cfg)
 		dnsHandler := handler.NewDNSHandler(db, cfg)
 		couponHandler := handler.NewCouponHandler(db, cfg)
+		activityHandler := handler.NewActivityHandler(db, cfg)
+		activityGitHub := handler.NewActivityGitHubHandler(db, cfg)
 		invitationHandler := handler.NewInvitationHandler(db, cfg)
 		announcementHandler := handler.NewAnnouncementHandler(db, cfg)
 		domainScanHandler := handler.NewDomainScanHandler(db, cfg)
@@ -195,6 +197,13 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 
 			externalDNS.Register(protected)
 
+			activity := protected.Group("/activity", activityPrivacy)
+			activity.GET("", activityHandler.Summary)
+			activity.POST("/checkin", activityHandler.Checkin)
+			activity.GET("/github", activityGitHub.Summary)
+			activity.POST("/github/start", activityGitHub.Start)
+			activity.POST("/github/finish", activityGitHub.Finish)
+
 			// 域名扫描记录
 			protected.GET("/domain-scans/:id", domainScanHandler.GetDomainScanRecords)
 
@@ -263,6 +272,11 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 		admin := api.Group("/admin")
 		admin.Use(middleware.AuthMiddleware(db, cfg))
 		admin.Use(middleware.AdminMiddleware())
+		activityAdmin := admin.Group("/activity", activityPrivacy)
+		activityAdmin.GET("", activityHandler.AdminGet)
+		activityAdmin.PUT("", activityHandler.AdminPut)
+		activityAdmin.GET("/github", activityGitHub.AdminGet)
+		activityAdmin.PUT("/github", activityGitHub.AdminPut)
 		admin.GET("/oauth-applications", oauthProviderHandler.AdminApplications)
 		admin.POST("/oauth-applications", oauthProviderHandler.AdminCreateApplication)
 		admin.PUT("/oauth-applications/:id", oauthProviderHandler.AdminEditApplication)
@@ -374,4 +388,15 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 	}
 
 	return r
+}
+
+// Activity state and OAuth responses are private. All operations use the ordinary
+// member/admin auth groups; these request bodies have no need for a large payload.
+func activityPrivacy(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	if c.Request.Body != nil {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+	}
+	c.Next()
 }

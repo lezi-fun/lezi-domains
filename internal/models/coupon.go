@@ -63,22 +63,23 @@ type OrderCouponLine struct {
 	State         string `json:"state"`
 }
 type Coupon struct {
-	Rules         *CouponRules `gorm:"serializer:json;type:text" json:"rules,omitempty"`
-	ID            uint         `gorm:"primaryKey" json:"id"`
-	Code          string       `gorm:"unique;not null" json:"code"`
-	Description   string       `json:"description"`
-	DiscountType  string       `gorm:"not null" json:"discount_type"` // percentage, fixed, quota_increase
-	DiscountValue *float64     `json:"discount_value"`
-	QuotaIncrease int          `json:"quota_increase"`
-	MaxUses       int          `json:"max_uses"` // 0 = unlimited
-	UsedCount     int          `json:"used_count"`
-	ValidFrom     time.Time    `gorm:"not null" json:"valid_from"`
-	ValidUntil    *time.Time   `json:"valid_until"`
-	IsActive      bool         `gorm:"default:true" json:"is_active"`
-	IsReusable    bool         `gorm:"default:false" json:"is_reusable"` // 是否可以被同一用户多次使用
-	CreatedBy     *uint        `json:"created_by"`
-	CreatedAt     time.Time    `json:"created_at"`
-	UpdatedAt     time.Time    `json:"updated_at"`
+	ActivitySource string       `gorm:"size:10;not null;default:''" json:"activity_source,omitempty"`
+	Rules          *CouponRules `gorm:"serializer:json;type:text" json:"rules,omitempty"`
+	ID             uint         `gorm:"primaryKey" json:"id"`
+	Code           string       `gorm:"unique;not null" json:"code"`
+	Description    string       `json:"description"`
+	DiscountType   string       `gorm:"not null" json:"discount_type"` // percentage, fixed, quota_increase
+	DiscountValue  *float64     `json:"discount_value"`
+	QuotaIncrease  int          `json:"quota_increase"`
+	MaxUses        int          `json:"max_uses"` // 0 = unlimited
+	UsedCount      int          `json:"used_count"`
+	ValidFrom      time.Time    `gorm:"not null" json:"valid_from"`
+	ValidUntil     *time.Time   `json:"valid_until"`
+	IsActive       bool         `gorm:"default:true" json:"is_active"`
+	IsReusable     bool         `gorm:"default:false" json:"is_reusable"` // 是否可以被同一用户多次使用
+	CreatedBy      *uint        `json:"created_by"`
+	CreatedAt      time.Time    `json:"created_at"`
+	UpdatedAt      time.Time    `json:"updated_at"`
 }
 
 type CouponUsage struct {
@@ -127,37 +128,39 @@ type CouponApplyRequest struct {
 }
 
 type CouponResponse struct {
-	Rules         *CouponRules `json:"rules,omitempty"`
-	ID            uint         `json:"id"`
-	Code          string       `json:"code"`
-	Description   string       `json:"description"`
-	DiscountType  string       `json:"discount_type"`
-	DiscountValue *float64     `json:"discount_value"`
-	QuotaIncrease int          `json:"quota_increase"`
-	MaxUses       int          `json:"max_uses"`
-	UsedCount     int          `json:"used_count"`
-	ValidFrom     time.Time    `json:"valid_from"`
-	ValidUntil    *time.Time   `json:"valid_until"`
-	IsActive      bool         `json:"is_active"`
-	IsReusable    bool         `json:"is_reusable"`
-	CreatedAt     time.Time    `json:"created_at"`
+	ActivitySource string       `json:"activity_source,omitempty"`
+	Rules          *CouponRules `json:"rules,omitempty"`
+	ID             uint         `json:"id"`
+	Code           string       `json:"code"`
+	Description    string       `json:"description"`
+	DiscountType   string       `json:"discount_type"`
+	DiscountValue  *float64     `json:"discount_value"`
+	QuotaIncrease  int          `json:"quota_increase"`
+	MaxUses        int          `json:"max_uses"`
+	UsedCount      int          `json:"used_count"`
+	ValidFrom      time.Time    `json:"valid_from"`
+	ValidUntil     *time.Time   `json:"valid_until"`
+	IsActive       bool         `json:"is_active"`
+	IsReusable     bool         `json:"is_reusable"`
+	CreatedAt      time.Time    `json:"created_at"`
 }
 
 func (c *Coupon) ToResponse() *CouponResponse {
 	return &CouponResponse{
-		Rules:         c.Rules,
-		ID:            c.ID,
-		Code:          c.Code,
-		Description:   c.Description,
-		DiscountType:  c.DiscountType,
-		DiscountValue: c.DiscountValue,
-		QuotaIncrease: c.QuotaIncrease,
-		MaxUses:       c.MaxUses,
-		UsedCount:     c.UsedCount,
-		ValidFrom:     c.ValidFrom,
-		ValidUntil:    c.ValidUntil,
-		IsActive:      c.IsActive,
-		IsReusable:    c.IsReusable,
-		CreatedAt:     c.CreatedAt,
+		ActivitySource: c.ActivitySource,
+		Rules:          c.Rules,
+		ID:             c.ID,
+		Code:           c.Code,
+		Description:    c.Description,
+		DiscountType:   c.DiscountType,
+		DiscountValue:  c.DiscountValue,
+		QuotaIncrease:  c.QuotaIncrease,
+		MaxUses:        c.MaxUses,
+		UsedCount:      c.UsedCount,
+		ValidFrom:      c.ValidFrom,
+		ValidUntil:     c.ValidUntil,
+		IsActive:       c.IsActive,
+		IsReusable:     c.IsReusable,
+		CreatedAt:      c.CreatedAt,
 	}
 }

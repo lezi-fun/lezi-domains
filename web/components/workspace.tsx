@@ -3,7 +3,7 @@
 import { SharedText, useDomainPreview } from '@/components/shared-element'
 import Link from '@/components/route-link'
 import { useRouter } from 'next/navigation'
-import { Activity, Gauge, Globe2, Plus } from 'lucide-react'
+import { Activity, CalendarCheck, Gauge, Globe2, Plus } from 'lucide-react'
 import { useEffect, type ReactNode } from 'react'
 import { LifetimeLabel } from './lifetime-label'
 import { WorkspaceDirection } from './workspace-direction'
@@ -91,6 +91,7 @@ function DashboardInventory() {
       <div><h1>{session?.user ? t(`你好，${session.user.username}`, `Hello, ${session.user.username}`) : t('域名概览', 'Domain overview')}</h1>
         <p className="muted">{t('在这里查看你的注册域名、托管区域和可用配额。', 'See your registered names, hosted zones and available registration slots.')}</p></div>
       <div className="action-row" style={{display:"flex",gap:8,flexWrap:"wrap"}}>{(connectEnabled || hosted.rows.length > 0) && <Link className="button" href={connectEnabled ? "/external-domains" : "/domains?d=" + hosted.rows[0]?.id}><Globe2 size={17} aria-hidden />{connectEnabled ? t("接入外部域名", "Connect an external domain") : t("管理外部域名","Manage external zones")}</Link>}
+      <Link className="button" href="/activity"><CalendarCheck size={17} aria-hidden />{t('活动中心', 'Activities')}</Link>
       <Link className="button button-primary" href="/"><Plus size={17} aria-hidden />{t('查找新域名', 'Find a domain')}</Link></div>
     </div>
     {error ? <LoadError error={error} retry={reload} /> : null}

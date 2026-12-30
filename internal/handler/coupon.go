@@ -27,7 +27,7 @@ func NewCouponHandler(db *gorm.DB, cfg *config.Config) *CouponHandler {
 // ListCoupons 获取优惠券列表 (管理员)
 func (h *CouponHandler) ListCoupons(c *gin.Context) {
 	var coupons []models.Coupon
-	if err := h.db.Order("created_at DESC").Find(&coupons).Error; err != nil {
+	if err := h.db.Where("activity_source = ?", "").Order("created_at DESC").Find(&coupons).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch coupons"})
 		return
 	}

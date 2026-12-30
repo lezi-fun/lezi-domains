@@ -242,6 +242,9 @@ func (h *CouponHandler) Redeem(c *gin.Context) {
 			already = true
 			return nil
 		}
+		if x.ActivitySource != "" {
+			return walletErr("Coupon not found")
+		}
 		if !campaignOpen(x, now) || !valueValid(x) {
 			return walletErr("Coupon is inactive, not yet valid or expired")
 		}
