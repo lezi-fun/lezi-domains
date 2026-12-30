@@ -309,7 +309,16 @@ func (h *PaymentHandler) reconcile(ctx context.Context, a adapterAttempt, m adap
 			}
 			return tx.Model(&a).Updates(u).Error
 		case "closed":
-			return tx.Model(&a).Updates(map[string]any{"state": "closed", "transaction_id": out.Transaction, "checkout_url": ""}).Error
+			if e := tx.Model(&a).Updates(map[string]any{"state": "closed", "transaction_id": out.Transaction, "checkout_url": ""}).Error; e != nil {
+				return e
+			}
+			if o.WalletCheckout {
+				if e := tx.Model(&o).Where("status IN ?", []string{"pending", "expired"}).Update("status", "cancelled").Error; e != nil {
+					return e
+				}
+				return tx.Model(&models.OrderCouponLine{}).Where("order_id=? AND state='reserved'", o.ID).Update("state", "released").Error
+			}
+			return nil
 		case "paid":
 		default:
 			return review()

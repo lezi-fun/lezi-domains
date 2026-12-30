@@ -36,7 +36,7 @@ func TestPluginPaymentLifecycle(t *testing.T) {
 		}
 	} else {
 		db = newTestDB(t)
-		if err = db.AutoMigrate(&models.RootDomain{}, &models.Domain{}, &models.Order{}, &models.Payment{}, &models.Coupon{}, &models.CouponUsage{}, &wasmstore.PackageRecord{}, &adapterMerchant{}, &adapterRoute{}, &adapterAttempt{}, &adapterReceipt{}); err != nil {
+		if err = db.AutoMigrate(&models.RootDomain{}, &models.Domain{}, &models.Order{}, &models.Payment{}, &models.Coupon{}, &models.CouponUsage{}, &models.CouponClaim{}, &models.OrderCouponLine{}, &wasmstore.PackageRecord{}, &adapterMerchant{}, &adapterRoute{}, &adapterAttempt{}, &adapterReceipt{}); err != nil {
 			t.Fatal(err)
 		}
 		sql, _ := db.DB()
@@ -62,9 +62,26 @@ func TestPluginPaymentLifecycle(t *testing.T) {
 	if err = db.Create(&root).Error; err != nil {
 		t.Fatal(err)
 	}
+	discount := 1.0
+	testCoupon := models.Coupon{Code: "ADAPTER-WALLET", DiscountType: "fixed", DiscountValue: &discount, IsReusable: true, IsActive: true, ValidFrom: time.Now().UTC().Add(-time.Hour), Rules: &models.CouponRules{PerUser: 2}}
+	if e := db.Create(&testCoupon).Error; e != nil {
+		t.Fatal(e)
+	}
+	if e := db.Create(&models.CouponClaim{UserID: one.ID, CouponID: testCoupon.ID, ClaimedAt: time.Now().UTC()}).Error; e != nil {
+		t.Fatal(e)
+	}
 	makeOrder := func(label string, d *uint) models.Order {
 		t.Helper()
 		o := models.Order{OrderNumber: "ORDER-" + label, UserID: one.ID, Subdomain: label, FullDomain: label + "." + root.Domain, RootDomainID: root.ID, Years: 1, FinalPrice: 2, BasePrice: 2, Status: "pending", ExpiresAt: time.Now().UTC().Add(time.Hour).Truncate(time.Second), DomainID: d}
+		if label == "alpha" || label == "late" {
+			o.BasePrice = 3
+			if e := db.Transaction(func(tx *gorm.DB) error {
+				return createWalletOrder(tx, &o, []uint{testCoupon.ID}, &root, "registration", nil)
+			}); e != nil {
+				t.Fatal(e)
+			}
+			return o
+		}
 		if e := db.Create(&o).Error; e != nil {
 			t.Fatal(e)
 		}
@@ -277,6 +294,14 @@ func TestPluginPaymentLifecycle(t *testing.T) {
 	if e := db.Model(&models.Payment{}).Where("order_id=?", o.ID).Count(&count).Error; e != nil || count != 1 {
 		t.Fatal("not credited exactly once", count, e)
 	}
+	var firstLine models.OrderCouponLine
+	if e := db.Where("order_id=?", o.ID).Take(&firstLine).Error; e != nil || firstLine.State != "used" || firstLine.DiscountMinor != 100 {
+		t.Fatal("repeat verified callback did not settle exactly once", firstLine, e)
+	}
+	var uses int64
+	if e := db.Model(&models.CouponUsage{}).Where("coupon_id=?", testCoupon.ID).Count(&uses).Error; e != nil || uses != 1 {
+		t.Fatal(uses, e)
+	}
 	t.Run("lost-create-reconciles-without-resend", func(t *testing.T) {
 		u := makeOrder("lost", nil)
 		mu.Lock()
@@ -318,6 +343,11 @@ func TestPluginPaymentLifecycle(t *testing.T) {
 		r := request("GET", path(u, "methods"), nil, false)
 		expect(r, 200, `"state":"review"`)
 		expect(r, 200, `"funds_received":true`)
+		var line models.OrderCouponLine
+		if e := db.Where("order_id=?", u.ID).Take(&line).Error; e != nil || line.State != "released" {
+			t.Fatal("late callback consumed released coupon", line, e)
+		}
+
 	})
 	t.Run("duplicate-provider-transaction", func(t *testing.T) {
 		u := makeOrder("repeat", nil)

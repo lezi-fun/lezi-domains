@@ -2,6 +2,8 @@
 
 import { SharedText, usePreview } from '@/components/shared-element'
 import { Fragment,useRef } from 'react'
+import { CouponChooser, walletError } from './CouponWallet'
+import Link from 'next/link'
 import RegistrarCheckoutFields,{registrarSelection} from './RegistrarCheckoutFields'
 import { observer } from 'mobx-react-lite'
 import clsx from 'clsx'
@@ -21,6 +23,7 @@ import PageHeader from '../components/ui/PageHeader'
 import YLoader from '../components/brand/YLoader'
 export default observer(function DomainCheckout(props) {
   const registrarForm=useRef(null)
+  const lastCheckoutRequest=useRef(null)
   const route = useRoute()
   const search = usePreview('search')
   const preview = search && search.label === route.query.subdomain && search.rootId === Number(route.query.root_domain_id)
@@ -37,7 +40,8 @@ export default observer(function DomainCheckout(props) {
   const rootDomain = useBox(null)
   const years = useBox(1)
   const isLifetime = useBox(false)
-  const couponCode = useBox('')
+  const couponIDs = useBox([])
+  const quoteSequence = useRef(0)
   const priceInfo = useBox(null)
   const couponError = useBox('')
 
@@ -88,50 +92,13 @@ export default observer(function DomainCheckout(props) {
     })
   }
   const calculatePrice = async () => {
-    calculating.value = true
-    couponError.value = ''
+    const seq=++quoteSequence.current
+    calculating.value=true;couponError.value='';priceInfo.value=null
     try {
-      const payload = {
-        root_domain_id: rootDomainId.value,
-        years: isLifetime.value ? 0 : years.value,
-        is_lifetime: isLifetime.value,
-      }
-      if (couponCode.value && couponCode.value.trim() !== '') {
-        payload.coupon_code = couponCode.value.trim()
-      }
-      const response = await axios.post('/api/orders/calculate', payload)
-      priceInfo.value = response.data
-
-      // 显示优惠券错误信息（如果有）
-      if (response.data.coupon_error) {
-        couponError.value = convertTimeInErrorMessage(response.data.coupon_error)
-      } else if (couponCode.value && !response.data.coupon_applied) {
-        couponError.value = 'Coupon could not be applied'
-      }
-    } catch (error) {
-      console.error('Failed to calculate price:', error)
-      let errorMsg = error.response?.data?.error || 'Failed to calculate price'
-
-      // 尝试从错误信息中提取时间并转换为本地时间
-      errorMsg = convertTimeInErrorMessage(errorMsg)
-      couponError.value = errorMsg
-      priceInfo.value = null // no stale quote after a failed recalculation
-
-      // 如果有优惠券错误，重新计算不带优惠券的价格
-      if (couponCode.value) {
-        couponCode.value = ''
-        await calculatePrice()
-      }
-    } finally {
-      calculating.value = false
-    }
-  }
-  const applyCoupon = async () => {
-    if (!couponCode.value || couponCode.value.trim() === '') {
-      couponError.value = 'Please enter a coupon code'
-      return
-    }
-    await calculatePrice()
+      const {data}=await axios.post('/api/orders/calculate',{root_domain_id:rootDomainId.value,years:isLifetime.value?0:years.value,is_lifetime:isLifetime.value,coupon_ids:[...couponIDs.value],scene:'registration'})
+      if(seq===quoteSequence.current)priceInfo.value=data
+    } catch(e){if(seq===quoteSequence.current)couponError.value=walletError(convertTimeInErrorMessage(e.response?.data?.error||t('coupon.applyFailed')),locale.value.startsWith('zh'))}
+    finally{if(seq===quoteSequence.current)calculating.value=false}
   }
   const createOrderAndPay = async () => {
     if (creating.value || calculating.value || !priceInfo.value) return
@@ -148,17 +115,21 @@ export default observer(function DomainCheckout(props) {
         years: isLifetime.value ? 0 : years.value,
         is_lifetime: isLifetime.value,
       }
-      if (couponCode.value?.trim() && (rootDomain.value?.is_free || priceInfo.value?.coupon_applied)) {
-        orderPayload.coupon_code = couponCode.value.trim()
-      }
+      orderPayload.coupon_ids=[...couponIDs.value]
+      orderPayload.expected_final_minor=Math.round(priceInfo.value.final_price*100)
       if(registrar)orderPayload.registrar=registrar
       if(rootDomain.value?.is_free){
-        await axios.post('/api/domains',{subdomain:subdomain.value,root_domain_id:rootDomainId.value,...(registrar?{registrar}:{}),...(orderPayload.coupon_code?{coupon_code:orderPayload.coupon_code}:{})})
+        await axios.post('/api/domains',{subdomain:subdomain.value,root_domain_id:rootDomainId.value,...(registrar?{registrar}:{})})
         router.push('/domains');return
       }
+      const intent=JSON.stringify(orderPayload)
+      if(lastCheckoutRequest.current?.intent!==intent)lastCheckoutRequest.current={intent,key:globalThis.crypto?.randomUUID?.()}
+      orderPayload.request_key=lastCheckoutRequest.current.key
       const orderResponse = await axios.post('/api/orders', orderPayload)
       const order = orderResponse.data.order
 
+      if(order.status==='paid'){router.push(`/payment/success?order_id=${order.id}`);return}
+      if(order.status!=='pending'){lastCheckoutRequest.current=null;throw new Error('This order is no longer pending')}
       // 如果总价接近 0（< 0.01），直接标记为免费订单
       // 使用 < 0.01 而不是 === 0 来处理浮点精度问题和小额折扣
       if (order.final_price < 0.01) {
@@ -299,62 +270,10 @@ export default observer(function DomainCheckout(props) {
                     ) : null}
                   </div>
                 </section>}
-                <section className="y-panel">
-                  <div className="y-panel-header">
-                    <h2 className="y-h3">{t('uiUser.checkout.couponTitle')}</h2>
-                    <span className="text-xs text-y-faint">{t('uiUser.checkout.optional')}</span>
-                  </div>
-                  <div className="space-y-3 px-5 py-5">
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <input
-                        type="text"
-                        placeholder={t('uiUser.checkout.couponPlaceholder')}
-                        autoComplete="off"
-                        autoCapitalize="characters"
-                        spellCheck="false"
-                        aria-label={t('uiUser.checkout.couponTitle')}
-                        value={couponCode.value ?? ''}
-                        onKeyUp={($event) => {
-                          if ($event.key !== 'Enter') return
-                          applyCoupon($event)
-                        }}
-                        onChange={($event) => {
-                          couponCode.value = $event.currentTarget.value
-                        }}
-                        className={
-                          'input input-bordered w-full min-w-0 font-mono sm:flex-1 uppercase placeholder:normal-case'
-                        }
-                      />
-                      <button
-                        type="button"
-                        disabled={calculating.value}
-                        onClick={applyCoupon}
-                        className="btn btn-outline px-6"
-                      >
-                        {calculating.value ? (
-                          <span className="loading loading-spinner loading-sm" />
-                        ) : (
-                          <span>{t('uiUser.checkout.apply')}</span>
-                        )}
-                      </button>
-                    </div>
-                    {priceInfo.value?.coupon_applied ? (
-                      <div className="alert alert-success text-sm">
-                        <CheckCircle2 size={18} strokeWidth={1.5} className="text-y-mint-text" />
-                        <span>
-                          {t('uiUser.checkout.couponApplied', {
-                            amount: formatPrice(priceInfo.value.discount_amount),
-                          })}
-                        </span>
-                      </div>
-                    ) : null}
-                    {couponError.value ? (
-                      <div className="alert alert-error text-sm">
-                        <XCircle size={18} strokeWidth={1.5} />
-                        <span>{couponError.value}</span>
-                      </div>
-                    ) : null}
-                  </div>
+                <section className="y-panel p-5">
+                  {rootDomain.value?.is_free?<Link href="/coupons" className="text-sm underline">{locale.value.startsWith('zh')?'需要更多域名额度？前往优惠券中心':'Need more domain quota? Visit your coupon wallet'}</Link>:
+                  <CouponChooser ids={[...couponIDs.value]} onChange={v=>{couponIDs.value=v;calculatePrice()}} root={rootDomain.value} scene="registration" years={Number(years.value)} life={isLifetime.value} busy={creating.value}/>}
+                  {couponError.value&&<p role="alert" className="mt-2 text-sm text-y-danger-text">{couponError.value}</p>}
                 </section>
                 </>}
               </div>

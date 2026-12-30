@@ -1,201 +1,23 @@
 'use client'
-
-import { observer } from 'mobx-react-lite'
-import clsx from 'clsx'
-import { useBox, useMount, useI18n, useToast } from '@/features/hooks'
+import {useEffect,useState} from 'react'
+import {Ticket, Plus} from 'lucide-react'
+import {useToast} from '@/features/hooks'
 import axios from '../utils/axios'
-import { Ticket, Check, Info } from 'lucide-react'
 import PageHeader from '../components/ui/PageHeader'
-import EmptyState from '../components/ui/EmptyState'
-import YLoader from '../components/brand/YLoader'
-export default observer(function Coupons(props) {
-  const { t, locale } = useI18n()
-  const toast = useToast()
-  const couponCode = useBox('')
-  const applying = useBox(false)
-  const loadingHistory = useBox(true)
-  const usageHistory = useBox([])
-  useMount(async () => {
-    await fetchUsageHistory()
-  })
-  const applyCoupon = async () => {
-    applying.value = true
-    try {
-      const response = await axios.post('/api/coupons/apply', {
-        code: couponCode.value.trim().toUpperCase(),
-      })
-      toast.success(response.data.message + '\n' + response.data.benefit_applied, 4000)
-      couponCode.value = ''
-      await fetchUsageHistory()
-    } catch (error) {
-      const errorData = error.response?.data
-      let errorMessage = errorData?.error || 'Failed to apply coupon'
+import {useWallet,useCouponText,WalletTicket,walletError} from './CouponWallet'
+import styles from './coupon-wallet.module.css'
 
-      // 处理时间相关的错误，显示本地时间
-      if (errorData?.reason === 'coupon_not_yet_valid' && errorData?.valid_from) {
-        const validFrom = new Date(errorData.valid_from)
-        errorMessage += `\nThis coupon will be available after ${validFrom.toLocaleString(locale.value)}`
-      } else if (errorData?.reason === 'coupon_expired' && errorData?.valid_until) {
-        const validUntil = new Date(errorData.valid_until)
-        errorMessage += `\nThis coupon expired on ${validUntil.toLocaleString(locale.value)}`
-      } else if (errorData?.reason) {
-        errorMessage += `\n${errorData.reason}`
-      }
-      toast.error(errorMessage)
-    } finally {
-      applying.value = false
-    }
-  }
-  const fetchUsageHistory = async () => {
-    loadingHistory.value = true
-    try {
-      const response = await axios.get('/api/coupons/my-usage')
-      usageHistory.value = response.data.usages ?? []
-    } catch (error) {
-      console.error('Failed to fetch usage history:', error)
-    } finally {
-      loadingHistory.value = false
-    }
-  }
-  const formatType = (type) => {
-    const types = {
-      quota_increase: t('coupon.quotaIncrease'),
-      percentage: t('coupon.percentageOff'),
-      fixed: t('coupon.fixedDiscount'),
-    }
-    return types[type] || type
-  }
-  const formatDate = (dateString) => {
-    return new Date(dateString).toLocaleString(locale.value, {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  }
-  const getBadgeClass = (type) => {
-    const classes = {
-      quota_increase: 'y-chip-mint',
-      percentage: 'y-chip-info',
-      fixed: 'y-chip-info',
-    }
-    return classes[type] || 'y-chip'
-  }
-  return (
-    <>
-      <div className="y-page">
-        <PageHeader
-          eyebrow={t('uiUser.coupons.eyebrow')}
-          title={t('uiUser.coupons.title')}
-          description={t('uiUser.coupons.description')}
-        />
-        <section className="y-panel">
-          <div className="y-panel-header">
-            <h2 className="y-h3">{t('uiUser.coupons.redeemTitle')}</h2>
-          </div>
-          <form
-            onSubmit={($event) => {
-              $event.preventDefault()
-              applyCoupon($event)
-            }}
-            className="space-y-4 px-5 py-5"
-          >
-            <div className="y-field">
-              <label htmlFor="coupon-code" className="y-field-label">
-                {t('uiUser.coupons.codeLabel')}
-              </label>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <label className="input input-bordered flex min-w-0 items-center gap-3 sm:flex-1">
-                  <Ticket size={18} strokeWidth={1.5} className="shrink-0 text-y-faint" />
-                  <input
-                    id="coupon-code"
-                    type="text"
-                    placeholder={t('coupon.placeholder')}
-                    autoComplete="off"
-                    autoCapitalize="characters"
-                    spellCheck="false"
-                    disabled={applying.value}
-                    value={couponCode.value ?? ''}
-                    onChange={($event) => {
-                      couponCode.value = $event.currentTarget.value
-                    }}
-                    className={
-                      'min-w-0 grow bg-transparent font-mono uppercase tracking-wide outline-none placeholder:normal-case placeholder:tracking-normal focus-visible:outline-none'
-                    }
-                  />
-                </label>
-                <button
-                  type="submit"
-                  disabled={!couponCode.value || applying.value}
-                  className="btn btn-primary gap-1.5 px-6"
-                >
-                  {applying.value ? (
-                    <span className="loading loading-spinner loading-sm" />
-                  ) : (
-                    <Check size={16} strokeWidth={1.5} />
-                  )}{' '}
-                  {t('uiUser.coupons.redeem')}
-                </button>
-              </div>
-              <span className="y-field-hint">{t('uiUser.coupons.caseHint')}</span>
-            </div>
-            <div className="y-inset flex items-start gap-3 px-4 py-3 text-sm text-y-muted">
-              <Info size={16} strokeWidth={1.5} className="mt-0.5 shrink-0 text-y-info" />
-              <span>{t('coupon.infoText')}</span>
-            </div>
-          </form>
-        </section>
-        <section className="y-panel">
-          <div className="y-panel-header">
-            <h2 className="y-h3">{t('uiUser.coupons.historyTitle')}</h2>
-            {usageHistory.value.length > 0 ? (
-              <span className="y-chip font-mono">
-                {t('uiUser.coupons.usedCount', usageHistory.value.length)}
-              </span>
-            ) : null}
-          </div>
-          {loadingHistory.value ? (
-            <YLoader label={t('uiUser.common.loading')} />
-          ) : usageHistory.value.length === 0 ? (
-            <EmptyState
-              title={t('uiUser.coupons.emptyTitle')}
-              description={t('uiUser.coupons.emptyDesc')}
-            />
-          ) : (
-            <div className="overflow-x-auto">
-              <table data-responsive="rows" className="y-table">
-                <thead>
-                  <tr>
-                    <th>{t('coupon.code')}</th>
-                    <th>{t('coupon.type')}</th>
-                    <th>{t('coupon.benefit')}</th>
-                    <th>{t('coupon.usedAt')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(usageHistory.value ?? []).map((usage) => (
-                    <tr key={usage.id}>
-                      <td data-label={t('coupon.code')} className="whitespace-nowrap font-mono text-[13px] font-medium">
-                        {usage.coupon?.code}
-                      </td>
-                      <td data-label={t('coupon.type')} className="whitespace-nowrap">
-                        <span className={clsx(getBadgeClass(usage.coupon?.discount_type))}>
-                          {formatType(usage.coupon?.discount_type)}
-                        </span>
-                      </td>
-                      <td data-label={t('coupon.benefit')} className="text-y-text">{usage.benefit_applied}</td>
-                      <td data-label={t('coupon.usedAt')} className="whitespace-nowrap font-mono text-[13px] text-y-muted">
-                        {formatDate(usage.used_at)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      </div>
-    </>
-  )
-})
+export default function Coupons(){
+ const t=useCouponText(),toast=useToast(),wallet=useWallet()
+ const [code,setCode]=useState(''),[saving,setSaving]=useState(false),[error,setError]=useState(''),[history,setHistory]=useState(null),[sequence,setSequence]=useState(0)
+ useEffect(()=>{const ac=new AbortController();axios.get('/api/coupons/my-usage',{signal:ac.signal}).then(({data})=>{if(!ac.signal.aborted)setHistory(data.usages||[])}).catch(()=>{if(!ac.signal.aborted)setHistory(null)});return()=>ac.abort()},[sequence])
+ async function redeem(e){e.preventDefault();if(!code.trim()||saving)return;setSaving(true);setError('')
+  try{const {data}=await axios.post('/api/coupons/redeem',{code:code.trim()});setCode('');toast.success(data.already_claimed?t('这张券已在你的券包中','This coupon is already in your wallet'):data.quota_applied?t('额度已到账','Your account quota was increased'):t('优惠券已放入券包','Coupon added to your wallet'));wallet.refresh();setSequence(x=>x+1)}catch(err){setError(walletError(err.response?.data?.error,t(true,false))||t('兑换失败，请重试','Could not redeem this code. Try again.'))}finally{setSaving(false)}
+ }
+ return <main className={'y-page '+styles.hub}>
+ <PageHeader eyebrow={t('账户权益','ACCOUNT BENEFITS')} title={t('优惠券中心','Coupon wallet')} description={t('在这里兑换券码；注册和续费时，直接从券包选择。','Redeem codes here, then select your coupons when registering or renewing a domain.')}/>
+ <section className={'y-panel '+styles.redeem}><h2 className="y-h3">{t('兑换优惠券','Redeem a coupon')}</h2><form onSubmit={redeem}><label className="sr-only" htmlFor="wallet-code">{t('优惠券码','Coupon code')}</label><input id="wallet-code" className="input input-bordered font-mono" autoCapitalize="characters" autoComplete="off" spellCheck={false} maxLength={50} value={code} onChange={e=>setCode(e.target.value)} placeholder={t('输入优惠券码','Enter a coupon code')}/><button className="btn btn-primary" disabled={!code.trim()||saving}><Plus size={16}/>{saving?t('正在兑换…','Redeeming…'):t('兑换到券包','Redeem code')}</button></form>{error&&<p role="alert" className="text-y-danger-text text-sm">{error}</p>}<p className="y-field-hint">{t('折扣券在付款成功后扣次；额度券兑换立即生效。','Discounts are consumed on successful payment. Quota coupons apply immediately.')}</p></section>
+ <section className="space-y-3"><h2 className="y-h3">{t('我的券包','My coupons')}</h2>{wallet.loading?<p role="status">{t('正在读取…','Loading…')}</p>:wallet.error?<button className="btn btn-outline" onClick={wallet.refresh}>{t('加载失败，重试','Could not load. Retry')}</button>:wallet.list.length?<div className={styles.deck}>{wallet.list.map(c=><WalletTicket key={c.id} c={c}/>)}</div>:<div className={styles.empty}><Ticket size={22}/><strong>{t('券包还是空的','Your wallet is empty')}</strong><p className="y-field-hint">{t('输入你收到的券码，就能在这里看到抵扣金额和使用条件。','Redeem a code to see its value and where you can use it.')}</p></div>}</section>
+ {Array.isArray(history)&&history.length>0&&<details className={'y-panel '+styles.redeem}><summary>{t('使用记录','Usage history')} · {history.length}</summary><ul className="space-y-2">{history.map(u=><li key={u.id} className="text-sm"><strong>{u.coupon?.code}</strong> · {new Date(u.used_at).toLocaleDateString()} · {u.benefit_applied||t('已使用','Used')}</li>)}</ul></details>}
+ </main>
+}

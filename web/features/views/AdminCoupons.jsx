@@ -1,5 +1,6 @@
 'use client'
 
+import { CampaignFields,payloadRules } from './CouponWallet'
 import { confirmDialog } from '@/features/confirm'
 
 import { ChoiceSelect } from '@/components/choice-select'
@@ -73,7 +74,7 @@ export default observer(function AdminCoupons(props) {
     submitting.value = true
     try {
       const payload = {
-        ...form.value,
+        ...form.value, rules:payloadRules(form.value),
         code: form.value.code.toUpperCase(),
         // 将本地时间转换为UTC时间
         valid_from: toUTCString(form.value.valid_from),
@@ -97,6 +98,7 @@ export default observer(function AdminCoupons(props) {
   const editCoupon = (coupon) => {
     editingCoupon.value = coupon
     form.value = {
+      rules:coupon.rules||{},
       code: coupon.code,
       description: coupon.description || '',
       discount_type: coupon.discount_type,
@@ -162,7 +164,7 @@ export default observer(function AdminCoupons(props) {
       case 'percentage':
         return `${coupon.discount_value}%`
       case 'fixed':
-        return `$${coupon.discount_value}`
+        return `${coupon.discount_value} ${locale.value?.startsWith('zh')?'能量':'energy'}`
       default:
         return '-'
     }
@@ -493,6 +495,7 @@ export default observer(function AdminCoupons(props) {
                   </span>
                 </label>
               </div>
+              <CampaignFields rules={form.value.rules?JSON.parse(JSON.stringify(form.value.rules)):null} quota={form.value.discount_type==='quota_increase'} reusable={form.value.is_reusable} onChange={v=>{form.value.rules=v}}/>
               <div className="modal-action">
                 <button
                   type="button"

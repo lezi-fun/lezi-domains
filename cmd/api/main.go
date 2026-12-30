@@ -112,6 +112,7 @@ func main() {
 	// 启动过期域名自动清理任务
 	domainHandler := handler.NewDomainHandler(db, cfg)
 	go domainHandler.StartDSReconciliation(scannerCtx)
+	go handler.NewOrderHandler(db, cfg).StartWalletExpiry(scannerCtx)
 	go handler.NewExternalDomainHandler(db, cfg).StartHostedApexRefresh(scannerCtx)
 	go func() {
 		logger.Info("Starting periodic expired domain cleanup (every 24 hours)...")

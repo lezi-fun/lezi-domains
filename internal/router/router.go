@@ -212,7 +212,9 @@ func Setup(db *gorm.DB, rdb *redis.Client, cfg *config.Config) *gin.Engine {
 			// 优惠券
 			coupons := protected.Group("/coupons")
 			{
-				coupons.POST("/apply", couponHandler.ApplyCoupon)
+				coupons.POST("/apply", couponHandler.Redeem) // same wallet operation for older clients
+				coupons.POST("/redeem", couponHandler.Redeem)
+				coupons.GET("/wallet", couponHandler.Wallet)
 				coupons.GET("/my-usage", couponHandler.GetMyCouponUsage)
 			}
 

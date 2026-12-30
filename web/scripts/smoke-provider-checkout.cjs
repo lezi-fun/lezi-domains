@@ -27,7 +27,7 @@ try{for(const [width,theme] of [[1280,'light'],[390,'dark'],[320,'dark']]){
    if(p==='/api/user/profile')return ok({id:1,username:'fixture',email_verified:true,domain_quota:5})
    if(p==='/api/public/root-domains')return ok({root_domains:roots})
    if(p==='/api/orders/calculate'){quotes.push(req.postDataJSON());return ok({base_price:1,final_price:1})}
-   if(p==='/api/orders'){writes.push(req.postDataJSON());return ok({order:{id:88,final_price:1}})}
+   if(p==='/api/orders'){writes.push(req.postDataJSON());return ok({order:{id:88,final_price:1,status:"pending"}})}
    if(p==='/api/payments/88/methods')return ok({order_number:'MOCK-88',energy:1,order_status:'pending',methods:[],nodeloc:true})
    if(m==='GET')return ok({})
    throw Error('Unexpected mutation '+m+' '+p)

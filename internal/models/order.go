@@ -6,6 +6,9 @@ import (
 
 // Order 订单模型
 type Order struct {
+	WalletRequestKey  string `gorm:"size:64;not null;default:''" json:"-"`
+	WalletRequestHash string `gorm:"size:64;not null;default:''" json:"-"`
+	WalletCheckout    bool   `gorm:"not null;default:false" json:"-"`
 	RegistrarSnapshot string `gorm:"type:text;not null;default:''" json:"-"`
 	ID                uint   `gorm:"primarykey" json:"id"`
 	OrderNumber       string `gorm:"size:32;unique;not null" json:"order_number"`
@@ -59,17 +62,23 @@ type InitialNSSelection struct{}
 
 // OrderCreateRequest 创建订单请求
 type OrderCreateRequest struct {
-	Registrar    *RegistrarInput     `json:"registrar,omitempty"`
-	Subdomain    string              `json:"subdomain" binding:"required,min=3,max=63"`
-	RootDomainID uint                `json:"root_domain_id" binding:"required"`
-	Years        int                 `json:"years" binding:"omitempty,min=0,max=10"`
-	IsLifetime   bool                `json:"is_lifetime"`
-	CouponCode   *string             `json:"coupon_code"`
-	InitialNS    *InitialNSSelection `json:"initial_ns,omitempty"`
+	RequestKey         string              `json:"request_key"`
+	CouponIDs          []uint              `json:"coupon_ids"`
+	ExpectedFinalMinor *int64              `json:"expected_final_minor"`
+	Registrar          *RegistrarInput     `json:"registrar,omitempty"`
+	Subdomain          string              `json:"subdomain" binding:"required,min=3,max=63"`
+	RootDomainID       uint                `json:"root_domain_id" binding:"required"`
+	Years              int                 `json:"years" binding:"omitempty,min=0,max=10"`
+	IsLifetime         bool                `json:"is_lifetime"`
+	CouponCode         *string             `json:"coupon_code"`
+	InitialNS          *InitialNSSelection `json:"initial_ns,omitempty"`
 }
 
 // OrderCalculateRequest 计算价格请求
 type OrderCalculateRequest struct {
+	CouponIDs    []uint  `json:"coupon_ids"`
+	Scene        string  `json:"scene"`
+	DomainID     uint    `json:"domain_id"`
 	RootDomainID uint    `json:"root_domain_id" binding:"required"`
 	Years        int     `json:"years" binding:"omitempty,min=0,max=10"`
 	IsLifetime   bool    `json:"is_lifetime"`
@@ -96,13 +105,14 @@ type OrderResponse struct {
 
 // PriceCalculationResponse 价格计算响应
 type PriceCalculationResponse struct {
-	BasePrice      float64 `json:"base_price"`
-	DiscountAmount float64 `json:"discount_amount"`
-	FinalPrice     float64 `json:"final_price"`
-	CouponApplied  bool    `json:"coupon_applied"`
-	CouponCode     *string `json:"coupon_code,omitempty"`
-	CouponType     *string `json:"coupon_type,omitempty"`
-	CouponError    *string `json:"coupon_error,omitempty"` // 优惠券验证失败的详细原因
+	Coupons        []OrderCouponLine `json:"coupons,omitempty"`
+	BasePrice      float64           `json:"base_price"`
+	DiscountAmount float64           `json:"discount_amount"`
+	FinalPrice     float64           `json:"final_price"`
+	CouponApplied  bool              `json:"coupon_applied"`
+	CouponCode     *string           `json:"coupon_code,omitempty"`
+	CouponType     *string           `json:"coupon_type,omitempty"`
+	CouponError    *string           `json:"coupon_error,omitempty"` // 优惠券验证失败的详细原因
 }
 
 // ToResponse 转换为响应格式

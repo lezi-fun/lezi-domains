@@ -174,6 +174,7 @@ function PaymentSession({ orderId, processing }) {
               <section className="y-panel payment-methods">
                 <fieldset disabled={busy || uncertain}>
                   <legend>{t('可用支付方式','Available methods')}</legend>
+                  {data.nodeloc_requires_whole && <p className="text-y-muted text-sm">{t('NodeLoc 仅接受整数能量，本单不向下取整。请选择其他支付方式，或取消待付款订单后重新选券。','NodeLoc accepts whole energy only. Choose another method, or cancel the unpaid order and change your coupons.')}</p>}
                   {!data.nodeloc && !options.length && <p className="text-y-muted text-sm">{t('暂时没有可用的支付方式。订单仍保留。','No payment method is available. Your order is retained.')}</p>}
                   {data.nodeloc && <label className="payment-method" data-selected={selected === 'native'}>
                     <input type="radio" name="payment-method" checked={selected === 'native'} onChange={()=>setSelected('native')}/>

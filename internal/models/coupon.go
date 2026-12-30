@@ -19,12 +19,12 @@ func (ft *FlexibleTime) UnmarshalJSON(b []byte) error {
 
 	// 尝试多种时间格式
 	formats := []string{
-		time.RFC3339,                // 2006-01-02T15:04:05Z07:00
-		"2006-01-02T15:04:05",      // 2006-01-02T15:04:05
-		"2006-01-02T15:04",         // 2006-01-02T15:04 (前端 datetime-local)
-		"2006-01-02 15:04:05",      // 2006-01-02 15:04:05
-		"2006-01-02 15:04",         // 2006-01-02 15:04
-		"2006-01-02",               // 2006-01-02
+		time.RFC3339,          // 2006-01-02T15:04:05Z07:00
+		"2006-01-02T15:04:05", // 2006-01-02T15:04:05
+		"2006-01-02T15:04",    // 2006-01-02T15:04 (前端 datetime-local)
+		"2006-01-02 15:04:05", // 2006-01-02 15:04:05
+		"2006-01-02 15:04",    // 2006-01-02 15:04
+		"2006-01-02",          // 2006-01-02
 	}
 
 	var err error
@@ -38,22 +38,47 @@ func (ft *FlexibleTime) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// CouponRules is additive. The zero value preserves the original campaign limits.
+type CouponRules struct {
+	Stackable bool     `json:"stackable"`
+	PerUser   int      `json:"per_user"`   // 0 = unlimited for reusable coupons
+	MaxClaims int      `json:"max_claims"` // 0 = unlimited distinct wallet owners
+	Scene     string   `json:"scene"`      // "" both, registration, renewal
+	Suffixes  []string `json:"suffixes,omitempty"`
+	Providers []string `json:"providers,omitempty"`
+	Years     int      `json:"years"` // 0 = any
+	Term      string   `json:"term"`  // "" either, annual, lifetime
+}
+type CouponClaim struct {
+	UserID    uint      `gorm:"primaryKey;autoIncrement:false" json:"user_id"`
+	CouponID  uint      `gorm:"primaryKey;autoIncrement:false" json:"coupon_id"`
+	ClaimedAt time.Time `json:"claimed_at"`
+}
+type OrderCouponLine struct {
+	OrderID       uint   `gorm:"primaryKey;autoIncrement:false" json:"-"`
+	CouponID      uint   `gorm:"primaryKey;autoIncrement:false" json:"coupon_id"`
+	UserID        uint   `json:"-"`
+	Code          string `json:"code"`
+	DiscountMinor int64  `json:"discount_minor"`
+	State         string `json:"state"`
+}
 type Coupon struct {
-	ID            uint       `gorm:"primaryKey" json:"id"`
-	Code          string     `gorm:"unique;not null" json:"code"`
-	Description   string     `json:"description"`
-	DiscountType  string     `gorm:"not null" json:"discount_type"` // percentage, fixed, quota_increase
-	DiscountValue *float64   `json:"discount_value"`
-	QuotaIncrease int        `json:"quota_increase"`
-	MaxUses       int        `json:"max_uses"` // 0 = unlimited
-	UsedCount     int        `json:"used_count"`
-	ValidFrom     time.Time  `gorm:"not null" json:"valid_from"`
-	ValidUntil    *time.Time `json:"valid_until"`
-	IsActive      bool       `gorm:"default:true" json:"is_active"`
-	IsReusable    bool       `gorm:"default:false" json:"is_reusable"` // 是否可以被同一用户多次使用
-	CreatedBy     *uint      `json:"created_by"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	Rules         *CouponRules `gorm:"serializer:json;type:text" json:"rules,omitempty"`
+	ID            uint         `gorm:"primaryKey" json:"id"`
+	Code          string       `gorm:"unique;not null" json:"code"`
+	Description   string       `json:"description"`
+	DiscountType  string       `gorm:"not null" json:"discount_type"` // percentage, fixed, quota_increase
+	DiscountValue *float64     `json:"discount_value"`
+	QuotaIncrease int          `json:"quota_increase"`
+	MaxUses       int          `json:"max_uses"` // 0 = unlimited
+	UsedCount     int          `json:"used_count"`
+	ValidFrom     time.Time    `gorm:"not null" json:"valid_from"`
+	ValidUntil    *time.Time   `json:"valid_until"`
+	IsActive      bool         `gorm:"default:true" json:"is_active"`
+	IsReusable    bool         `gorm:"default:false" json:"is_reusable"` // 是否可以被同一用户多次使用
+	CreatedBy     *uint        `json:"created_by"`
+	CreatedAt     time.Time    `json:"created_at"`
+	UpdatedAt     time.Time    `json:"updated_at"`
 }
 
 type CouponUsage struct {
@@ -73,6 +98,7 @@ func (CouponUsage) TableName() string {
 
 // Request/Response models
 type CouponCreateRequest struct {
+	Rules         *CouponRules  `json:"rules"`
 	Code          string        `json:"code" binding:"required,min=3,max=50"`
 	Description   string        `json:"description"`
 	DiscountType  string        `json:"discount_type" binding:"required,oneof=percentage fixed quota_increase"`
@@ -85,6 +111,7 @@ type CouponCreateRequest struct {
 }
 
 type CouponUpdateRequest struct {
+	Rules         *CouponRules  `json:"rules"`
 	Description   *string       `json:"description"`
 	DiscountValue *float64      `json:"discount_value"`
 	QuotaIncrease *int          `json:"quota_increase"`
@@ -100,23 +127,25 @@ type CouponApplyRequest struct {
 }
 
 type CouponResponse struct {
-	ID            uint       `json:"id"`
-	Code          string     `json:"code"`
-	Description   string     `json:"description"`
-	DiscountType  string     `json:"discount_type"`
-	DiscountValue *float64   `json:"discount_value"`
-	QuotaIncrease int        `json:"quota_increase"`
-	MaxUses       int        `json:"max_uses"`
-	UsedCount     int        `json:"used_count"`
-	ValidFrom     time.Time  `json:"valid_from"`
-	ValidUntil    *time.Time `json:"valid_until"`
-	IsActive      bool       `json:"is_active"`
-	IsReusable    bool       `json:"is_reusable"`
-	CreatedAt     time.Time  `json:"created_at"`
+	Rules         *CouponRules `json:"rules,omitempty"`
+	ID            uint         `json:"id"`
+	Code          string       `json:"code"`
+	Description   string       `json:"description"`
+	DiscountType  string       `json:"discount_type"`
+	DiscountValue *float64     `json:"discount_value"`
+	QuotaIncrease int          `json:"quota_increase"`
+	MaxUses       int          `json:"max_uses"`
+	UsedCount     int          `json:"used_count"`
+	ValidFrom     time.Time    `json:"valid_from"`
+	ValidUntil    *time.Time   `json:"valid_until"`
+	IsActive      bool         `json:"is_active"`
+	IsReusable    bool         `json:"is_reusable"`
+	CreatedAt     time.Time    `json:"created_at"`
 }
 
 func (c *Coupon) ToResponse() *CouponResponse {
 	return &CouponResponse{
+		Rules:         c.Rules,
 		ID:            c.ID,
 		Code:          c.Code,
 		Description:   c.Description,

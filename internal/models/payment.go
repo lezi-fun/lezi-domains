@@ -6,12 +6,14 @@ import (
 
 // Payment 支付记录模型
 type Payment struct {
-	ID                 uint    `gorm:"primarykey" json:"id"`
-	OrderID            uint    `gorm:"not null;index" json:"order_id"`
+	WalletCheckoutURL string `gorm:"type:text;not null;default:''" json:"-"`
+	WalletReview      bool   `gorm:"not null;default:false" json:"-"`
+	ID                uint   `gorm:"primarykey" json:"id"`
+	OrderID           uint   `gorm:"not null;index" json:"order_id"`
 
 	// NodeLoc payment details
-	TransactionID      *string `gorm:"size:100;unique" json:"transaction_id,omitempty"`
-	NodelocPaymentID   string  `gorm:"size:50;not null" json:"nodeloc_payment_id"`
+	TransactionID    *string `gorm:"size:100;unique" json:"transaction_id,omitempty"`
+	NodelocPaymentID string  `gorm:"size:50;not null" json:"nodeloc_payment_id"`
 
 	// Payment information
 	Amount   float64 `gorm:"type:decimal(10,2);not null" json:"amount"`
@@ -63,14 +65,14 @@ func (PaymentConfig) TableName() string {
 
 // NodelocCallbackRequest NodeLoc 回调请求
 type NodelocCallbackRequest struct {
-	TransactionID      string  `form:"transaction_id" binding:"required"`
-	ExternalReference  string  `form:"external_reference"` // Our order_number
-	Amount             float64 `form:"amount" binding:"required"`
-	PlatformFee        float64 `form:"platform_fee"`
-	MerchantPoints     float64 `form:"merchant_points"`
-	Status             string  `form:"status" binding:"required"` // completed/failed/cancelled
-	PaidAt             string  `form:"paid_at"`
-	Signature          string  `form:"signature" binding:"required"`
+	TransactionID     string  `form:"transaction_id" binding:"required"`
+	ExternalReference string  `form:"external_reference"` // Our order_number
+	Amount            float64 `form:"amount" binding:"required"`
+	PlatformFee       float64 `form:"platform_fee"`
+	MerchantPoints    float64 `form:"merchant_points"`
+	Status            string  `form:"status" binding:"required"` // completed/failed/cancelled
+	PaidAt            string  `form:"paid_at"`
+	Signature         string  `form:"signature" binding:"required"`
 }
 
 // PaymentInitiateResponse 支付发起响应

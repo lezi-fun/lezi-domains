@@ -32,6 +32,7 @@ type PaymentHandler struct {
 	db               *gorm.DB
 	cfg              *config.Config
 	pdns             *powerdns.Client
+	nativeClient     *http.Client // nil uses the normal gateway transport
 	adapterTransport func(context.Context, string, string, string, string, url.Values, []byte) (json.RawMessage, error)
 }
 
@@ -108,6 +109,55 @@ func (h *PaymentHandler) InitiatePayment(c *gin.Context) {
 		return
 	}
 
+	if !wholeEnergy(order.FinalPrice) {
+		bad(c, 400, "NodeLoc accepts whole energy only. Choose a compatible payment method; no charge was initiated.")
+		return
+	}
+	if order.WalletCheckout {
+		var p models.Payment
+		fresh := false
+		e := h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+			var o models.Order
+			if e := tx.Clauses(rowLock).Where("id=? AND user_id=?", order.ID, userID).Take(&o).Error; e != nil {
+				return e
+			}
+			if o.Status != "pending" || !o.ExpiresAt.After(timeutil.Now()) {
+				return walletErr("Order is not payable")
+			}
+			if e := reservePayment(tx, o.ID, "nodeloc"); e != nil {
+				return walletErr("This order is bound to another payment method")
+			}
+			e := tx.Where("order_id=?", o.ID).Order("id").Take(&p).Error
+			if e == nil {
+				return nil
+			}
+			if !errors.Is(e, gorm.ErrRecordNotFound) {
+				return e
+			}
+			fresh = true
+			p = models.Payment{OrderID: o.ID, NodelocPaymentID: h.cfg.Payment.NodelocPaymentID, Amount: o.FinalPrice, Currency: "CNY", Status: "pending"}
+			return tx.Create(&p).Error
+		})
+		if e != nil {
+			walletFailure(c, e)
+			return
+		}
+		if !fresh {
+			if p.WalletCheckoutURL != "" && p.Status == "pending" && !p.WalletReview {
+				c.JSON(200, models.PaymentInitiateResponse{PaymentID: p.ID, RedirectURL: p.WalletCheckoutURL})
+				return
+			}
+			bad(c, 409, "An existing payment is being confirmed. Do not start a second charge.")
+			return
+		}
+		target, e := h.initiateNodelocPayment(&p, &order)
+		if e != nil {
+			bad(c, 502, "Could not confirm the existing payment. Check its status before trying again.")
+			return
+		}
+		c.JSON(200, models.PaymentInitiateResponse{PaymentID: p.ID, RedirectURL: target})
+		return
+	}
 	if err := h.reserveNative(order.ID); err != nil {
 		bad(c, 409, "Order already bound to another payment method or no longer pending")
 		return
@@ -235,41 +285,42 @@ func (h *PaymentHandler) CompleteFreeOrder(c *gin.Context) {
 	}
 
 	// 验证订单状态
+	if order.Status == "paid" {
+		c.JSON(200, gin.H{"order_id": order.ID, "already_completed": true})
+		return
+	}
 	if order.Status != "pending" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Order already processed"})
 		return
 	}
 
-	// 开始事务
-	tx := h.db.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
+	didFulfill := false
+	e := h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		if e := tx.Clauses(rowLock).Where("id=? AND user_id=?", order.ID, userID).First(&order).Error; e != nil {
+			return e
 		}
-	}()
-
-	// 标记订单为已支付
-	now := timeutil.Now()
-	order.Status = "paid"
-	order.PaidAt = &now
-	if err := tx.Save(&order).Error; err != nil {
-		tx.Rollback()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update order status"})
+		if order.Status == "paid" && order.FinalPrice == 0 {
+			return nil
+		}
+		if order.FinalPrice != 0 || order.Status != "pending" || !order.ExpiresAt.After(timeutil.Now()) {
+			return walletErr("Order already completed, expired or cancelled")
+		}
+		if e := h.createDomainFromOrder(tx, &order); e != nil {
+			return e
+		}
+		didFulfill = true
+		return settleWallet(tx, &order)
+	})
+	if e != nil {
+		if errors.Is(e, errWallet) {
+			walletFailure(c, e)
+		} else {
+			bad(c, 500, "Could not fulfill the order")
+		}
 		return
 	}
-
-	// 创建域名
-	if err := h.createDomainFromOrder(tx, &order); err != nil {
-		tx.Rollback()
-		fmt.Printf("Failed to create domain for free order %d (%s): %v\n", order.ID, order.FullDomain, err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create domain"})
-		return
-	}
-
-	tx.Commit()
-
 	// 在 PowerDNS 中创建/更新 child zone 与父区委派
-	if order.DomainID != nil {
+	if didFulfill && h.pdns != nil && order.DomainID != nil {
 		var domain models.Domain
 		if err := h.db.Preload("RootDomain").First(&domain, *order.DomainID).Error; err == nil {
 			if domain.RootDomain != nil {
@@ -299,7 +350,7 @@ func (h *PaymentHandler) HandleCallback(c *gin.Context) {
 	signature := c.Query("signature")
 
 	var req models.NodelocCallbackRequest
-	if err := c.ShouldBind(&req); err != nil {
+	if err := c.ShouldBindQuery(&req); err != nil {
 		fmt.Printf("Callback binding error: %v\n", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid callback data"})
 		return
@@ -353,6 +404,10 @@ func (h *PaymentHandler) HandleCallback(c *gin.Context) {
 		return
 	}
 
+	if req.Status != "completed" && req.Status != "failed" && req.Status != "cancelled" {
+		bad(c, 400, "Unsupported payment status")
+		return
+	}
 	// 根据支付状态处理
 	now := timeutil.Now()
 	clientIP := c.ClientIP()
@@ -360,6 +415,22 @@ func (h *PaymentHandler) HandleCallback(c *gin.Context) {
 	if req.Status == "completed" {
 		// 开始事务处理
 		if err := h.processSuccessfulPayment(&payment, &order, &req, now, clientIP); err != nil {
+			if errors.Is(err, errWallet) && order.WalletCheckout {
+				note := "Confirmed payment for a terminal coupon order; manual reconciliation required"
+				_ = h.db.Transaction(func(tx *gorm.DB) error {
+					var o models.Order
+					if e := tx.Clauses(rowLock).Take(&o, order.ID).Error; e != nil {
+						return e
+					}
+					if o.Status == "paid" {
+						return nil
+					}
+					if e := tx.Model(&o).Update("notes", note).Error; e != nil {
+						return e
+					}
+					return tx.Model(&models.Payment{}).Where("id=?", payment.ID).Updates(map[string]any{"wallet_review": true, "wallet_checkout_url": "", "transaction_id": req.TransactionID, "callback_received_at": now, "status": "processing"}).Error
+				})
+			}
 			// Noxc 上游待审核/已驳回：事务已回滚、订单仍 pending，
 			// 落备注供人工跟进（pending 等审核后回调重试开通；
 			// rejected 需人工退能量，NodeLoc 无自动退款接口）。
@@ -377,7 +448,7 @@ func (h *PaymentHandler) HandleCallback(c *gin.Context) {
 		}
 
 		// 在 PowerDNS 中创建/更新 child zone 与父区委派
-		if order.DomainID != nil {
+		if h.pdns != nil && order.DomainID != nil {
 			var domain models.Domain
 			if err := h.db.Preload("RootDomain").First(&domain, *order.DomainID).Error; err == nil {
 				if domain.RootDomain != nil {
@@ -402,11 +473,45 @@ func (h *PaymentHandler) HandleCallback(c *gin.Context) {
 		payment.GatewayResponse = &gatewayResponse
 		payment.Signature = &req.Signature
 
-		h.db.Save(&payment)
-
-		order.Status = "cancelled"
-		h.db.Save(&order)
-
+		alreadyPaid := false
+		e := h.db.Transaction(func(tx *gorm.DB) error {
+			var locked models.Order
+			if e := tx.Clauses(rowLock).First(&locked, order.ID).Error; e != nil {
+				return e
+			}
+			if locked.Status == "paid" {
+				alreadyPaid = true
+				return nil
+			}
+			if locked.WalletCheckout {
+				var latest models.Payment
+				if e := tx.Take(&latest, payment.ID).Error; e != nil {
+					return e
+				}
+				if latest.WalletReview {
+					return nil
+				}
+				payment.WalletCheckoutURL = ""
+			}
+			if e := tx.Save(&payment).Error; e != nil {
+				return e
+			}
+			if e := tx.Model(&locked).Update("status", "cancelled").Error; e != nil {
+				return e
+			}
+			if locked.WalletCheckout {
+				return tx.Model(&models.OrderCouponLine{}).Where("order_id=? AND state='reserved'", locked.ID).Update("state", "released").Error
+			}
+			return nil
+		})
+		if e != nil {
+			bad(c, 500, "Could not confirm payment status")
+			return
+		}
+		if alreadyPaid {
+			c.Redirect(http.StatusFound, h.getSuccessRedirectURL(&order))
+			return
+		}
 		fmt.Printf("Payment failed: %s, status=%s\n", req.TransactionID, req.Status)
 		c.Redirect(http.StatusFound, h.getFailureRedirectURL(&order))
 	}
@@ -466,12 +571,15 @@ func (h *PaymentHandler) processSuccessfulPayment(
 
 		// 再次检查订单状态
 		if order.Status == "paid" {
-			return fmt.Errorf("order already paid")
+			return nil
 		}
-
+		if order.WalletCheckout && (order.Status != "pending" || !order.ExpiresAt.After(now)) {
+			return walletErr("Coupon order is terminal or expired; payment requires reconciliation")
+		}
 		// 更新支付记录
 		payment.TransactionID = &req.TransactionID
 		payment.Status = "completed"
+		payment.WalletCheckoutURL = ""
 		payment.CallbackReceivedAt = &now
 		payment.CompletedAt = &now
 		payment.CallbackIP = &clientIP
@@ -489,7 +597,7 @@ func (h *PaymentHandler) processSuccessfulPayment(
 		if order.DomainID != nil && *order.DomainID > 0 {
 			// 续费：更新现有域名的过期时间
 			var domain models.Domain
-			if err := tx.First(&domain, *order.DomainID).Error; err != nil {
+			if err := tx.Clauses(rowLock).Where("id=? AND user_id=?", *order.DomainID, order.UserID).Take(&domain).Error; err != nil {
 				return fmt.Errorf("failed to find domain for renewal: %w", err)
 			}
 
@@ -520,7 +628,7 @@ func (h *PaymentHandler) processSuccessfulPayment(
 			}
 
 			// 记录优惠券使用（如果有）
-			if order.CouponID != nil {
+			if order.CouponID != nil && !order.WalletCheckout {
 				usage := &models.CouponUsage{
 					CouponID: *order.CouponID,
 					UserID:   order.UserID,
@@ -631,7 +739,7 @@ func (h *PaymentHandler) processSuccessfulPayment(
 			}
 
 			// 记录优惠券使用（新注册）
-			if order.CouponID != nil {
+			if order.CouponID != nil && !order.WalletCheckout {
 				usage := &models.CouponUsage{
 					CouponID: *order.CouponID,
 					UserID:   order.UserID,
@@ -659,7 +767,7 @@ func (h *PaymentHandler) processSuccessfulPayment(
 			fmt.Printf("Domain %s created successfully, expiry: %s\n", domain.FullDomain, expiresAt)
 		}
 
-		return nil
+		return settleWallet(tx, order)
 	})
 }
 
@@ -692,7 +800,11 @@ func (h *PaymentHandler) initiateNodelocPayment(payment *models.Payment, order *
 	formData["signature"] = []string{signature}
 
 	// 发起 POST 请求（使用表单编码）
-	resp, err := http.PostForm(apiURL, formData)
+	client := h.nativeClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	resp, err := client.PostForm(apiURL, formData)
 	if err != nil {
 		return "", fmt.Errorf("failed to call NodeLoc API: %w", err)
 	}
@@ -734,13 +846,20 @@ func (h *PaymentHandler) initiateNodelocPayment(payment *models.Payment, order *
 		return "", fmt.Errorf("no payment URL in response (full response: %s)", string(body))
 	}
 
-	// 更新支付记录的 transaction_id
-	payment.TransactionID = &result.TransactionID
-	if err := h.db.Save(payment).Error; err != nil {
-		fmt.Printf("Warning: failed to update payment transaction_id: %v\n", err)
+	// Never overwrite a concurrently completed payment with the stale pending struct.
+	changes := map[string]any{"transaction_id": result.TransactionID}
+	if order.WalletCheckout {
+		u, e := url.Parse(result.PaymentURL)
+		if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || len(result.PaymentURL) > 4096 {
+			return "", fmt.Errorf("invalid gateway handoff")
+		}
+		changes["wallet_checkout_url"] = result.PaymentURL
 	}
-
-	fmt.Printf("  Payment URL: %s\n", result.PaymentURL)
+	r := h.db.Model(&models.Payment{}).Where("id=? AND status=? AND wallet_review=?", payment.ID, "pending", false).Updates(changes)
+	if r.Error != nil || r.RowsAffected != 1 {
+		return "", fmt.Errorf("payment already changed; check its status")
+	}
+	// The handoff URL may contain a short-lived payment token; do not log it.
 	fmt.Printf("  Transaction ID: %s\n", result.TransactionID)
 	return result.PaymentURL, nil
 }
@@ -846,7 +965,7 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 	if order.DomainID != nil && *order.DomainID > 0 {
 		// 续费：更新现有域名的过期时间
 		var domain models.Domain
-		if err := tx.First(&domain, *order.DomainID).Error; err != nil {
+		if err := tx.Clauses(rowLock).Where("id=? AND user_id=?", *order.DomainID, order.UserID).Take(&domain).Error; err != nil {
 			return fmt.Errorf("failed to find domain for renewal: %w", err)
 		}
 
@@ -877,7 +996,7 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 		}
 
 		// 记录优惠券使用（如果有）
-		if order.CouponID != nil {
+		if order.CouponID != nil && !order.WalletCheckout {
 			usage := &models.CouponUsage{
 				CouponID: *order.CouponID,
 				UserID:   order.UserID,
@@ -985,7 +1104,7 @@ func (h *PaymentHandler) createDomainFromOrder(tx *gorm.DB, order *models.Order)
 	}
 
 	// 记录优惠券使用
-	if order.CouponID != nil {
+	if order.CouponID != nil && !order.WalletCheckout {
 		// 检查是否已存在使用记录（避免重复记录）
 		var existingUsage models.CouponUsage
 		err := tx.Where("coupon_id = ? AND user_id = ?", order.CouponID, order.UserID).First(&existingUsage).Error

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -40,9 +39,6 @@ type DomainHandler struct {
 
 // errQuotaExceeded 表示注册会超出用户域名配额（需要购买或使用额度券）。
 var errQuotaExceeded = errors.New("domain quota exceeded")
-
-// errCouponExhausted 表示优惠券已被用尽（并发下条件更新失败）。
-var errCouponExhausted = errors.New("coupon usage limit reached")
 
 func NewDomainHandler(db *gorm.DB, cfg *config.Config) *DomainHandler {
 	return &DomainHandler{
@@ -425,57 +421,14 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 	var userDomainCount int64
 	h.db.Model(&models.Domain{}).Where("user_id = ? AND status = ?", userID, "active").Count(&userDomainCount)
 
-	var usedCoupon *models.Coupon
-	quotaExceeded := int(userDomainCount) >= user.DomainQuota
-
-	// 如果配额超限，检查优惠券
-	if quotaExceeded {
-		if req.CouponCode == nil || *req.CouponCode == "" {
-			c.JSON(http.StatusForbidden, gin.H{
-				"error":          "Domain quota exceeded. Please use a coupon or purchase a domain.",
-				"quota_exceeded": true,
-			})
-			return
-		}
-
-		// 查找优惠券
-		var coupon models.Coupon
-		if err := h.db.Where("UPPER(code) = UPPER(?)", *req.CouponCode).First(&coupon).Error; err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": "Coupon not found"})
-			return
-		}
-
-		// 验证优惠券
-		if err := h.validateCouponForFreeRegistration(&coupon, userID); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-
-		// 只接受 quota_increase 类型
-		if coupon.DiscountType != "quota_increase" {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "This coupon type cannot be used for free domain registration",
-			})
-			return
-		}
-
-		// 优惠券带来的额度必须足以覆盖“已用 + 本次新增”，否则拒绝
-		// （旧逻辑只判断“已用 >= 配额”，当用户持有域名数已超过配额时，
-		//   任意 +1 的券都会让判断永久为真，从而可以无限领域名）
-		effectiveQuota := user.DomainQuota + coupon.QuotaIncrease
-		if int(userDomainCount)+1 > effectiveQuota {
-			c.JSON(http.StatusForbidden, gin.H{
-				"error":          "This coupon does not add enough quota for another domain.",
-				"quota_exceeded": true,
-				"quota":          effectiveQuota,
-				"used":           userDomainCount,
-			})
-			return
-		}
-
-		usedCoupon = &coupon
+	if req.CouponCode != nil && *req.CouponCode != "" {
+		bad(c, 400, "Redeem quota coupons in your coupon wallet before registering")
+		return
 	}
-
+	if int(userDomainCount) >= user.DomainQuota {
+		c.JSON(403, gin.H{"quota_exceeded": true, "error": "Redeem a quota coupon in your wallet first or purchase a domain."})
+		return
+	}
 	// A previous adapter write may have completed before the host transaction
 	// committed. Fulfillment rechecks owner, intent and NS under the dispatch fence.
 	if registrarSnapshot == "" && !precheckPlugin(c, h.db, h.cfg, &rootDomain, req.Subdomain) {
@@ -499,25 +452,9 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 			Count(&activeCount).Error; err != nil {
 			return err
 		}
-		if usedCoupon == nil {
-			if int(activeCount) >= txUser.DomainQuota {
-				return errQuotaExceeded
-			}
-		} else {
-			// 重新加载优惠券并在锁内复核（使用次数 / 每人一次 / 有效期）
-			var freshCoupon models.Coupon
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&freshCoupon, usedCoupon.ID).Error; err != nil {
-				return err
-			}
-			if err := validateCouponTx(tx, &freshCoupon, userID, now); err != nil {
-				return err
-			}
-			if int(activeCount)+1 > txUser.DomainQuota+freshCoupon.QuotaIncrease {
-				return errQuotaExceeded
-			}
-			usedCoupon = &freshCoupon
+		if int(activeCount) >= txUser.DomainQuota {
+			return errQuotaExceeded
 		}
-
 		// New registrations and restored names both inherit the suffix policy.
 		nameserverJSON, useDefault := rootDomain.Nameservers, rootDomain.UseDefaultNameservers
 		if hasSoftDeleted {
@@ -571,37 +508,6 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 			}
 		}
 
-		// 如果使用了优惠券，记录使用
-		if usedCoupon != nil {
-			usage := &models.CouponUsage{
-				CouponID: usedCoupon.ID,
-				UserID:   userID,
-				DomainID: &domain.ID,
-			}
-			if err := tx.Create(usage).Error; err != nil {
-				return err
-			}
-
-			// 更新优惠券使用次数（条件更新，防止并发下超过 MaxUses）
-			res := tx.Model(&models.Coupon{}).
-				Where("id = ? AND (max_uses = 0 OR used_count < max_uses)", usedCoupon.ID).
-				UpdateColumn("used_count", gorm.Expr("used_count + ?", 1))
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected == 0 {
-				return errCouponExhausted
-			}
-
-			// 如果是 quota_increase 类型，更新用户配额
-			if usedCoupon.DiscountType == "quota_increase" && usedCoupon.QuotaIncrease > 0 {
-				if err := tx.Model(&models.User{}).Where("id = ?", userID).
-					UpdateColumn("domain_quota", gorm.Expr("domain_quota + ?", usedCoupon.QuotaIncrease)).Error; err != nil {
-					return err
-				}
-			}
-		}
-
 		// 更新根域名注册计数
 		if err := tx.Model(&rootDomain).
 			UpdateColumn("registration_count", gorm.Expr("registration_count + ?", 1)).Error; err != nil {
@@ -624,8 +530,6 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 				"error":          "Domain quota exceeded. Please use a coupon or purchase a domain.",
 				"quota_exceeded": true,
 			})
-		case errors.Is(err, errCouponExhausted):
-			c.JSON(http.StatusBadRequest, gin.H{"error": "coupon usage limit reached"})
 		case strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique constraint"):
 			c.JSON(http.StatusConflict, gin.H{"error": "Domain already registered"})
 		default:
@@ -652,69 +556,7 @@ func (h *DomainHandler) RegisterDomain(c *gin.Context) {
 		"domain":  domain.ToResponse(),
 	}
 
-	if usedCoupon != nil {
-		response["coupon_applied"] = true
-		response["coupon_code"] = usedCoupon.Code
-	}
-
 	c.JSON(http.StatusOK, response)
-}
-
-// validateCouponForFreeRegistration 验证免费注册时的优惠券
-func (h *DomainHandler) validateCouponForFreeRegistration(coupon *models.Coupon, userID uint) error {
-	now := timeutil.Now()
-
-	// 检查是否激活
-	if !coupon.IsActive {
-		return fmt.Errorf("coupon is not active")
-	}
-
-	// 检查有效期
-	if now.Before(coupon.ValidFrom) {
-		return fmt.Errorf("coupon not yet valid")
-	}
-	if coupon.ValidUntil != nil && now.After(*coupon.ValidUntil) {
-		return fmt.Errorf("coupon has expired")
-	}
-
-	// 检查使用次数
-	if coupon.MaxUses > 0 && coupon.UsedCount >= coupon.MaxUses {
-		return fmt.Errorf("coupon usage limit reached")
-	}
-
-	// 检查用户是否已使用（quota 类型的优惠券每人只能用一次）
-	var usage models.CouponUsage
-	if err := h.db.Where("coupon_id = ? AND user_id = ?", coupon.ID, userID).
-		First(&usage).Error; err == nil {
-		return fmt.Errorf("you have already used this coupon")
-	}
-
-	return nil
-}
-
-// validateCouponTx 在注册事务内复核优惠券，使用 tx 读取以便与后续写入同属一个
-// 事务。额度券（quota_increase）每人只能使用一次，无论 IsReusable 如何设置，
-// 否则单个用户可无限叠加额度从而突破域名上限。
-func validateCouponTx(tx *gorm.DB, coupon *models.Coupon, userID uint, now time.Time) error {
-	if !coupon.IsActive {
-		return fmt.Errorf("coupon is not active")
-	}
-	if now.Before(coupon.ValidFrom) {
-		return fmt.Errorf("coupon not yet valid")
-	}
-	if coupon.ValidUntil != nil && now.After(*coupon.ValidUntil) {
-		return fmt.Errorf("coupon has expired")
-	}
-	if coupon.MaxUses > 0 && coupon.UsedCount >= coupon.MaxUses {
-		return fmt.Errorf("coupon usage limit reached")
-	}
-	// 额度券每人仅限一次（不因 IsReusable 而放开）。
-	var usage models.CouponUsage
-	if err := tx.Where("coupon_id = ? AND user_id = ?", coupon.ID, userID).
-		First(&usage).Error; err == nil {
-		return fmt.Errorf("you have already used this coupon")
-	}
-	return nil
 }
 
 // ListMyDomains 获取我的域名列表
@@ -1504,22 +1346,45 @@ func (h *DomainHandler) RenewDomain(c *gin.Context) {
 		return
 	}
 
-	if domain.IsLifetime() {
-		c.JSON(http.StatusConflict, gin.H{"code": "domain_is_lifetime", "error": "Lifetime domains do not require renewal"})
-		return
-	}
-
 	var req struct {
-		Years      int     `json:"years"`
-		IsLifetime bool    `json:"is_lifetime"`
-		CouponCode *string `json:"coupon_code"`
+		RequestKey         string  `json:"request_key"`
+		Years              int     `json:"years"`
+		IsLifetime         bool    `json:"is_lifetime"`
+		CouponCode         *string `json:"coupon_code"`
+		CouponIDs          []uint  `json:"coupon_ids"`
+		ExpectedFinalMinor *int64  `json:"expected_final_minor"`
 	}
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
+	hash := walletIntent([]any{domain.ID, req})
+	reply := func(o *models.Order, newExpiry *time.Time) {
+		c.JSON(200, gin.H{"message": "Renewal order", "requires_payment": o.Status == "pending" && o.FinalPrice > 0, "order_id": o.ID, "order_number": o.OrderNumber, "base_price": o.BasePrice, "discount_amount": o.DiscountAmount, "final_price": o.FinalPrice, "coupon_applied": o.WalletCheckout, "years": o.Years, "new_expiry": newExpiry, "status": o.Status})
+	}
+	if prev, e := existingWalletOrder(h.db, userID, req.RequestKey, hash, false); e != nil {
+		walletFailure(c, e)
+		return
+	} else if prev != nil {
+		reply(prev, nil)
+		return
+	}
+	if domain.IsLifetime() {
+		c.JSON(http.StatusConflict, gin.H{"code": "domain_is_lifetime", "error": "Lifetime domains do not require renewal"})
+		return
+	}
+
+	if req.CouponCode != nil && *req.CouponCode != "" {
+		bad(c, 400, "Redeem codes in the coupon wallet; select coupon_ids at checkout")
+		return
+	}
+	if domain.RootDomain.IsFree && len(req.CouponIDs) > 0 {
+		bad(c, 400, "No coupon needed for a free renewal")
+		return
+	}
 	// 验证参数
 	if !req.IsLifetime && (req.Years < 1 || req.Years > 10) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Years must be between 1 and 10"})
@@ -1544,52 +1409,6 @@ func (h *DomainHandler) RenewDomain(c *gin.Context) {
 			basePrice = *domain.RootDomain.PricePerYear * float64(req.Years)
 		}
 
-		// 应用优惠券
-		var discountAmount float64
-		var couponID *uint
-		var couponCode *string
-
-		if req.CouponCode != nil && *req.CouponCode != "" {
-			var coupon models.Coupon
-			if err := h.db.Where("UPPER(code) = UPPER(?)", *req.CouponCode).First(&coupon).Error; err != nil {
-				c.JSON(http.StatusNotFound, gin.H{"error": "Coupon not found"})
-				return
-			}
-
-			// 新注册优惠码不能续费叠加（MEETLEZIDOMAIN 仅限新注册）
-			if err := couponRenewalError(&coupon); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-				return
-			}
-
-			// 验证优惠券
-			if err := h.validateCouponForOrder(&coupon, userID); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-				return
-			}
-			if err := couponScopeError(&coupon, domain.RootDomain.Domain, req.Years, req.IsLifetime); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-				return
-			}
-
-			// 应用折扣
-			if coupon.DiscountType == "percentage" && coupon.DiscountValue != nil {
-				discountAmount = basePrice * (*coupon.DiscountValue / 100.0)
-			} else if coupon.DiscountType == "fixed" && coupon.DiscountValue != nil {
-				discountAmount = math.Min(*coupon.DiscountValue, basePrice)
-			} else if coupon.DiscountType == "quota_increase" {
-				c.JSON(http.StatusBadRequest, gin.H{
-					"error": "This coupon type cannot be used for renewals",
-				})
-				return
-			}
-
-			couponID = &coupon.ID
-			couponCode = &coupon.Code
-		}
-
-		finalPrice := math.Max(0, basePrice-discountAmount)
-
 		// 生成订单号
 		orderNumber := h.generateOrderNumber()
 
@@ -1600,87 +1419,63 @@ func (h *DomainHandler) RenewDomain(c *gin.Context) {
 		}
 
 		// 创建续费订单（15分钟后过期）
-		order := &models.Order{
-			OrderNumber:    orderNumber,
-			UserID:         userID,
-			RootDomainID:   domain.RootDomainID,
-			Subdomain:      domain.Subdomain,
-			FullDomain:     domain.FullDomain,
-			DomainID:       &domain.ID,
-			Years:          years,
-			IsLifetime:     req.IsLifetime,
-			BasePrice:      basePrice,
-			DiscountAmount: discountAmount,
-			FinalPrice:     finalPrice,
-			Status:         "pending",
-			CouponID:       couponID,
-			CouponCode:     couponCode,
-			ExpiresAt:      timeutil.Now().Add(15 * time.Minute),
+		order := &models.Order{WalletRequestKey: req.RequestKey, WalletRequestHash: hash,
+			OrderNumber:  orderNumber,
+			UserID:       userID,
+			RootDomainID: domain.RootDomainID,
+			Subdomain:    domain.Subdomain,
+			FullDomain:   domain.FullDomain,
+			DomainID:     &domain.ID,
+			Years:        years,
+			IsLifetime:   req.IsLifetime,
+			BasePrice:    basePrice,
+			Status:       "pending",
+			ExpiresAt:    timeutil.Now().Add(15 * time.Minute),
 		}
 
-		if err := h.db.Create(order).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create order"})
-			return
-		}
-
-		// 如果最终价格为0或接近0（处理浮点精度问题），直接完成续费
-		if finalPrice < 0.01 {
+		var newExpiry *time.Time
+		e := h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+			if prev, e := existingWalletOrder(tx, userID, req.RequestKey, hash, true); e != nil {
+				return e
+			} else if prev != nil {
+				*order = *prev
+				return nil
+			}
+			var locked models.Domain
+			if e := tx.Clauses(rowLock).Where("id=? AND user_id=? AND status<>?", domain.ID, userID, "abuse").Take(&locked).Error; e != nil {
+				return e
+			}
+			if locked.IsLifetime() {
+				return walletErr("This domain is already lifetime")
+			}
+			if e := createWalletOrder(tx, order, req.CouponIDs, domain.RootDomain, "renewal", req.ExpectedFinalMinor, h.cfg); e != nil {
+				return e
+			}
+			if order.FinalPrice != 0 {
+				return nil
+			}
+			v := locked.ExpiresAt.AddDate(order.Years, 0, 0)
+			maxDate := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+			if v.After(maxDate) {
+				v = maxDate
+			}
+			newExpiry = &v
+			if e := tx.Model(&locked).Update("expires_at", v).Error; e != nil {
+				return e
+			}
 			now := timeutil.Now()
-			order.Status = "paid"
-			order.PaidAt = &now
-			if err := h.db.Save(order).Error; err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update order status"})
-				return
+			if e := tx.Model(order).Updates(map[string]any{"status": "paid", "paid_at": now}).Error; e != nil {
+				return e
 			}
-
-			// 更新域名过期时间
-			maxExpiry := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
-			var newExpiry time.Time
-			if req.IsLifetime {
-				// Lifetime: 设置为100年后
-				newExpiry = domain.ExpiresAt.AddDate(100, 0, 0)
-			} else {
-				newExpiry = domain.ExpiresAt.AddDate(req.Years, 0, 0)
-			}
-			if newExpiry.After(maxExpiry) {
-				newExpiry = maxExpiry
-			}
-
-			if err := h.db.Model(&domain).Update("expires_at", newExpiry).Error; err != nil {
-				fmt.Printf("Failed to update domain expires_at: %v\n", err)
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to renew domain", "details": err.Error()})
-				return
-			}
-
-			c.JSON(http.StatusOK, gin.H{
-				"message":          "Domain renewed successfully",
-				"requires_payment": false,
-				"order_id":         order.ID,
-				"order_number":     order.OrderNumber,
-				"base_price":       basePrice,
-				"discount_amount":  discountAmount,
-				"final_price":      finalPrice,
-				"coupon_applied":   couponID != nil,
-				"years":            years,
-				"new_expiry":       newExpiry,
-			})
+			return settleWallet(tx, order)
+		})
+		if e != nil {
+			walletFailure(c, e)
 			return
 		}
-
-		c.JSON(http.StatusOK, gin.H{
-			"message":          "Renewal order created successfully",
-			"requires_payment": finalPrice >= 0.01,
-			"order_id":         order.ID,
-			"order_number":     order.OrderNumber,
-			"base_price":       basePrice,
-			"discount_amount":  discountAmount,
-			"final_price":      finalPrice,
-			"coupon_applied":   couponID != nil,
-			"years":            years,
-		})
+		reply(order, newExpiry)
 		return
 	}
-
 	// 免费域名直接续费
 	maxExpiry := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 	newExpiry := domain.ExpiresAt.AddDate(req.Years, 0, 0)
@@ -1698,40 +1493,6 @@ func (h *DomainHandler) RenewDomain(c *gin.Context) {
 		"new_expiry": newExpiry,
 		"years":      req.Years,
 	})
-}
-
-// validateCouponForOrder 验证订单优惠券
-func (h *DomainHandler) validateCouponForOrder(coupon *models.Coupon, userID uint) error {
-	now := timeutil.Now()
-
-	// 检查是否激活
-	if !coupon.IsActive {
-		return fmt.Errorf("coupon is not active")
-	}
-
-	// 检查有效期
-	if now.Before(coupon.ValidFrom) {
-		return fmt.Errorf("coupon not yet valid")
-	}
-	if coupon.ValidUntil != nil && now.After(*coupon.ValidUntil) {
-		return fmt.Errorf("coupon has expired")
-	}
-
-	// 检查使用次数
-	if coupon.MaxUses > 0 && coupon.UsedCount >= coupon.MaxUses {
-		return fmt.Errorf("coupon usage limit reached")
-	}
-
-	// 如果优惠券不可重复使用，检查用户是否已使用
-	if !coupon.IsReusable {
-		var usage models.CouponUsage
-		if err := h.db.Where("coupon_id = ? AND user_id = ?", coupon.ID, userID).
-			First(&usage).Error; err == nil {
-			return fmt.Errorf("you have already used this coupon")
-		}
-	}
-
-	return nil
 }
 
 // generateOrderNumber 生成订单号

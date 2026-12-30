@@ -172,10 +172,10 @@ func reservePayment(tx *gorm.DB, id uint, kind string) error {
 func (h *PaymentHandler) reserveNative(id uint) error {
 	return h.db.Transaction(func(tx *gorm.DB) error {
 		var o models.Order
-		if e := tx.Clauses(rowLock).Select("id,status").Take(&o, id).Error; e != nil {
+		if e := tx.Clauses(rowLock).Select("id,status,expires_at").Take(&o, id).Error; e != nil {
 			return e
 		}
-		if o.Status != "pending" {
+		if o.Status != "pending" || !o.ExpiresAt.After(time.Now()) {
 			return errConflict
 		}
 		return reservePayment(tx, id, "nodeloc")
@@ -210,6 +210,24 @@ func frozen(tx *gorm.DB, o models.Order) (string, error) {
 	data, e := json.Marshal([]any{o.ID, o.UserID, o.OrderNumber, o.FullDomain, o.Subdomain, o.RootDomainID, o.Years, o.IsLifetime, o.CouponID, o.CouponCode, o.FinalPrice, o.ExpiresAt.UTC(), o.RegistrarSnapshot, renew})
 	if e != nil {
 		return "", e
+	}
+	// Preserve hashes of pre-wallet attempts (including migrated one-code orders).
+	if o.WalletCheckout && o.CouponID == nil {
+		var ls []models.OrderCouponLine
+		if e := tx.Where("order_id=? AND user_id=?", o.ID, o.UserID).Order("coupon_id").Find(&ls).Error; e != nil {
+			return "", e
+		}
+		if len(ls) == 0 {
+			return "", errConflict
+		}
+		for i := range ls {
+			ls[i].State = ""
+		}
+		rows, e := json.Marshal(ls)
+		if e != nil {
+			return "", e
+		}
+		return identity(string(data), string(rows)), nil
 	}
 	return identity(string(data)), nil
 }
@@ -264,7 +282,8 @@ func (h *PaymentHandler) AdapterMethods(c *gin.Context) {
 			bad(c, 503, "Checkout unavailable")
 			return
 		}
-		r["nodeloc"] = native && (route.Method == "" || route.Method == "nodeloc")
+		r["nodeloc_requires_whole"] = native && !wholeEnergy(o.FinalPrice)
+		r["nodeloc"] = native && wholeEnergy(o.FinalPrice) && (route.Method == "" || route.Method == "nodeloc")
 		if n == 0 && route.Method == "" && plugins.CanEncrypt(h.cfg) {
 			var ms []adapterMerchant
 			if h.db.Where("enabled=?", true).Order("id").Limit(50).Find(&ms).Error != nil {

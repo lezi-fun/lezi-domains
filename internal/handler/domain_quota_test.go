@@ -14,7 +14,7 @@ import (
 func newQuotaTestDB(t *testing.T) (*gorm.DB, *models.RootDomain) {
 	t.Helper()
 	db := newTestDB(t)
-	if err := db.AutoMigrate(&models.RootDomain{}, &models.Domain{}, &models.Coupon{}, &models.CouponUsage{}); err != nil {
+	if err := db.AutoMigrate(&models.RootDomain{}, &models.Domain{}, &models.Coupon{}, &models.CouponUsage{}, &models.CouponClaim{}, &models.OrderCouponLine{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	root := &models.RootDomain{
@@ -72,7 +72,15 @@ func quotaRouter(h *DomainHandler, userID uint) *gin.Engine {
 	r := gin.New()
 	r.Use(withUser(userID))
 	r.POST("/api/domains", h.RegisterDomain)
+	r.POST("/api/coupons/redeem", NewCouponHandler(h.db, h.cfg).Redeem)
 	return r
+}
+
+func redeemQuota(t *testing.T, r *gin.Engine, code string) {
+	t.Helper()
+	if s, b := doJSON(r, "POST", "/api/coupons/redeem", gin.H{"code": code}); s != 200 {
+		t.Fatalf("redeem %s: %d %v", code, s, b)
+	}
 }
 
 // A user already over quota must not be able to sneak in extra domains with a
@@ -88,8 +96,9 @@ func TestRegisterDomainOverQuotaSmallCouponRejected(t *testing.T) {
 	h := NewDomainHandler(db, testConfig())
 	r := quotaRouter(h, u.ID)
 
+	redeemQuota(t, r, "PLUS1")
 	code, body := doJSON(r, "POST", "/api/domains", gin.H{
-		"subdomain": "sneaky", "root_domain_id": root.ID, "coupon_code": "PLUS1",
+		"subdomain": "sneaky", "root_domain_id": root.ID,
 	})
 	if code != http.StatusForbidden || body["quota_exceeded"] != true {
 		t.Fatalf("over-quota + small coupon = %d %v, want 403 quota_exceeded", code, body)
@@ -111,8 +120,9 @@ func TestRegisterDomainOverQuotaBigCouponAllowed(t *testing.T) {
 	h := NewDomainHandler(db, testConfig())
 	r := quotaRouter(h, u.ID)
 
+	redeemQuota(t, r, "PLUS5")
 	code, body := doJSON(r, "POST", "/api/domains", gin.H{
-		"subdomain": "allowed", "root_domain_id": root.ID, "coupon_code": "PLUS5",
+		"subdomain": "allowed", "root_domain_id": root.ID,
 	})
 	if code != http.StatusOK {
 		t.Fatalf("over-quota + big coupon = %d %v, want 200", code, body)
@@ -134,19 +144,21 @@ func TestRegisterDomainAtLimitUsesCouponOnce(t *testing.T) {
 	h := NewDomainHandler(db, testConfig())
 	r := quotaRouter(h, u.ID)
 
+	redeemQuota(t, r, "ONCE")
 	code, body := doJSON(r, "POST", "/api/domains", gin.H{
-		"subdomain": "first", "root_domain_id": root.ID, "coupon_code": "ONCE",
+		"subdomain": "first", "root_domain_id": root.ID,
 	})
 	if code != http.StatusOK {
 		t.Fatalf("first use = %d %v, want 200", code, body)
 	}
 
 	// Quota is now 3 and 3 domains are held, so the same coupon must be rejected.
+	redeemQuota(t, r, "ONCE")
 	code, body = doJSON(r, "POST", "/api/domains", gin.H{
-		"subdomain": "second", "root_domain_id": root.ID, "coupon_code": "ONCE",
+		"subdomain": "second", "root_domain_id": root.ID,
 	})
-	if code != http.StatusBadRequest {
-		t.Fatalf("reuse of quota coupon = %d %v, want 400", code, body)
+	if code != http.StatusForbidden {
+		t.Fatalf("reuse of quota coupon = %d %v, want 403", code, body)
 	}
 	var count int64
 	db.Model(&models.Domain{}).Where("user_id = ?", u.ID).Count(&count)
@@ -167,8 +179,8 @@ func TestRegisterDomainUnderQuotaDoesNotConsumeCoupon(t *testing.T) {
 	code, body := doJSON(r, "POST", "/api/domains", gin.H{
 		"subdomain": "freeone", "root_domain_id": root.ID, "coupon_code": "SPARE",
 	})
-	if code != http.StatusOK {
-		t.Fatalf("under quota = %d %v, want 200", code, body)
+	if code != http.StatusBadRequest {
+		t.Fatalf("direct unclaimed code = %d %v, want 400", code, body)
 	}
 	var fresh models.User
 	db.First(&fresh, u.ID)

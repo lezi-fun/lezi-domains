@@ -10,6 +10,7 @@ import { SharedText, useDomainPreview } from '@/components/shared-element'
 import { isLifetime } from '@/lib/api'
 import { LifetimeLabel } from '@/components/lifetime-label'
 
+import { CouponChooser,walletError } from './CouponWallet'
 import { Fragment, useEffect, useRef } from 'react'
 import Link from '@/components/route-link'
 import { observer } from 'mobx-react-lite'
@@ -134,9 +135,9 @@ const DomainPortfolio = observer(function DomainPortfolio() {
   // Renew
   const renewYears = useBox(1)
   const renewIsLifetime = useBox(false)
-  const renewCouponCode = useBox('')
+  const renewCouponIDs = useBox([])
+  const renewSeq=useRef(0),lastRenewRequest=useRef(null)
   const renewCouponApplying = useBox(false)
-  const renewCouponApplied = useBox(false)
   const renewCouponError = useBox('')
   const renewPriceData = useBox(null)
 
@@ -334,21 +335,8 @@ const DomainPortfolio = observer(function DomainPortfolio() {
     }
   }
 
-  // Watch renewYears changes to reset coupon
-  useWatch(renewYears, () => {
-    // Reset coupon state when years change
-    renewCouponApplied.value = false
-    renewCouponError.value = ''
-    renewPriceData.value = null
-  })
-
-  // Watch renewIsLifetime changes to reset coupon
-  useWatch(renewIsLifetime, () => {
-    // Reset coupon state when lifetime toggle changes
-    renewCouponApplied.value = false
-    renewCouponError.value = ''
-    renewPriceData.value = null
-  })
+  useWatch(renewYears,()=>{if(showRenewModal.value) applyRenewCoupon()})
+  useWatch(renewIsLifetime,()=>{if(showRenewModal.value) applyRenewCoupon()})
   useMount(async () => {
     await fetchDomains()
     await fetchCpAccounts()
@@ -612,7 +600,9 @@ const DomainPortfolio = observer(function DomainPortfolio() {
     selectedDomain.value = domain
     renewYears.value = 1
     renewIsLifetime.value = false
+    renewCouponIDs.value=[]
     showRenewModal.value = true
+    applyRenewCoupon()
   }
   const calculateNewExpiry = (currentExpiry, years) => {
     if (renewIsLifetime.value) {
@@ -636,11 +626,19 @@ const DomainPortfolio = observer(function DomainPortfolio() {
         is_lifetime: renewIsLifetime.value,
       }
 
-      // 添加优惠券参数（如果有）
-      if (renewCouponCode.value && renewCouponCode.value.trim() !== '') {
-        payload.coupon_code = renewCouponCode.value.trim()
+      if(!selectedDomain.value?.root_domain?.is_free){
+        if(renewCouponApplying.value||!renewPriceData.value)return
+        payload.coupon_ids=[...renewCouponIDs.value]
+        payload.expected_final_minor=Math.round(renewPriceData.value.final_price*100)
+      }
+      if(!selectedDomain.value?.root_domain?.is_free){
+        const intent=JSON.stringify([selectedDomain.value.id,payload])
+        if(lastRenewRequest.current?.intent!==intent)lastRenewRequest.current={intent,key:globalThis.crypto?.randomUUID?.()}
+        payload.request_key=lastRenewRequest.current.key
       }
       const response = await axios.post(`/api/domains/${selectedDomain.value.id}/renew`, payload)
+      lastRenewRequest.current=null
+      if(response.data.status&& !['pending','paid'].includes(response.data.status))throw new Error('Order is no longer pending')
 
       // 如果返回了订单ID，说明创建了订单（付费域名）
       if (response.data.order_id) {
@@ -677,8 +675,8 @@ const DomainPortfolio = observer(function DomainPortfolio() {
     selectedDomain.value = null
     renewYears.value = 1
     renewIsLifetime.value = false
-    renewCouponCode.value = ''
-    renewCouponApplied.value = false
+    ++renewSeq.current
+    renewCouponIDs.value = []
     renewCouponError.value = ''
     renewCouponApplying.value = false
     renewPriceData.value = null
@@ -700,41 +698,14 @@ const DomainPortfolio = observer(function DomainPortfolio() {
     })
   }
   const applyRenewCoupon = async () => {
-    if (!renewCouponCode.value || !selectedDomain.value) return
-    // MEETLEZIDOMAIN 仅限新注册，续费不可叠加（后端同样拦截）
-    if (renewCouponCode.value.trim().toUpperCase() === 'MEETLEZIDOMAIN') {
-      renewCouponApplied.value = false
-      renewPriceData.value = null
-      renewCouponError.value = '优惠码 MEETLEZIDOMAIN 仅限新注册使用，不能用于域名续费叠加'
-      return
-    }
-    renewCouponApplying.value = true
-    renewCouponError.value = ''
-    renewCouponApplied.value = false
-    try {
-      const response = await axios.post('/api/orders/calculate', {
-        root_domain_id: selectedDomain.value.root_domain_id,
-        years: renewIsLifetime.value ? 0 : renewYears.value,
-        is_lifetime: renewIsLifetime.value,
-        coupon_code: renewCouponCode.value,
-      })
-      renewPriceData.value = response.data
-      if (response.data.coupon_applied) {
-        renewCouponApplied.value = true
-        toast.success(t('coupon.applySuccess'))
-      } else if (response.data.coupon_error) {
-        // 使用后端返回的详细错误信息，并转换时间为本地时间
-        renewCouponError.value = convertTimeInErrorMessage(response.data.coupon_error)
-      } else {
-        renewCouponError.value = t('domains.cannotApplyToRenewal')
-      }
-    } catch (error) {
-      const errorMsg = error.response?.data?.error || t('coupon.applyFailed')
-      renewCouponError.value = convertTimeInErrorMessage(errorMsg)
-      renewPriceData.value = null
-    } finally {
-      renewCouponApplying.value = false
-    }
+    const seq=++renewSeq.current, d=selectedDomain.value
+    renewPriceData.value=null;renewCouponError.value=''
+    if(!d||d.root_domain?.is_free){renewCouponApplying.value=false;return}
+    renewCouponApplying.value=true
+    try{const {data}=await axios.post('/api/orders/calculate',{root_domain_id:d.root_domain_id,domain_id:d.id,scene:'renewal',years:renewIsLifetime.value?0:renewYears.value,is_lifetime:renewIsLifetime.value,coupon_ids:[...renewCouponIDs.value]})
+      if(seq===renewSeq.current)renewPriceData.value=data
+    }catch(e){if(seq===renewSeq.current)renewCouponError.value=walletError(e.response?.data?.error,locale.value.startsWith('zh'))||t('coupon.applyFailed')}
+    finally{if(seq===renewSeq.current)renewCouponApplying.value=false}
   }
 
   // Transfer Domain
@@ -2250,49 +2221,8 @@ const DomainPortfolio = observer(function DomainPortfolio() {
               ) : null}
               {selectedDomain.value.root_domain && !selectedDomain.value.root_domain.is_free ? (
                 <div className="mt-5 y-field">
-                  <span className="y-field-label">
-                    {t('uiDomains.couponLabel')}{' '}
-                    <span className="font-normal text-y-faint">({t('uiDomains.optional')})</span>
-                  </span>
-                  <div className="join w-full">
-                    <input
-                      type="text"
-                      placeholder={t('coupon.enterCode')}
-                      aria-label={t('uiDomains.couponLabel')}
-                      autoComplete="off"
-                      autoCapitalize="off"
-                      spellCheck="false"
-                      value={renewCouponCode.value ?? ''}
-                      onKeyUp={($event) => {
-                        if ($event.key !== 'Enter') return
-                        applyRenewCoupon($event)
-                      }}
-                      onChange={($event) => {
-                        renewCouponCode.value = $event.currentTarget.value
-                      }}
-                      className="input input-bordered join-item min-w-0 flex-1 font-mono"
-                    />
-                    <button
-                      type="button"
-                      disabled={!renewCouponCode.value || renewCouponApplying.value}
-                      onClick={applyRenewCoupon}
-                      className="btn btn-outline join-item"
-                    >
-                      {renewCouponApplying.value ? (
-                        <span className="loading loading-spinner loading-xs" />
-                      ) : (
-                        <span>{t('coupon.apply')}</span>
-                      )}
-                    </button>
-                  </div>
-                  {renewCouponError.value ? (
-                    <p className="text-xs text-y-danger-text">{renewCouponError.value}</p>
-                  ) : null}
-                  {renewCouponApplied.value ? (
-                    <p className="flex items-center gap-1 text-xs text-y-mint-text">
-                      <Check size={14} strokeWidth={2} /> {t('order.couponApplied')}
-                    </p>
-                  ) : null}
+                  {showRenewModal.value&&<CouponChooser ids={[...renewCouponIDs.value]} onChange={v=>{renewCouponIDs.value=v;applyRenewCoupon()}} root={selectedDomain.value.root_domain} scene="renewal" years={Number(renewYears.value)} life={renewIsLifetime.value} busy={submitting.value}/>}
+                  {renewCouponError.value&&<p role="alert" className="text-xs text-y-danger-text">{renewCouponError.value}</p>}
                 </div>
               ) : null}
               {selectedDomain.value.root_domain && !selectedDomain.value.root_domain.is_free ? (
@@ -2330,7 +2260,7 @@ const DomainPortfolio = observer(function DomainPortfolio() {
                 </button>
                 <button
                   type="button"
-                  disabled={submitting.value}
+                  disabled={submitting.value||(!selectedDomain.value?.root_domain?.is_free&&(renewCouponApplying.value||!renewPriceData.value))}
                   onClick={renewDomain}
                   className="btn btn-primary"
                 >

@@ -36,6 +36,7 @@ func NewOrderHandler(db *gorm.DB, cfg *config.Config) *OrderHandler {
 // CalculatePrice 计算价格
 func (h *OrderHandler) CalculatePrice(c *gin.Context) {
 	var req models.OrderCalculateRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -48,12 +49,16 @@ func (h *OrderHandler) CalculatePrice(c *gin.Context) {
 		return
 	}
 
-	if !allowNewOrder(c, h.db, h.cfg, &rootDomain) {
+	if req.Scene != "renewal" && !allowNewOrder(c, h.db, h.cfg, &rootDomain) {
 		return
 	}
 
 	// 检查是否为免费域名
 	if rootDomain.IsFree {
+		if len(req.CouponIDs) > 0 || req.CouponCode != nil && *req.CouponCode != "" {
+			bad(c, 400, "No discount coupon is needed for a free domain")
+			return
+		}
 		c.JSON(http.StatusOK, models.PriceCalculationResponse{
 			BasePrice:      0,
 			DiscountAmount: 0,
@@ -79,60 +84,51 @@ func (h *OrderHandler) CalculatePrice(c *gin.Context) {
 		basePrice = *rootDomain.PricePerYear * float64(req.Years)
 	}
 
-	// 应用优惠券（如果有）
-	var discountAmount float64
-	var coupon *models.Coupon
-	var couponType *string
-	var couponError *string
-
+	uid, ok := middleware.GetUserID(c)
+	if !ok {
+		bad(c, 401, "Unauthorized")
+		return
+	}
 	if req.CouponCode != nil && *req.CouponCode != "" {
-		if err := h.db.Where("UPPER(code) = UPPER(?)", *req.CouponCode).First(&coupon).Error; err == nil {
-			fmt.Printf("[DEBUG] Coupon found: code=%s, type=%s, is_active=%v, discount_value=%v\n",
-				coupon.Code, coupon.DiscountType, coupon.IsActive, coupon.DiscountValue)
-
-			// 验证优惠券
-			if err := h.validateCoupon(coupon, 0); err == nil {
-				if err := couponScopeError(coupon, rootDomain.Domain, req.Years, req.IsLifetime); err != nil {
-					errMsg := err.Error()
-					couponError = &errMsg
-					couponType = &coupon.DiscountType
-				} else
-				// 只应用 percentage 和 fixed 类型的优惠券
-				if coupon.DiscountType == "percentage" && coupon.DiscountValue != nil {
-					discountAmount = basePrice * (*coupon.DiscountValue / 100.0)
-					fmt.Printf("[DEBUG] Applied percentage discount: %.2f%%\n", *coupon.DiscountValue)
-				} else if coupon.DiscountType == "fixed" && coupon.DiscountValue != nil {
-					discountAmount = math.Min(*coupon.DiscountValue, basePrice)
-					fmt.Printf("[DEBUG] Applied fixed discount: %.2f\n", *coupon.DiscountValue)
-				} else {
-					errMsg := fmt.Sprintf("Coupon type '%s' cannot be applied in checkout. Only 'percentage' and 'fixed' discount coupons are valid for domain orders. This coupon may be for account quota increase.", coupon.DiscountType)
-					couponError = &errMsg
-					fmt.Printf("[DEBUG] %s\n", errMsg)
-				}
-				couponType = &coupon.DiscountType
-			} else {
-				errMsg := err.Error()
-				couponError = &errMsg
-				fmt.Printf("[DEBUG] Coupon validation failed: %v\n", err)
-			}
-		} else {
-			errMsg := fmt.Sprintf("Coupon code '%s' not found", *req.CouponCode)
-			couponError = &errMsg
-			fmt.Printf("[DEBUG] Coupon not found: %s\n", *req.CouponCode)
+		bad(c, 400, "Redeem codes in the coupon wallet; select coupon_ids at checkout")
+		return
+	}
+	scene := req.Scene
+	if scene == "" {
+		scene = "registration"
+	}
+	if scene != "registration" && scene != "renewal" {
+		bad(c, 400, "Unknown coupon scenario")
+		return
+	}
+	if scene == "renewal" {
+		var d models.Domain
+		if req.DomainID == 0 || h.db.Select("id").Where("id=? AND user_id=? AND root_domain_id=?", req.DomainID, uid, rootDomain.ID).Take(&d).Error != nil {
+			bad(c, 404, "Domain not found")
+			return
 		}
 	}
-
-	finalPrice := math.Max(0, basePrice-discountAmount)
-
-	c.JSON(http.StatusOK, models.PriceCalculationResponse{
-		BasePrice:      basePrice,
-		DiscountAmount: discountAmount,
-		FinalPrice:     finalPrice,
-		CouponApplied:  discountAmount > 0,
-		CouponCode:     req.CouponCode,
-		CouponType:     couponType,
-		CouponError:    couponError,
-	})
+	if !req.IsLifetime && req.Years < 1 {
+		bad(c, 400, "Years must be between 1 and 10")
+		return
+	}
+	base := int64(math.Round(basePrice * 100))
+	if base < 0 || base > 9999999999 {
+		bad(c, 400, "Invalid price")
+		return
+	}
+	lines, rem, e := calculateWallet(h.db.WithContext(c.Request.Context()), uid, req.CouponIDs, &rootDomain, scene, req.Years, req.IsLifetime, base, false)
+	if e != nil {
+		walletFailure(c, e)
+		return
+	}
+	if len(lines) > 0 {
+		if e := compatibleWalletPayment(h.db, h.cfg, rem); e != nil {
+			walletFailure(c, e)
+			return
+		}
+	}
+	c.JSON(200, models.PriceCalculationResponse{BasePrice: float64(base) / 100, FinalPrice: float64(rem) / 100, DiscountAmount: float64(base-rem) / 100, CouponApplied: len(lines) > 0, Coupons: lines})
 }
 
 // CreateOrder 创建订单
@@ -157,6 +153,14 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	hash := walletIntent(req)
+	if prev, e := existingWalletOrder(h.db, userID, req.RequestKey, hash, false); e != nil {
+		walletFailure(c, e)
+		return
+	} else if prev != nil {
+		c.JSON(200, gin.H{"order": prev.ToResponse(), "replayed": true})
 		return
 	}
 	if req.InitialNS != nil {
@@ -235,46 +239,14 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 		basePrice = *rootDomain.PricePerYear * float64(req.Years)
 	}
 
-	// 应用优惠券
-	var discountAmount float64
-	var couponID *uint
-	var couponCode *string
-
 	if req.CouponCode != nil && *req.CouponCode != "" {
-		var coupon models.Coupon
-		if err := h.db.Where("UPPER(code) = UPPER(?)", *req.CouponCode).First(&coupon).Error; err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": "Coupon not found"})
-			return
-		}
-
-		// 验证优惠券
-		if err := h.validateCoupon(&coupon, userID); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		if err := couponScopeError(&coupon, rootDomain.Domain, req.Years, req.IsLifetime); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-
-		// 应用折扣
-		if coupon.DiscountType == "percentage" && coupon.DiscountValue != nil {
-			discountAmount = basePrice * (*coupon.DiscountValue / 100.0)
-		} else if coupon.DiscountType == "fixed" && coupon.DiscountValue != nil {
-			discountAmount = math.Min(*coupon.DiscountValue, basePrice)
-		} else if coupon.DiscountType == "quota_increase" {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "This coupon type should be applied through the regular coupon endpoint",
-			})
-			return
-		}
-
-		couponID = &coupon.ID
-		couponCode = &coupon.Code
+		bad(c, 400, "Redeem codes in the coupon wallet; select coupon_ids at checkout")
+		return
 	}
-
-	finalPrice := math.Max(0, basePrice-discountAmount)
-
+	if !req.IsLifetime && req.Years < 1 {
+		bad(c, 400, "Years must be between 1 and 10")
+		return
+	}
 	// 设置年数：如果是lifetime，使用100年满足数据库约束
 	years := req.Years
 	if req.IsLifetime {
@@ -283,29 +255,31 @@ func (h *OrderHandler) CreateOrder(c *gin.Context) {
 
 	// 创建订单（15分钟后过期）
 	order := &models.Order{
-		RegistrarSnapshot: registrarSnapshot,
-		OrderNumber:       orderNumber,
-		UserID:            userID,
-		Subdomain:         req.Subdomain,
-		RootDomainID:      req.RootDomainID,
-		FullDomain:        fullDomain,
-		Years:             years,
-		IsLifetime:        req.IsLifetime,
-		BasePrice:         basePrice,
-		DiscountAmount:    discountAmount,
-		FinalPrice:        finalPrice,
-		CouponID:          couponID,
-		CouponCode:        couponCode,
-		Status:            "pending",
-		ExpiresAt:         timeutil.Now().Add(15 * time.Minute),
+		WalletRequestKey: req.RequestKey, WalletRequestHash: hash, RegistrarSnapshot: registrarSnapshot,
+		OrderNumber:  orderNumber,
+		UserID:       userID,
+		Subdomain:    req.Subdomain,
+		RootDomainID: req.RootDomainID,
+		FullDomain:   fullDomain,
+		Years:        years,
+		IsLifetime:   req.IsLifetime,
+		BasePrice:    basePrice,
+		Status:       "pending",
+		ExpiresAt:    timeutil.Now().Add(15 * time.Minute),
 	}
 
-	if err := h.db.WithContext(c.Request.Context()).Create(order).Error; err != nil {
-		fmt.Printf("Failed to create order: %v\n", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to create order: %v", err)})
+	if e := h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		if prev, e := existingWalletOrder(tx, userID, req.RequestKey, hash, true); e != nil {
+			return e
+		} else if prev != nil {
+			*order = *prev
+			return nil
+		}
+		return createWalletOrder(tx, order, req.CouponIDs, &rootDomain, "registration", req.ExpectedFinalMinor, h.cfg)
+	}); e != nil {
+		walletFailure(c, e)
 		return
 	}
-
 	// 预加载关联数据
 	h.db.Preload("RootDomain").First(order, order.ID)
 
@@ -412,13 +386,38 @@ func (h *OrderHandler) CancelOrder(c *gin.Context) {
 		return
 	}
 
-	// 更新状态
-	order.Status = "cancelled"
-	if r := h.db.Model(&models.Order{}).Where("id=? AND status IN ?", order.ID, []string{"pending", "expired"}).Update("status", "cancelled"); r.Error != nil || r.RowsAffected != 1 {
-		c.JSON(http.StatusConflict, gin.H{"error": "Order status changed; refresh before cancelling"})
+	e := h.db.Transaction(func(tx *gorm.DB) error {
+		if e := tx.Clauses(rowLock).Where("id=? AND user_id=?", order.ID, userID).Take(&order).Error; e != nil {
+			return e
+		}
+		if order.Status != "pending" && order.Status != "expired" {
+			return walletErr("Order status changed; refresh before cancelling")
+		}
+		if order.WalletCheckout {
+			var n int64
+			if e := tx.Model(&adapterRoute{}).Where("order_id=?", order.ID).Count(&n).Error; e != nil {
+				return e
+			}
+			if n == 0 {
+				// Pre-adapter native attempts may have a payment but no adapter route.
+				if e := tx.Model(&models.Payment{}).Where("order_id=? AND status NOT IN ?", order.ID, []string{"failed", "refunded"}).Count(&n).Error; e != nil {
+					return e
+				}
+			}
+			if n > 0 {
+				return walletErr("Payment already initiated; confirm the result before cancelling")
+			}
+		}
+		if e := tx.Model(&order).Update("status", "cancelled").Error; e != nil {
+			return e
+		}
+		order.Status = "cancelled"
+		return releaseSafe(tx, &order)
+	})
+	if e != nil {
+		walletFailure(c, e)
 		return
 	}
-
 	c.JSON(http.StatusOK, gin.H{
 		"message": "Order cancelled successfully",
 		"order":   order.ToResponse(),
@@ -437,44 +436,6 @@ func (h *OrderHandler) CleanupExpiredOrders() error {
 
 	if result.RowsAffected > 0 {
 		fmt.Printf("Cleaned up %d expired orders\n", result.RowsAffected)
-	}
-
-	return nil
-}
-
-// validateCoupon 验证优惠券
-func (h *OrderHandler) validateCoupon(coupon *models.Coupon, userID uint) error {
-	now := timeutil.Now()
-
-	// 检查是否激活
-	if !coupon.IsActive {
-		return fmt.Errorf("Coupon is not active. This coupon has been disabled by administrator")
-	}
-
-	// 检查有效期
-	if now.Before(coupon.ValidFrom) {
-		return fmt.Errorf("Coupon is not yet valid. This coupon will be available after %s",
-			coupon.ValidFrom.Format(time.RFC3339))
-	}
-	if coupon.ValidUntil != nil && now.After(*coupon.ValidUntil) {
-		return fmt.Errorf("Coupon has expired on %s",
-			coupon.ValidUntil.Format(time.RFC3339))
-	}
-
-	// 检查使用次数
-	if coupon.MaxUses > 0 && coupon.UsedCount >= coupon.MaxUses {
-		return fmt.Errorf("Coupon usage limit reached (%d/%d uses)",
-			coupon.UsedCount, coupon.MaxUses)
-	}
-
-	// 对于不可重复使用的优惠券，检查用户是否已使用
-	if userID > 0 && !coupon.IsReusable {
-		var usage models.CouponUsage
-		if err := h.db.Where("coupon_id = ? AND user_id = ?", coupon.ID, userID).
-			First(&usage).Error; err == nil {
-			return fmt.Errorf("You have already used this coupon on %s. This coupon can only be used once per user",
-				usage.UsedAt.Format(time.RFC3339))
-		}
 	}
 
 	return nil

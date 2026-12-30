@@ -4,6 +4,8 @@
 
 > 本项目基于 [nodeloc/yunamo](https://github.com/nodeloc/yunamo)（MIT 许可证）改造，保留原版权声明；品牌改为乐子Domain、默认后缀 feok.uk，支持多节点 PowerDNS 在线签名与保留名黑名单。
 
+- [优惠券中心：兑换、叠加规则、使用次数与结账](docs/coupon-wallet.md)
+
 ## 架构
 
 - **后端**：Go（Gin + GORM），PostgreSQL + Redis

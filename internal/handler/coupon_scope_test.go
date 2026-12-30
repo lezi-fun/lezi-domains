@@ -65,7 +65,7 @@ func TestCouponRenewalMeetLeziDomain(t *testing.T) {
 // 续费用 MEETLEZIDOMAIN 被拒且到期不变、不建单；其他码续费与新注册用码仍可。
 func TestRenewalMeetCouponRejectedNewRegistrationAllowed(t *testing.T) {
 	db := newTestDB(t)
-	if err := db.AutoMigrate(&models.RootDomain{}, &models.Domain{}, &models.Coupon{}, &models.CouponUsage{}, &models.Order{}); err != nil {
+	if err := db.AutoMigrate(&models.RootDomain{}, &models.Domain{}, &models.Coupon{}, &models.CouponUsage{}, &models.CouponClaim{}, &models.OrderCouponLine{}, &models.Order{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	price, lifetime := 50.0, 500.0
@@ -92,6 +92,7 @@ func TestRenewalMeetCouponRejectedNewRegistrationAllowed(t *testing.T) {
 	if err := db.Create(domain).Error; err != nil {
 		t.Fatalf("create domain: %v", err)
 	}
+	ids := map[string]uint{}
 	for _, tc := range []struct {
 		code  string
 		value float64
@@ -104,6 +105,10 @@ func TestRenewalMeetCouponRejectedNewRegistrationAllowed(t *testing.T) {
 		if err := db.Create(c).Error; err != nil {
 			t.Fatalf("create coupon %s: %v", tc.code, err)
 		}
+		ids[tc.code] = c.ID
+		if err := db.Create(&models.CouponClaim{UserID: owner.ID, CouponID: c.ID, ClaimedAt: time.Now()}).Error; err != nil {
+			t.Fatal(err)
+		}
 		// GORM skips zero-value bools with defaults; force the flags on.
 		db.Model(c).Updates(map[string]interface{}{"is_active": true, "is_reusable": true})
 	}
@@ -115,7 +120,7 @@ func TestRenewalMeetCouponRejectedNewRegistrationAllowed(t *testing.T) {
 
 	// 续费叠加：拒绝、到期不变、无订单
 	code, body := doJSON(r, "POST", fmt.Sprintf("/domains/%d/renew", domain.ID),
-		gin.H{"years": 4, "coupon_code": "MEETLEZIDOMAIN"})
+		gin.H{"years": 4, "coupon_ids": []uint{ids["MEETLEZIDOMAIN"]}})
 	if code != http.StatusBadRequest {
 		t.Fatalf("renew with MEETLEZIDOMAIN = %d %v, want 400", code, body)
 	}
@@ -134,7 +139,7 @@ func TestRenewalMeetCouponRejectedNewRegistrationAllowed(t *testing.T) {
 
 	// 其他优惠码续费仍可（建待付单）
 	code, body = doJSON(r, "POST", fmt.Sprintf("/domains/%d/renew", domain.ID),
-		gin.H{"years": 4, "coupon_code": "RENEW10"})
+		gin.H{"years": 4, "coupon_ids": []uint{ids["RENEW10"]}})
 	if code != http.StatusOK || body["final_price"] != 190.0 {
 		t.Fatalf("renew with RENEW10 = %d %v, want 200 final 190", code, body)
 	}
@@ -142,7 +147,7 @@ func TestRenewalMeetCouponRejectedNewRegistrationAllowed(t *testing.T) {
 	// 新注册仍可用 MEETLEZIDOMAIN（4 年全免）
 	code, body = doJSON(r, "POST", "/orders", gin.H{
 		"subdomain": "fresh", "root_domain_id": root.ID, "years": 4,
-		"coupon_code": "MEETLEZIDOMAIN",
+		"coupon_ids": []uint{ids["MEETLEZIDOMAIN"]},
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("new registration with MEETLEZIDOMAIN = %d %v, want 201", code, body)
