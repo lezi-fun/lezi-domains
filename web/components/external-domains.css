@@ -118,3 +118,4 @@
   .hosted-details .domain-heading:has(.hosted-remove-button) {grid-template-columns:minmax(0,1fr)}
   .hosted-details .hosted-remove-button {justify-self:start}
 }
+.delegation-recheck {min-height:28px;padding:2px 12px;font-size:12px}

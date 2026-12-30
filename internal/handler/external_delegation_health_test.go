@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"opendomain/internal/models"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -205,25 +206,25 @@ func TestExternalDelegationCacheIsolation(t *testing.T) {
 		runs++
 		return delegationHealth{State: "healthy", Expected: []string{"ns.example.net"}}
 	}
-	initial := cache.run(context.Background(), "owner1/zone1", 1, probe)
+	initial := cache.run(context.Background(), "owner1/zone1", 1, false, probe)
 	if initial.State != "healthy" || initial.CheckedAt == nil || runs != 1 {
 		t.Fatal(initial, runs)
 	}
-	if x := cache.run(context.Background(), "owner1/zone1", 1, probe); x.State != "healthy" || runs != 1 {
+	if x := cache.run(context.Background(), "owner1/zone1", 1, false, probe); x.State != "healthy" || runs != 1 {
 		t.Fatal(x, runs)
 	}
-	if x := cache.run(context.Background(), "owner1/zone2", 1, probe); x.Reason != "busy" || runs != 1 {
+	if x := cache.run(context.Background(), "owner1/zone2", 1, false, probe); x.Reason != "busy" || runs != 1 {
 		t.Fatal(x, runs)
 	}
 	now = now.Add(4 * time.Second)
-	if x := cache.run(context.Background(), "owner2/zone1", 2, func() delegationHealth {
+	if x := cache.run(context.Background(), "owner2/zone1", 2, false, func() delegationHealth {
 		runs++
 		return delegationHealth{State: "unknown", Reason: "parent_unreachable"}
 	}); x.State != "unknown" || x.CheckedAt == nil || runs != 2 {
 		t.Fatal(x, runs)
 	}
-	now = now.Add(11 * time.Minute)
-	if x := cache.run(context.Background(), "owner1/zone1", 1, func() delegationHealth {
+	now = now.AddDate(0, 1, 1)
+	if x := cache.run(context.Background(), "owner1/zone1", 1, false, func() delegationHealth {
 		runs++
 		return delegationHealth{State: "needs_attention", Reason: "parent_mismatch"}
 	}); x.State != "needs_attention" || runs != 3 {
@@ -231,13 +232,13 @@ func TestExternalDelegationCacheIsolation(t *testing.T) {
 	}
 	now = now.Add(4 * time.Second)
 	checking := func() delegationHealth {
-		x := cache.run(context.Background(), "owner3/zone1", 3, probe)
+		x := cache.run(context.Background(), "owner3/zone1", 3, false, probe)
 		if x.State != "checking" || runs != 3 {
 			t.Fatal("duplicate DNS check", x, runs)
 		}
 		return delegationHealth{State: "unknown"}
 	}
-	cache.run(context.Background(), "owner3/zone1", 3, checking)
+	cache.run(context.Background(), "owner3/zone1", 3, false, checking)
 }
 
 func TestExternalDelegationWireTCP(t *testing.T) {
@@ -293,5 +294,27 @@ func TestExternalDelegationWireTCP(t *testing.T) {
 				t.Fatal(fault, err)
 			}
 		})
+	}
+}
+
+func TestStoredDelegationHealthMonthlyThrottle(t *testing.T) {
+	checked := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	z := models.ExternalDomain{
+		DelegationCheckedAt: &checked, DelegationState: "healthy",
+		DelegationExpected: `["alpha.feok.uk","bravo.feok.uk"]`,
+	}
+	// Within one month: served from storage, next check is one month out.
+	stored, ok := storedDelegationHealth(z, checked.AddDate(0, 0, 29))
+	if !ok || !stored.FromCache || stored.State != "healthy" ||
+		!stored.NextCheckAt.Equal(checked.AddDate(0, 1, 0)) || len(stored.Expected) != 2 {
+		t.Fatal(stored, ok)
+	}
+	// At/after one month: must probe again.
+	if _, ok := storedDelegationHealth(z, checked.AddDate(0, 1, 0)); ok {
+		t.Fatal("expired result still served")
+	}
+	// Never checked: must probe.
+	if _, ok := storedDelegationHealth(models.ExternalDomain{}, checked); ok {
+		t.Fatal("empty result served")
 	}
 }

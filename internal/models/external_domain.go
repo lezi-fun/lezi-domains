@@ -16,8 +16,15 @@ type ExternalDomain struct {
 	RemovalNameservers string     `gorm:"type:text;not null;default:''" json:"-"`
 	RemovalRevision    string     `gorm:"size:64;not null;default:''" json:"-"`
 	RemovalStartedAt   *time.Time `json:"-"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
+	// Delegation health is probed at most once a month from the UI; the
+	// last result is persisted so reopening the page does not re-probe.
+	DelegationCheckedAt *time.Time `json:"-"`
+	DelegationState     string     `gorm:"size:32;not null;default:''" json:"-"`
+	DelegationReason    string     `gorm:"size:64;not null;default:''" json:"-"`
+	DelegationExpected  string     `gorm:"type:text;not null;default:''" json:"-"`
+	DelegationObserved  string     `gorm:"type:text;not null;default:''" json:"-"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 type ExternalDomainClaim struct {
 	ID           uint      `gorm:"primaryKey" json:"id"`

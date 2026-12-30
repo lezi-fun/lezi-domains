@@ -171,7 +171,7 @@ function HostedDelegation({zone,t,authority,loading,failed}:{zone:Zone;t:Transla
   useEffect(()=>setShowDelegation(new URLSearchParams(window.location.search).get('setup')==='1'),[zone.id])
   const ns = failed ? [] : authority?.nameservers ?? []
   const delegation = authority?.domain?.delegation_target ?? zone.delegation_target
-  const {health,healthy,requesting}=useHostedDelegation(zone.id,ns)
+  const {health,healthy,requesting,recheck}=useHostedDelegation(zone.id,ns)
   useEffect(()=>{
     if(healthy&&!previousHealthy.current){setShowDelegation(false);previousHealthy.current=true}
     else if(!healthy&&previousHealthy.current&&!loading&&!requesting&&health&&health.state!=='checking'&&health.state!=='healthy'){
@@ -189,12 +189,13 @@ function HostedDelegation({zone,t,authority,loading,failed}:{zone:Zone;t:Transla
     parent_unreachable:t('部分父区权威服务器暂时无法核对。','Some parent nameservers could not be checked.'),
     child_unreachable:t('部分本站权威服务器暂未返回确认的 SOA/NS。','Some target nameservers did not return confirmed SOA/NS answers.'),
     child_mismatch:t('本站权威服务器公布的 NS 尚不一致。','The target authoritative NS sets are not yet consistent.'),
-    child_serial_mismatch:t('本站权威服务器的 SOA 序号尚不一致，等待同步后自动复查。','The target SOA serials differ. We will check again after synchronization.'),
+    child_serial_mismatch:t('本站权威服务器的 SOA 序号尚不一致，等待同步后可手动复查。','The target SOA serials differ. Recheck manually after synchronization.'),
     local_zone_unconfirmed:t('尚未核对本站权威区域的配置。','The hosted authoritative zone could not be confirmed.'),
-    network:t('暂时无法取得委派检查结果，会自动重试。','The check is temporarily unavailable and will retry.'),
-    busy:t('检查服务暂时繁忙，会自动重试。','The check service is busy and will retry.'),
+    network:t('暂时无法取得委派检查结果。','The check result is temporarily unavailable.'),
+    busy:t('检查服务暂时繁忙，稍后手动复查。','The check service is busy; recheck manually in a moment.'),
   } as Record<string,string>)[health?.reason||'']
   const checked=health?.checked_at&&!Number.isNaN(Date.parse(health.checked_at))?new Date(health.checked_at):undefined
+  const nextCheck=health?.next_check_at&&!Number.isNaN(Date.parse(health.next_check_at))?new Date(health.next_check_at):undefined
   return <details className="panel hosted-delegation" data-healthy={healthy||undefined} open={showDelegation} onToggle={e=>setShowDelegation(e.currentTarget.open)}>
     <summary>
       <span className="hosted-delegation-title">{t('委派与权威服务器','Delegation and nameservers')}</span>
@@ -216,7 +217,9 @@ function HostedDelegation({zone,t,authority,loading,failed}:{zone:Zone;t:Transla
       {delegation==='parent_dns'&&<p className="ext-hint">{t('委派名称：','Delegation owner: ')}<strong>{zone.name}.</strong></p>}
       <div className="ext-ns">{ns.map(n=><code key={n}>{n}</code>)}</div>
     </>}
-    <p className="delegation-last"><span>{t('页面打开时会自动复查，不会修改 DNS 记录。','Automatically rechecks while this page is visible. DNS records are never changed.')}</span>
-      {checked&&matches&&<time dateTime={checked.toISOString()}>{t('最近核对：','Last checked: ')}{checked.toLocaleString()}</time>}</p>
+    <p className="delegation-last"><span>{t('核对结果保留一个月，期间打开页面不再重复核对；不会修改 DNS 记录。','The result is kept for one month; reopening this page does not recheck. DNS records are never changed.')}</span>
+      {checked&&matches&&<time dateTime={checked.toISOString()}>{t('最近核对：','Last checked: ')}{checked.toLocaleString()}</time>}
+      {checked&&nextCheck&&matches&&<time dateTime={nextCheck.toISOString()}>{t('下次核对：','Next check: ')}{nextCheck.toLocaleString()}</time>}
+      <button className="button button-quiet delegation-recheck" type="button" disabled={requesting||loading} onClick={recheck}>{requesting?t('正在核对…','Checking…'):t('立即复查','Recheck now')}</button></p>
   </details>
 }
