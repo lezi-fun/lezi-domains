@@ -237,7 +237,7 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
     }
   }
 
-  return <><section className="panel stack dns-editor" data-hosted={hosted || undefined}>
+  return <><section className="panel workspace-stack dns-editor" data-hosted={hosted || undefined}>
     <div className="section-heading">
       <div><h2>DNS {t('记录', 'records')}</h2><p className="muted">{t('添加或修改域名的解析记录。', 'Add or edit the records served by this domain.')}</p></div>
       <div className="row">
@@ -327,7 +327,7 @@ function DeleteRecordDialog({record, hosted, busy, blocked, cancel, confirm}: {r
   useEffect(() => { const dialog=ref.current; dialog?.showModal(); return () => dialog?.close() }, [])
   return <dialog ref={ref} className="record-delete-dialog" aria-labelledby="record-delete-title"
     onCancel={e => { e.preventDefault(); if (!busy) cancel() }}>
-    <div className="stack"><h3 id="record-delete-title">{hosted ? t('删除整个记录集？','Delete this entire RRset?') : t('确认删除记录','Delete record?')}</h3>
+    <div className="workspace-stack"><h3 id="record-delete-title">{hosted ? t('删除整个记录集？','Delete this entire RRset?') : t('确认删除记录','Delete record?')}</h3>
     <p><strong className="mono">{record.type} {record.name}</strong>{hosted && (record.values?.length ?? 0) > 1 ? ' (' + record.values!.length + ')' : ''}</p>
     <div className="row"><button type="button" autoFocus className="button button-quiet" onClick={cancel} disabled={busy}>{t('取消','Cancel')}</button>
       <button type="button" className="button button-danger" disabled={blocked} onClick={confirm}>{t('确认删除','Confirm deletion')}</button></div></div>

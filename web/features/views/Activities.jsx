@@ -35,10 +35,29 @@ function loadTurnstile() {
 
 function Challenge({ sitekey, theme, onToken, nonce, t, busy }) {
   const node = useRef(null)
+  const [size, setSize] = useState(null)
   const [status, setStatus] = useState('loading')
   const [retry, setRetry] = useState(0)
+  // Flexible Turnstile needs 300 CSS pixels; never crop or scale its iframe.
+  // Measure the host, not the viewport: the panel also lives in a desktop grid.
   useEffect(() => {
-    if (!sitekey || !node.current) return
+    const container = node.current
+    if (!container) return
+    function measure(width) {
+      if (width > 0) setSize(width >= 300 ? 'flexible' : 'compact')
+    }
+    const update = () => measure(container.getBoundingClientRect().width)
+    update()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', update)
+      return () => window.removeEventListener('resize', update)
+    }
+    const observer = new ResizeObserver(([entry]) => measure(entry.contentRect.width))
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [])
+  useEffect(() => {
+    if (!size || !sitekey || !node.current) return
     let disposed = false, widgetId, client
     const timeout = setTimeout(() => { if (!disposed) setStatus(x=>x==='loading'?'error':x) }, 16000)
     const container = node.current
@@ -52,7 +71,7 @@ function Challenge({ sitekey, theme, onToken, nonce, t, busy }) {
         sitekey,
         action: 'daily_checkin',
         theme,
-        size: container.getBoundingClientRect().width < 310 ? 'compact' : 'flexible',
+        size,
         appearance: 'always',
         callback: token => { if (!disposed) {onToken(token); setStatus('ready')} },
         'error-callback': failed,
@@ -69,9 +88,9 @@ function Challenge({ sitekey, theme, onToken, nonce, t, busy }) {
       if (client && widgetId != null) try { client.remove(widgetId) } catch {}
       onToken('')
     }
-  }, [sitekey, theme, onToken, nonce, retry])
+  }, [sitekey, theme, onToken, nonce, retry, size])
   return <div className={styles.challenge}>
-    <div ref={node} className={styles.widget} data-testid="activity-turnstile" style={{width:'100%'}} />
+    <div ref={node} className={styles.widget} data-testid="activity-turnstile" />
     {status === 'loading' && <p role="status" className={styles.sub}>{t('正在加载安全验证…','Loading security verification…')}</p>}
     {status === 'error' && <div className={styles.actions}>
       <span className={styles.sub} role="alert">{t('安全验证未完成或已失效。请重新验证。','Security verification is incomplete or expired. Verify again.')}</span>
@@ -252,9 +271,9 @@ export default function Activities() {
           <Calendar info={info} language={language} t={t}/>
           {info.days?.length>0&&<details className={styles.daysHistory}><summary>{t('近期签到记录','Recent check-ins')}</summary><ul>{info.days.map(day=><li key={day}>{day}</li>)}</ul></details>}
           {info.checked_in?<div className={styles.done} role="status"><Check size={18}/>{t('今日已签到，明天再来吧。','You are checked in for today. See you tomorrow.')}</div>:info.available?
-            <><Challenge sitekey={info.sitekey} theme={theme} onToken={setToken} nonce={nonce} t={t} busy={busy}/>
+            <div className={styles.checkinControls}><Challenge sitekey={info.sitekey} theme={theme} onToken={setToken} nonce={nonce} t={t} busy={busy}/>
             <button type="button" className="btn btn-primary" data-testid="activity-checkin" disabled={!token||busy||loading} onClick={checkIn}>{busy?<RefreshCw className="animate-spin" size={17}/>:<CalendarCheck size={17}/>} {busy?t('正在签到…','Checking in…'):t('完成签到','Check in')}</button>
-            <p className={styles.sub}>{t('签到需要通过 Cloudflare Turnstile；每日按站点时区计算。','Cloudflare Turnstile verification is required. Check-ins follow the site time zone.')}</p></>:
+            <p className={styles.sub}>{t('签到需要通过 Cloudflare Turnstile；每日按站点时区计算。','Cloudflare Turnstile verification is required. Check-ins follow the site time zone.')}</p></div>:
             <Notice>{info.enabled?t('安全验证还未就绪，请稍后再来。','Security verification is not ready. Check back later.'):t('签到活动尚未开启。','The check-in program is not active.')}</Notice>}
           {error&&<Notice alert>{error}<button type="button" className="text-button" onClick={()=>{setError('');reload()}}>{t('刷新','Refresh')}</button></Notice>}
           {granted.length>0&&<div className={styles.done+' '+styles.newReward}><Gift size={18}/><div>{t('本次获得 '+granted.length+' 张优惠券。','Earned '+granted.length+(granted.length===1?' coupon.':' coupons.'))} <Link href="/coupons" className={styles.link}>{t('查看券包','View wallet')}</Link></div></div>}

@@ -90,7 +90,7 @@ function DashboardInventory() {
     <div className="page-title dashboard-welcome">
       <div><h1>{session?.user ? t(`你好，${session.user.username}`, `Hello, ${session.user.username}`) : t('域名概览', 'Domain overview')}</h1>
         <p className="muted">{t('在这里查看你的注册域名、托管区域和可用配额。', 'See your registered names, hosted zones and available registration slots.')}</p></div>
-      <div className="action-row" style={{display:"flex",gap:8,flexWrap:"wrap"}}>{(connectEnabled || hosted.rows.length > 0) && <Link className="button" href={connectEnabled ? "/external-domains" : "/domains?d=" + hosted.rows[0]?.id}><Globe2 size={17} aria-hidden />{connectEnabled ? t("接入外部域名", "Connect an external domain") : t("管理外部域名","Manage external zones")}</Link>}
+      <div className="dashboard-actions">{(connectEnabled || hosted.rows.length > 0) && <Link className="button" href={connectEnabled ? "/external-domains" : "/domains?d=" + hosted.rows[0]?.id}><Globe2 size={17} aria-hidden />{connectEnabled ? t("接入外部域名", "Connect an external domain") : t("管理外部域名","Manage external zones")}</Link>}
       <Link className="button" href="/activity"><CalendarCheck size={17} aria-hidden />{t('活动中心', 'Activities')}</Link>
       <Link className="button button-primary" href="/"><Plus size={17} aria-hidden />{t('查找新域名', 'Find a domain')}</Link></div>
     </div>
@@ -101,7 +101,7 @@ function DashboardInventory() {
       <div className="panel stat"><span><Activity size={16} aria-hidden />{(hosted.rows.length ? t('正常或托管就绪','Active or hosted-ready') : t('正常域名', 'Active domains'))}</span><strong>{totalKnown ? domains.filter(domain => domain.status === 'active' || domain.status === 'hosted_ready').length : '—'}</strong></div>
       <div className="panel stat"><span><Gauge size={16} aria-hidden />{t('剩余注册配额', 'Registration slots left')}</span><strong>{data && (session?.user ? Math.max(0, session.user.domain_quota - registered.length) : '—')}</strong></div>
     </div>}
-    {(waiting || domains.length > 0) && <section className="panel stack recent-domains">
+    {(waiting || domains.length > 0) && <section className="panel workspace-stack recent-domains">
       <div className="section-heading">
         <h2>{t('最近的域名', 'Recent domains')}</h2>
         <Link href="/domains" className="ws-forward"><span>{t('查看全部', 'View all')}</span><WorkspaceDirection/></Link>

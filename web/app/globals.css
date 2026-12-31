@@ -88,7 +88,8 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
 .form-stack input[type="checkbox"] { width: 18px; min-height: unset; accent-color: var(--accent); }
 .feedback { padding: 11px 14px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); overflow-wrap: anywhere; }
 .error { color: var(--danger); }
-.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+/* A flow layout: daisyUI reserves .stack for overlapping cards. */
+.workspace-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 
 .home-hero { overflow: clip; }
@@ -448,6 +449,9 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
 }
 .account-card .fine-print a { color: var(--muted); }
 .dashboard-welcome { align-items: center; }
+.dashboard-welcome > div { min-width: 0; }
+.dashboard-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dashboard-actions svg { flex: none; }
 .dashboard-welcome h1, .recent-domains h2, .domain-detail h2 { font-weight: 650; }
 .dashboard-welcome h1 { font-size: clamp(25px, 3vw, 32px); }
 .dashboard-welcome p { font-size: 14px; }
@@ -475,9 +479,14 @@ button:disabled, input:disabled { cursor: default; opacity: .65; }
   .docs-link { margin-top: 8px; }
   .examples { gap: 5px; }
   .examples button { padding-inline: 6px; }
-  .dashboard-welcome { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  /* A greeting is a heading, not whatever is left after three actions. */
+  .dashboard-welcome { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .dashboard-welcome h1 { line-height: 1.24; }
   .dashboard-welcome p { display: none; }
-  .dashboard-welcome .button { font-size: 13px; padding: 8px 10px; min-height: 38px; }
+  .dashboard-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 8px; }
+  .dashboard-actions .button { min-width: 0; min-height: 44px; padding: 8px; font-size: 13px; line-height: 1.35; justify-content: center; text-align: center; white-space: normal; overflow-wrap: anywhere; }
+  .dashboard-actions .button:not(.button-primary) { border: 1px solid var(--line); background: var(--raised); }
+  .dashboard-actions .button:nth-child(3):last-child { grid-column: 1 / -1; }
   .stat { padding: 15px 10px; }
   .stat > span { display: grid; gap: 10px; }
   .stat strong { font-size: 1.45rem; }

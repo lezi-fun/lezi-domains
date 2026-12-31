@@ -77,7 +77,7 @@ function ZoneWorkspace({t}:{t:Translate}) {
       setIssue({field:invalid||(e instanceof ApiError&&e.status===409),text:invalid?t('请输入可公开解析的域名或子域名，不含网址、路径或通配符。','Enter a public domain or subdomain, without a URL, path or wildcard.'):failure(e,t)})
     } finally {startLock.current=false;setBusy(false)}
   }
-  return <section className="ext-work stack">
+  return <section className="ext-work workspace-stack">
     <header className="ext-header">
       <Link href={dashboardHref} prefetch={false} className="ws-back"><WorkspaceDirection back/><span>{t('工作台','Dashboard')}</span></Link>
       <h1>{t('外部域名托管','External DNS hosting')}</h1>
@@ -146,7 +146,7 @@ function ClaimWizard({claim,t,enabled,back,done}:{claim:Claim;t:Translate;enable
 export function HostedDomainDetails({zone,enabled,onRemoved,onRefresh}:{zone:Zone;enabled:boolean;onRemoved:(id:number)=>void;onRefresh:()=>void}) {
   const {t} = useUi()
   const [remove,setRemove]=useState(false)
-  return <div className="stack hosted-details">
+  return <div className="workspace-stack hosted-details">
     <header className="domain-heading"><div><h2 className="y-domain break-anywhere text-2xl">{zone.name}</h2>
       <p className="ext-hint">{t('外部 DNS 托管 · 注册与续费由原注册商管理','Hosted DNS · Registration and renewal stay with your registrar')}</p></div>
       {(zone.state==='ready'||zone.state==='deleting')&&<button className="button button-quiet hosted-remove-button" type="button" onClick={()=>setRemove(true)}><Trash2 size={16}/>{zone.state==='deleting'?t('核对删除','Check removal'):t('删除外部域名','Remove hosted domain')}</button>}</header>

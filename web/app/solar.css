@@ -47,6 +47,10 @@
 }
 @media (max-width: 650px) {
   .site-sky { --orbit-x: 75vw; --orbit-y: 205px; --scene-scale: 1.14; }
+  /* Keep the signature sky behind, not between the phone's workspace controls. */
+  .site-layout:has(.dashboard-welcome, .portal[data-path="/activity"]) > .site-sky {
+    --orbit-x: 92vw; --orbit-y: 150px; --scene-scale: .82; --scene-strength: .19;
+  }
   .site-layout:has(.account-shell, .oauth-stage) > .site-sky {
     --orbit-x: 70vw; --orbit-y: calc(84px + env(safe-area-inset-top)); --scene-scale: 1.22; --scene-strength: .48;
   }
