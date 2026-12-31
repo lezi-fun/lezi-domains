@@ -79,12 +79,23 @@ async function run() {
         await head.locator('a[href="/activity"]').click();await page.waitForURL(/\/activity$/)
         const frame=page.locator('[data-testid="activity-turnstile"] iframe')
         await frame.waitFor()
-        const w=await frame.evaluate(el=>({size:el.parentElement.dataset.size,space:document.querySelector('[data-testid="activity-turnstile"]').clientWidth,width:el.getBoundingClientRect().width,frame:el.getBoundingClientRect().height,x:el.getBoundingClientRect().left,
-          ancestors:[el.parentElement.parentElement.parentElement,el.closest('section'),el.closest('main')].map(n=>[n.className,n.clientWidth])}))
+        const w=await frame.evaluate(el=>{
+          const box=el.getBoundingClientRect(), host=el.closest('[data-testid="activity-turnstile"]'), card=el.closest('section')
+          function content(n) {
+            const r=n.getBoundingClientRect(),css=getComputedStyle(n)
+            return {left:r.left+parseFloat(css.borderLeftWidth)+parseFloat(css.paddingLeft),right:r.right-parseFloat(css.borderRightWidth)-parseFloat(css.paddingRight),
+              top:r.top+parseFloat(css.borderTopWidth)+parseFloat(css.paddingTop),bottom:r.bottom-parseFloat(css.borderBottomWidth)-parseFloat(css.paddingBottom)}
+          }
+          const h=content(host), c=content(card)
+          const contains=b=>box.left>=b.left-.5 && box.right<=b.right+.5 && box.top>=b.top-.5 && box.bottom<=b.bottom+.5
+          return {size:el.parentElement.dataset.size,space:h.right-h.left,width:box.width,frame:box.height,x:box.left,insideHost:contains(h),insideCard:contains(c)}
+        })
         console.log('activity',width,locale,JSON.stringify(w))
         if(!measureOnly){assert.equal(w.size,w.space>=300?'flexible':'compact')
           if(width>=360)assert.equal(w.size,'flexible','normal phones should get horizontal verification')
           assert(w.x>=0 && w.x+w.width<=width+1 && Math.abs(w.frame-(w.size==='compact'?140:65))<1,'widget must fit at native dimensions')
+          assert(w.insideHost && w.insideCard,'widget must fit the content boxes of both its host and the check-in card, including all four edges')
+          assert(w.size==='flexible' ? w.width>=300 && Math.abs(w.width-w.space)<1 : Math.abs(w.width-150)<1,'widget must retain native inline size')
           assert(await fits(),'activity overflows')
           assert(await page.getByTestId('activity-checkin').isDisabled(),'a size-only widget must not authorize a check-in')
           const rowWidths=await page.locator('[aria-label="最近七天签到"]>div,[aria-label="Check-ins in the last seven days"]>div').evaluateAll(days=>days.map(d=>({w:d.clientWidth,sw:d.scrollWidth})))
