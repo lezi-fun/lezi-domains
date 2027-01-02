@@ -259,6 +259,7 @@ func (h *DNSHandler) CreateRecord(c *gin.Context) {
 		Name:             req.Name,
 		Type:             req.Type,
 		Content:          req.Content,
+		ApexMode:         normalizeApexMode(req.Type, req.Name, req.ApexMode, true),
 		TTL:              req.TTL,
 		Priority:         req.Priority,
 		IsActive:         true,
@@ -349,6 +350,10 @@ func (h *DNSHandler) UpdateRecord(c *gin.Context) {
 	if req.IsActive != nil {
 		record.IsActive = *req.IsActive
 	}
+	if req.ApexMode != nil {
+		record.ApexMode = *req.ApexMode
+	}
+	record.ApexMode = normalizeApexMode(record.Type, record.Name, record.ApexMode, false)
 
 	// 校验更新后的记录内容（与创建时保持一致的规则）
 	if err := validateDNSRecord(record.Type, record.Content); err != nil {
@@ -626,6 +631,21 @@ func (h *DNSHandler) syncRecordSetToPowerDNS(record *models.DNSRecord, domain *m
 	zoneDomain := domain.FullDomain
 	recordFQDN := buildRecordFQDN(record.Name, domain.FullDomain)
 
+	// 根域 CNAME 拉平：解析目标写 A/AAAA，免 DNSSEC；失败保留旧地址。
+	if isApexFlatten(record) {
+		if err := h.syncApexFlatten(record, domain, pdns); err != nil {
+			msg := err.Error()
+			h.db.Model(&models.DNSRecord{}).Where("id = ?", record.ID).
+				Updates(map[string]interface{}{"sync_error": &msg, "synced_to_powerdns": false})
+		} else {
+			now := timeutil.Now()
+			h.db.Model(&models.DNSRecord{}).Where("id = ?", record.ID).
+				Updates(map[string]interface{}{"sync_error": nil, "synced_to_powerdns": true, "last_synced_at": &now})
+		}
+		h.updateDomainSyncStatus(record.DomainID)
+		return
+	}
+
 	// 查询同 domain+name+type 的所有活跃记录
 	var allRecords []models.DNSRecord
 	h.db.Where("domain_id = ? AND name = ? AND type = ? AND is_active = ?",
@@ -711,6 +731,11 @@ func (h *DNSHandler) syncRecordSetToPowerDNS(record *models.DNSRecord, domain *m
 		}
 	}
 
+	// 从拉平切换到 LUA 后清掉拉平写入的 A/AAAA，避免并存。
+	if record.Type == "CNAME" && isApexRecord(record.Name) {
+		h.deleteApexFlattenSets(record, domain, pdns)
+	}
+
 	h.updateDomainSyncStatus(record.DomainID)
 }
 
@@ -782,7 +807,10 @@ func (h *DNSHandler) deleteRecordFromPowerDNS(record *models.DNSRecord, domain *
 		record.DomainID, record.Name, record.Type, true).Find(&remaining)
 
 	if len(remaining) == 0 {
-		// 没有剩余记录，删除整个 RRset
+		// 没有剩余记录，删除整个 RRset；拉平模式另删自己写的 A/AAAA。
+		if record.Type == "CNAME" && isApexRecord(record.Name) {
+			h.deleteApexFlattenSets(record, domain, pdns)
+		}
 		if err := pdns.DeleteRRset(zoneDomain, recordFQDN, pdnsType); err != nil {
 			if pdns.HasChildClaim() {
 				markDomainDNSSyncFailed(h.db, domain.ID, fmt.Errorf("%s", models.DNSChildSyncPending))
@@ -981,6 +1009,19 @@ func (h *DNSHandler) importZoneRecords(domain *models.Domain, zone *powerdns.Zon
 		}
 		if rrset.Type == "NS" && rrset.Name == fullDomainWithDot {
 			continue
+		}
+
+		// 拉平写入的根域 A/AAAA 不是用户手写记录，导入时跳过，避免变成手写记录。
+		if (rrset.Type == "A" || rrset.Type == "AAAA") && rrset.Name == fullDomainWithDot {
+			flattened := false
+			for _, c := range rrset.Comments {
+				if strings.HasPrefix(c.Content, apexFlattenMarkerPrefix) {
+					flattened = true
+				}
+			}
+			if flattened {
+				continue
+			}
 		}
 
 		// 只处理属于当前域名的记录

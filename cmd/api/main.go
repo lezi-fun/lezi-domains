@@ -114,6 +114,7 @@ func main() {
 	go domainHandler.StartDSReconciliation(scannerCtx)
 	go handler.NewOrderHandler(db, cfg).StartWalletExpiry(scannerCtx)
 	go handler.NewExternalDomainHandler(db, cfg).StartHostedApexRefresh(scannerCtx)
+	go handler.NewDNSHandler(db, cfg).StartApexFlattenRefresh(scannerCtx)
 	go func() {
 		logger.Info("Starting periodic expired domain cleanup (every 24 hours)...")
 		ticker := time.NewTicker(24 * time.Hour)

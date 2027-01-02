@@ -23,6 +23,7 @@ interface DnsRecord {
   is_active: boolean
   synced_to_powerdns: boolean
   sync_error?: string
+  apex_mode?: 'flatten' | 'lua' | ''
 }
 
 const examples: Record<RecordType, string> = {
@@ -186,7 +187,7 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
   // Public DNS returns SERVFAIL for it, so require DNSSEC first.
   async function saveRecord(form: ReturnType<typeof valuesFrom>) {
     if (blocked || writeLock.current) return
-    if (!hosted && form.type === 'CNAME' && (form.name === '@' || form.name === '')) {
+    if (!hosted && form.type === 'CNAME' && (form.name === '@' || form.name === '') && form.apex_mode !== 'flatten') {
       // Refresh capability and signing status before prompting, including
       // changes to the selected provider since this editor was mounted.
       let status: DnssecStatus
@@ -261,12 +262,14 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
         onKeyDown={event => { if (event.key === 'Escape' && !enablingDnssec) setPendingApexCname(undefined) }}>
         <div className="dnssec-dialog-icon"><ShieldAlert size={26} aria-hidden /></div>
         <h3 id="dnssec-dialog-title">{t('根域 CNAME 需要先开启 DNSSEC', 'Apex CNAME requires DNSSEC')}</h3>
-        <p>{t('根域（@）CNAME 通过动态合成解析，未开启 DNSSEC 时 Google 等解析器会返回 SERVFAIL，网站将间歇无法访问。开启后我们会自动签名并同步 DS 记录到父域。',
-          'An apex (@) CNAME is answered by dynamic synthesis. Without DNSSEC, resolvers such as Google return SERVFAIL and the site becomes intermittently unreachable. Enabling it signs the zone and publishes the DS record to the parent automatically.')}</p>
+        <p>{t('根域（@）CNAME 有两种方式：CNAME 拉平（推荐）由我们定时解析目标并写入 A/AAAA，不需要 DNSSEC，任何解析器都能访问；动态合成（LUA）实时解析，但未开启 DNSSEC 时 Google 等解析器会返回 SERVFAIL。开启 DNSSEC 后我们会自动签名并同步 DS 记录到父域。',
+          'An apex (@) CNAME can use flattening (recommended): we resolve the target on a schedule and publish A/AAAA, no DNSSEC needed. Dynamic synthesis (LUA) resolves in real time but returns SERVFAIL on resolvers such as Google without DNSSEC. Enabling DNSSEC signs the zone and publishes the DS record to the parent automatically.')}</p>
         {dialogError && <p className="feedback error" role="alert">{dialogError}</p>}
         <div className="dnssec-dialog-actions">
           <button type="button" className="button button-quiet" disabled={enablingDnssec}
             onClick={() => setPendingApexCname(undefined)}>{t('取消', 'Cancel')}</button>
+          <button type="button" className="button button-quiet" disabled={enablingDnssec}
+            onClick={() => { const form = pendingApexCname; setPendingApexCname(undefined); void perform('save', { ...form, apex_mode: 'flatten' }) }}>{t('改用 CNAME 拉平（推荐）', 'Use CNAME flattening (recommended)')}</button>
           <button type="button" className="button button-primary" disabled={enablingDnssec} autoFocus
             onClick={() => void enableDnssecAndSave()}>
             {enablingDnssec ? <LoaderCircle size={16} className="spin" aria-hidden /> : <ShieldCheck size={16} aria-hidden />}
@@ -285,7 +288,7 @@ export function DnsEditor({ domainId, onCount, hosted = false, renderAuthority }
         <thead><tr><th scope="col">{t('类型 / 名称', 'Type / name')}</th><th scope="col">{t('记录值', 'Value')}</th>
           <th scope="col">TTL</th><th scope="col">{t('状态', 'Status')}</th><th scope="col">{t('操作', 'Actions')}</th></tr></thead>
         <tbody>{shown.map(record => <tr key={record.id} className={hosted ? 'hosted-record dns-record'+(record.type==='ALIAS'&&flatten?' dns-record-flattened':'') : 'dns-record'}>
-          <td><span className="record-type mono">{hosted && record.type === 'ALIAS' ? t('CNAME · 扁平化', 'CNAME · flattened') : record.type}</span><span className="mono break-word">{record.name}</span></td>
+          <td><span className="record-type mono">{hosted && record.type === 'ALIAS' ? t('CNAME · 扁平化', 'CNAME · flattened') : !hosted && record.type === 'CNAME' && record.apex_mode === 'flatten' ? t('CNAME · 拉平', 'CNAME · flattened') : record.type}</span><span className="mono break-word">{record.name}</span></td>
           <td className="mono break-word">{record.values ? record.values.map(value => <span className="record-value" key={value}>{value}</span>) : <>{needsPriority(record.type) && record.priority != null ? record.priority + ' ' : ''}{record.content}</>}</td>
           <td className="mono">{record.ttl}{hosted && record.type==='ALIAS' && flatten?.effective_ttl!=null && <small className="record-value muted">{t('实际','Effective')} {flatten.effective_ttl}s</small>}</td>
           <td>{hosted && record.type==='ALIAS' && flatten ? <div className="flat-record-status">
@@ -347,6 +350,7 @@ function valuesFrom(form: FormData, type: RecordType, hosted = false) {
     ttl: Number(form.get('ttl')),
     priority: needsPriority(type) && priority ? Number(priority) : null,
     is_active: form.get('enabled') !== null || !form.has('editing'),
+    apex_mode: String(form.get('apex_mode') ?? ''),
   }
 }
 
@@ -379,7 +383,8 @@ function RecordForm({ record, busy, blocked, hosted, hostedAlias, apexTypes, dns
     return () => cancelAnimationFrame(frame)
   }, [])
   const isApexCname = type === 'CNAME' && (name.trim() === '' || name.trim() === '@')
-  const apexCnameNeedsDnssec = !hosted && isApexCname && dnssecEnabled === false
+  const [apexMode, setApexMode] = useState<'flatten' | 'lua'>(record?.apex_mode === 'lua' || (record && !record.apex_mode && record.type === 'CNAME' && (record.name === '@' || record.name === '')) ? 'lua' : 'flatten')
+  const apexCnameNeedsDnssec = !hosted && isApexCname && apexMode === 'lua' && dnssecEnabled === false
   const unsupportedApex = apexCnameNeedsDnssec && dnssecAvailable === false
   const apex = name.trim() === '' || name.trim() === '@'
   const aliasConflict = hosted && apex && ((isApexCname && apexTypes.some(x => x === 'A' || x === 'AAAA')) ||
@@ -435,10 +440,24 @@ function RecordForm({ record, busy, blocked, hosted, hostedAlias, apexTypes, dns
       {type === 'TXT' && <p className="muted">{t('普通文本自动加引号，已加引号的分段值保持不变。','Plain text is quoted automatically; quoted chunks are preserved.')}</p>}
       {record && <p className="muted">{t('外接域名按记录集修改，同一名称和类型的记录值一次保存。','Hosted records are edited as a set: values for the same name and type are saved together.')}</p>}
     </>}
-    {unsupportedApex ? <p className="feedback error" role="alert">{t('该域名不支持根域 CNAME 所需的 DNSSEC。请选择 A/AAAA 等其他记录。','The DNSSEC required for an apex CNAME is unavailable. Choose A/AAAA or another supported record.')}</p> :
+{!hosted && isApexCname && <div className="form-stack">
+      <input type="hidden" name="apex_mode" value={apexMode} />
+      <label>{t('根域 CNAME 方式', 'Apex CNAME mode')}<ChoiceSelect aria-label={t('根域 CNAME 方式','Apex CNAME mode')} value={apexMode}
+        options={[
+          { value: 'flatten', label: t('CNAME 拉平（推荐，免 DNSSEC）', 'CNAME flattening (recommended, no DNSSEC)') },
+          { value: 'lua', label: t('动态合成 LUA（需 DNSSEC）', 'Dynamic synthesis LUA (requires DNSSEC)') },
+        ]} disabled={blocked}
+        onValueChange={value => setApexMode(value as 'flatten' | 'lua')} /></label>
+      <p className="muted">{apexMode === 'flatten'
+        ? t('推荐使用 CNAME 拉平：我们每 2 分钟解析一次目标，把 A/AAAA（TTL 300）写入你的域名，不需要开启 DNSSEC，Google 等解析器都能正常访问。目标 IP 变化最多延迟几分钟生效。',
+          'Flattening is recommended: we resolve the target every 2 minutes and publish A/AAAA (TTL 300). No DNSSEC needed and every resolver works; target IP changes take a few minutes to follow.')
+        : t('动态合成实时解析目标，但必须开启 DNSSEC，否则 Google 等解析器会返回 SERVFAIL。',
+          'Dynamic synthesis resolves in real time but requires DNSSEC, otherwise resolvers such as Google return SERVFAIL.')}</p>
+    </div>}
+    {unsupportedApex ? <p className="feedback error" role="alert">{t('该域名不支持开启 DNSSEC，无法使用动态合成。可改用 CNAME 拉平（推荐）。','DNSSEC activation is not supported, so dynamic synthesis cannot be used. Use CNAME flattening (recommended) instead.')}</p> :
       apexCnameNeedsDnssec && dnssecAvailable === true && <p className="dnssec-hint"><ShieldAlert size={16} aria-hidden />
-      {t('该域名尚未开启 DNSSEC，保存根域 CNAME 前需要先开启，否则 Google 等解析器会返回 SERVFAIL。',
-        'DNSSEC is not enabled for this domain yet. It must be enabled before saving an apex CNAME, otherwise resolvers such as Google return SERVFAIL.')}</p>}
+      {t('该域名尚未开启 DNSSEC，动态合成保存前需要先开启；或改用 CNAME 拉平（推荐），免 DNSSEC。',
+        'DNSSEC is not enabled yet. Enable it before saving dynamic synthesis, or switch to CNAME flattening (recommended), which needs no DNSSEC.')}</p>}
     {record && !hosted && <div className="row"><input type="hidden" name="editing" value="1" /><input type="checkbox" id="dns-enabled" name="enabled" defaultChecked={record.is_active} disabled={blocked}/><label htmlFor="dns-enabled">{t('启用记录', 'Enable record')}</label></div>}
     <div className="row"><button type="submit" className="button button-primary" disabled={blocked || invalid}>{busy ? t('保存中', 'Saving') : t('保存记录', 'Save record')}</button>
       <button type="button" className="button button-quiet" disabled={busy} onClick={cancel}>{t('取消', 'Cancel')}</button></div>

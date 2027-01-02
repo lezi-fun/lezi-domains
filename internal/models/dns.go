@@ -15,6 +15,9 @@ type DNSRecord struct {
 	Content         string         `gorm:"type:text;not null" json:"content"`
 	TTL             int            `gorm:"default:3600" json:"ttl"`
 	Priority        *int           `json:"priority,omitempty"` // For MX and SRV records
+	// ApexMode 只对根域 CNAME 有意义：flatten=后端定时解析写 A/AAAA（免 DNSSEC，推荐）；
+	// lua=PowerDNS LUA 动态合成（需 DNSSEC）；空=历史记录，按 lua 处理。
+	ApexMode string `gorm:"size:20;not null;default:''" json:"apex_mode,omitempty"`
 	IsActive        bool           `gorm:"default:true" json:"is_active"`
 	SyncedToPowerDNS bool          `gorm:"column:synced_to_powerdns;default:false" json:"synced_to_powerdns"`
 	SyncError       *string        `gorm:"type:text" json:"sync_error,omitempty"`
@@ -38,6 +41,7 @@ type DNSRecordCreateRequest struct {
 	Content  string `json:"content" binding:"required"`
 	TTL      int    `json:"ttl" binding:"min=60,max=86400"`
 	Priority *int   `json:"priority,omitempty"`
+	ApexMode string `json:"apex_mode,omitempty" binding:"omitempty,oneof=flatten lua"`
 }
 
 // DNSRecordUpdateRequest 更新 DNS 记录请求
@@ -48,6 +52,7 @@ type DNSRecordUpdateRequest struct {
 	TTL      *int    `json:"ttl,omitempty"`
 	Priority *int    `json:"priority,omitempty"`
 	IsActive *bool   `json:"is_active,omitempty"`
+	ApexMode *string `json:"apex_mode,omitempty" binding:"omitempty,oneof=flatten lua"`
 }
 
 // DNSRecordResponse DNS 记录响应
@@ -59,6 +64,7 @@ type DNSRecordResponse struct {
 	Content          string     `json:"content"`
 	TTL              int        `json:"ttl"`
 	Priority         *int       `json:"priority,omitempty"`
+	ApexMode         string     `json:"apex_mode,omitempty"`
 	IsActive         bool       `json:"is_active"`
 	SyncedToPowerDNS bool       `json:"synced_to_powerdns"`
 	SyncError        *string    `json:"sync_error,omitempty"`
@@ -77,6 +83,7 @@ func (d *DNSRecord) ToResponse() *DNSRecordResponse {
 		Content:          d.Content,
 		TTL:              d.TTL,
 		Priority:         d.Priority,
+		ApexMode:         d.ApexMode,
 		IsActive:         d.IsActive,
 		SyncedToPowerDNS: d.SyncedToPowerDNS,
 		SyncError:        d.SyncError,
